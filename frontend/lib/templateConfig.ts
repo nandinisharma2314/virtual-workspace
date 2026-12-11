@@ -25,15 +25,6 @@ export interface TemplateTabContent {
   secondaryDescription?: string;
 }
 
-export interface TemplateStarterTask {
-  id: string;
-  title: string;
-  status: 'todo' | 'in_progress' | 'done';
-  priority: 'High' | 'Medium' | 'Low';
-  date?: string;
-  tag?: string;
-}
-
 export interface CustomTab {
   id: string;
   name: string;
@@ -41,6 +32,50 @@ export interface CustomTab {
   badge?: string;
   description?: string;
 }
+
+export interface TaskCard {
+  id: string;
+  title: string;
+  cover?: string;
+  isTemplate?: boolean;
+  checklist?: string;
+  checklistDone?: string;
+  hasDesc?: boolean;
+  hasEye?: boolean;
+  attachments?: number;
+  assignee?: string;
+  tag?: string;
+  priority?: 'High' | 'Medium' | 'Low' | string;
+  date?: string;
+  status?: string;
+}
+
+export interface TaskColumn {
+  id: string;
+  title: string;
+  color?: string;
+  cards: TaskCard[];
+}
+
+export type TemplateTaskDraft = Pick<TaskCard, "id" | "title" | "status" | "priority" | "tag" | "date"> & {
+  description?: string;
+};
+
+export type TierItem = { id: string; name: string; tier: string; category: string };
+export type Milestone = { period: string; items: { id: string; label: string; done: boolean }[] };
+type TemplateConfiguration = {
+  bgImage?: string;
+  boardName?: string;
+  columns?: TaskColumn[];
+  triageIssues?: { id: string; title: string; details?: string; type: string; priority: string; status: string; author: string; createdAt?: string; time?: string }[];
+  milestones?: Milestone[];
+  tiers?: { id: string; label: string; color: string; text: string; bgRow?: string }[];
+  items?: TierItem[];
+  buddies?: { name: string; role?: string }[];
+  resources?: { title: string; url: string }[];
+  stages?: { id: string; name: string; deals: { id: string; company: string; amount?: number; value?: string; owner?: string }[] }[];
+  [key: string]: unknown;
+};
 
 export interface ChannelTemplate {
   id: string;
@@ -52,8 +87,7 @@ export interface ChannelTemplate {
   tagline?: string;
   defaultTab: string;
   customTabs: CustomTab[];
-  starterTasks: TemplateStarterTask[];
-  templateConfig: Record<string, any>;
+  templateConfig: TemplateConfiguration;
   bannerImage?: string;
   bannerGradient?: string;
   videoPlaceholder?: string;
@@ -182,8 +216,8 @@ export const channelTemplates: ChannelTemplate[] = [
     id: "my-tasks",
     name: "My Tasks Board",
     category: "project-management",
-    author: "WorkFlow Team",
-    uses: "142.8K",
+    author: "nannex",
+    uses: "",
     badge: "Interactive Kanban",
     tagline: "Track personal to-dos, priorities, and workflow in an interactive board.",
     defaultTab: "Board",
@@ -192,73 +226,20 @@ export const channelTemplates: ChannelTemplate[] = [
       { id: "overview", name: "Overview", icon: "check-square", description: "Personal productivity checklist & stats" },
     ],
     bannerGradient: "from-orange-400 to-amber-500",
-    videoPlaceholder: "/video-placeholder.png",
-    starterTasks: [
-      { id: "mt-1", title: "Review Q3 team roadmap & key milestones", status: "in_progress", priority: "High", date: "Today", tag: "Strategy" },
-      { id: "mt-2", title: "Prioritize daily queue and clear inbox items", status: "todo", priority: "High", date: "Tomorrow", tag: "Daily" },
-      { id: "mt-3", title: "Prepare weekly status deck for engineering sync", status: "todo", priority: "Medium", date: "Sep 18", tag: "Reporting" },
-      { id: "mt-4", title: "Verify automated tests and deployment logs", status: "done", priority: "Low", date: "Sep 12", tag: "DevOps" },
-    ],
     templateConfig: {
       bgImage: "/cosmic_board_bg.jpg",
-      boardName: "hi",
+      boardName: "My Tasks",
       columns: [
-        {
-          id: "col-future",
-          title: "Future Town Halls",
-          cards: [
-            { id: "c-1", title: "hi" },
-            { id: "c-2", title: "hiiiiiii" },
-            { id: "c-3", title: "Instructions for joining the Town Hall Remotely", cover: "/remote_laptop_cover.jpg" },
-            { id: "c-4", title: "The Schedule", hasDesc: true },
-            { id: "c-5", title: "Town Hall Announcements", isTemplate: true, checklist: "0/3" }
-          ]
-        },
-        {
-          id: "col-announcements",
-          title: "Announcements / Questions",
-          cards: [
-            { id: "c-6", title: "Introducing: Andre", hasDesc: true, hasEye: true, assignee: "NS" },
-            { id: "c-7", title: "Town Hall Announcements", checklist: "0/3" },
-            { id: "c-8", title: "End-of-year Review for Sales" },
-            { id: "c-9", title: "What is Support?", cover: "/support_cover.jpg" }
-          ]
-        },
-        {
-          id: "col-th-12",
-          title: "Town Hall 12/10",
-          cards: [
-            { id: "c-10", title: "Town Hall Announcements", checklistDone: "3/3" },
-            { id: "c-11", title: "Company Update" },
-            { id: "c-12", title: "Social Media Campaign Data Analysis", cover: "/social_media_cover.jpg", attachments: 1 },
-            { id: "c-13", title: "Product Update" }
-          ]
-        },
-        {
-          id: "col-th-11",
-          title: "Town Hall 11/12",
-          cards: [
-            { id: "c-14", title: "Town Hall Announcements", checklistDone: "3/3" },
-            { id: "c-15", title: "Introducing: Laura", hasDesc: true },
-            { id: "c-16", title: "Company Goal Update", cover: "/goal_staircase_cover.jpg" },
-            { id: "c-17", title: "Product Offsite", hasDesc: true }
-          ]
-        },
-        {
-          id: "col-minutes",
-          title: "Minutes",
-          cards: [
-            { id: "c-18", title: "Town Hall 10/8", hasDesc: true },
-            { id: "c-19", title: "Town Hall 9/10", hasDesc: true }
-          ]
-        }
+        { id: "col-todo", title: "To Do", cards: [] },
+        { id: "col-doing", title: "In Progress", cards: [] },
+        { id: "col-done", title: "Done", cards: [] }
       ]
     },
     tabs: [
       {
         tabName: "Overview",
         headline: "Welcome to My Tasks",
-        description: "Track all your to-dos in your own, private WorkFlow board.",
+        description: "Track all your to-dos in one board.",
         actionCard: {
           title: "Organize your workflow with a board",
           subtitle: "Move tasks from To Do to Completed seamlessly.",
@@ -300,8 +281,8 @@ export const channelTemplates: ChannelTemplate[] = [
     id: "new-hire",
     name: "New Hire Onboarding",
     category: "business",
-    author: "WorkFlow Team",
-    uses: "131.3K",
+    author: "nannex",
+    uses: "",
     badge: "Onboarding Portal",
     tagline: "Help new employees start strong with 30-day milestones, team buddies, and resources.",
     defaultTab: "Onboarding Hub",
@@ -310,13 +291,6 @@ export const channelTemplates: ChannelTemplate[] = [
     ],
     bannerImage: "/template_banner_1.png",
     bannerGradient: "from-emerald-600 to-teal-800",
-    starterTasks: [
-      { id: "nh-1", title: "Complete IT security compliance & 2FA setup", status: "done", priority: "High", date: "Day 1", tag: "IT" },
-      { id: "nh-2", title: "Schedule 1:1 welcome coffee with assigned mentor", status: "in_progress", priority: "High", date: "Day 2", tag: "Team" },
-      { id: "nh-3", title: "Clone repositories and complete dev environment setup", status: "todo", priority: "High", date: "Week 1", tag: "Engineering" },
-      { id: "nh-4", title: "Review company product architecture & coding guidelines", status: "todo", priority: "Medium", date: "Week 1", tag: "Docs" },
-      { id: "nh-5", title: "Submit first pull request with buddy review", status: "todo", priority: "Medium", date: "Week 2", tag: "Engineering" },
-    ],
     templateConfig: {
       bgImage: "/workspace_desk_bg.jpg",
       boardName: "New Hire Onboarding",
@@ -325,19 +299,19 @@ export const channelTemplates: ChannelTemplate[] = [
           id: "col-nh-day1",
           title: "Day 1: Welcome & Setup",
           cards: [
-            { id: "nhc-1", title: "Complete IT security compliance & 2FA setup", cover: "/remote_laptop_cover.jpg", checklistDone: "3/3" },
-            { id: "nhc-2", title: "Set up laptop, passwords, and 1Password vault", hasDesc: true },
-            { id: "nhc-3", title: "Join essential Slack channels (#general, #eng)", checklist: "0/2" },
-            { id: "nhc-4", title: "Attend company orientation session", isTemplate: true }
+            { id: "nhc-1", title: "Complete IT security compliance & 2FA setup", cover: "/remote_laptop_cover.jpg" },
+            { id: "nhc-2", title: "Set up laptop, passwords, and 1Password vault" },
+            { id: "nhc-3", title: "Join essential Slack channels (#general, #eng)" },
+            { id: "nhc-4", title: "Attend company orientation session" }
           ]
         },
         {
           id: "col-nh-week1",
           title: "Week 1: Foundations",
           cards: [
-            { id: "nhc-5", title: "Meet your onboarding buddy for lunch/coffee", hasDesc: true, assignee: "NS", cover: "/support_cover.jpg" },
-            { id: "nhc-6", title: "Review technical stack documentation and codebase", hasDesc: true, hasEye: true },
-            { id: "nhc-7", title: "Submit benefits and payroll paperwork", checklistDone: "2/2" },
+            { id: "nhc-5", title: "Meet your onboarding buddy for lunch/coffee", cover: "/support_cover.jpg" },
+            { id: "nhc-6", title: "Review technical stack documentation and codebase" },
+            { id: "nhc-7", title: "Submit benefits and payroll paperwork" },
             { id: "nhc-8", title: "Clone repositories and complete dev setup" }
           ]
         },
@@ -345,43 +319,38 @@ export const channelTemplates: ChannelTemplate[] = [
           id: "col-nh-month1",
           title: "Month 1: Acceleration",
           cards: [
-            { id: "nhc-9", title: "Ship your first production feature or bug fix", cover: "/goal_staircase_cover.jpg", attachments: 1 },
-            { id: "nhc-10", title: "30-day check-in with your engineering manager", hasDesc: true, assignee: "NS" },
-            { id: "nhc-11", title: "Present an intro slide during the team all-hands", hasDesc: true }
+            { id: "nhc-9", title: "Ship your first production feature or bug fix", cover: "/goal_staircase_cover.jpg" },
+            { id: "nhc-10", title: "30-day check-in with your engineering manager" },
+            { id: "nhc-11", title: "Present an intro slide during the team all-hands" }
           ]
         },
         {
           id: "col-nh-team",
           title: "Team Directory & Buddies",
-          cards: [
-            { id: "nhc-12", title: "Sarah Jenkins — Onboarding Mentor", hasEye: true, assignee: "NS" },
-            { id: "nhc-13", title: "Marcus Vance — Engineering Lead", hasEye: true },
-            { id: "nhc-14", title: "Elena Rostova — People Operations", cover: "/social_media_cover.jpg" }
-          ]
+          cards: []
         },
         {
           id: "col-nh-resources",
           title: "Resources & Links",
           cards: [
-            { id: "nhc-15", title: "Company Handbook & Benefits FAQ", hasDesc: true },
-            { id: "nhc-16", title: "Engineering Onboarding Notion Guide", hasDesc: true }
+            { id: "nhc-15", title: "Company Handbook & Benefits FAQ" },
+            { id: "nhc-16", title: "Engineering Onboarding Notion Guide" }
           ]
         }
       ],
-      progress: 35,
       milestones: [
         {
           period: "Day 1: Getting Started",
           items: [
-            { id: "m1", label: "Set up laptop, passwords, and 1Password vault", done: true },
-            { id: "m2", label: "Join essential Slack channels (#general, #announcements, #eng)", done: true },
+            { id: "m1", label: "Set up laptop, passwords, and 1Password vault", done: false },
+            { id: "m2", label: "Join essential Slack channels (#general, #announcements, #eng)", done: false },
             { id: "m3", label: "Attend company orientation session", done: false },
           ]
         },
         {
           period: "Week 1: Foundations",
           items: [
-            { id: "m4", label: "Meet your onboarding buddy for lunch/coffee", done: true },
+            { id: "m4", label: "Meet your onboarding buddy for lunch/coffee", done: false },
             { id: "m5", label: "Review technical stack documentation and codebase walkthrough", done: false },
             { id: "m6", label: "Submit your benefits and payroll paperwork", done: false },
           ]
@@ -395,11 +364,7 @@ export const channelTemplates: ChannelTemplate[] = [
           ]
         }
       ],
-      buddies: [
-        { name: "Sarah Jenkins", role: "Onboarding Mentor", email: "sarah.j@company.com", avatar: "sarah" },
-        { name: "Marcus Vance", role: "Engineering Lead", email: "marcus.v@company.com", avatar: "marcus" },
-        { name: "Elena Rostova", role: "People Operations", email: "elena.r@company.com", avatar: "elena" },
-      ]
+      buddies: []
     },
     tabs: [
       {
@@ -439,8 +404,8 @@ export const channelTemplates: ChannelTemplate[] = [
     id: "tier-list",
     name: "Tier List",
     category: "design",
-    author: "WorkFlow Engineering Team",
-    uses: "23.3K",
+    author: "nannex",
+    uses: "",
     badge: "Visual Tier Maker",
     tagline: "Collaborative interactive S/A/B/C/D ranking board for items, tools, and ideas.",
     defaultTab: "Tier List",
@@ -448,11 +413,6 @@ export const channelTemplates: ChannelTemplate[] = [
       { id: "tier-list", name: "Tier List", icon: "award", description: "Interactive S, A, B, C, D ranking board" },
     ],
     bannerGradient: "from-slate-700 via-indigo-900 to-slate-900",
-    starterTasks: [
-      { id: "tl-1", title: "Collect team nominations for Q4 tech stack tiers", status: "in_progress", priority: "High", date: "Today", tag: "Ranking" },
-      { id: "tl-2", title: "Finalize S-Tier criteria and voting guidelines", status: "todo", priority: "Medium", date: "Tomorrow", tag: "Design" },
-      { id: "tl-3", title: "Export tier graphic and share summary with team", status: "todo", priority: "Low", date: "Friday", tag: "Export" },
-    ],
     templateConfig: {
       bgImage: "/track_sprint_bg.jpg",
       boardName: "Tech Stack Tier List",
@@ -461,9 +421,9 @@ export const channelTemplates: ChannelTemplate[] = [
           id: "col-tier-s",
           title: "S Tier (God Tier)",
           cards: [
-            { id: "tlc-1", title: "TypeScript — Strict Type Safety", cover: "/remote_laptop_cover.jpg", checklistDone: "3/3", assignee: "NS" },
-            { id: "tlc-2", title: "React 19 — Server Components & Actions", hasDesc: true, hasEye: true },
-            { id: "tlc-3", title: "Tailwind CSS — Rapid Design System Utility", attachments: 1 }
+            { id: "tlc-1", title: "TypeScript — Strict Type Safety", cover: "/remote_laptop_cover.jpg" },
+            { id: "tlc-2", title: "React 19 — Server Components & Actions" },
+            { id: "tlc-3", title: "Tailwind CSS — Rapid Design System Utility" }
           ]
         },
         {
@@ -471,15 +431,15 @@ export const channelTemplates: ChannelTemplate[] = [
           title: "A Tier (Great)",
           cards: [
             { id: "tlc-4", title: "NestJS — Robust Enterprise Backend Framework", cover: "/goal_staircase_cover.jpg" },
-            { id: "tlc-5", title: "PostgreSQL — Rock-solid Relational Database", hasDesc: true },
-            { id: "tlc-6", title: "Docker — Reproducible Containerization", hasEye: true }
+            { id: "tlc-5", title: "PostgreSQL — Rock-solid Relational Database" },
+            { id: "tlc-6", title: "Docker — Reproducible Containerization" }
           ]
         },
         {
           id: "col-tier-b",
           title: "B Tier (Solid)",
           cards: [
-            { id: "tlc-7", title: "Redis — Ultra-fast In-memory Cache & PubSub", hasDesc: true },
+            { id: "tlc-7", title: "Redis — Ultra-fast In-memory Cache & PubSub" },
             { id: "tlc-8", title: "GraphQL — Strongly-typed Flexible API Layer" }
           ]
         },
@@ -487,7 +447,7 @@ export const channelTemplates: ChannelTemplate[] = [
           id: "col-tier-c",
           title: "C Tier (Average)",
           cards: [
-            { id: "tlc-9", title: "Webpack — Complex Legacy Bundler", hasDesc: true },
+            { id: "tlc-9", title: "Webpack — Complex Legacy Bundler" },
             { id: "tlc-10", title: "CSS Modules — Component-scoped Stylesheet" }
           ]
         },
@@ -503,7 +463,7 @@ export const channelTemplates: ChannelTemplate[] = [
           id: "col-tier-pool",
           title: "Candidate Evaluation Pool",
           cards: [
-            { id: "tlc-13", title: "Rust — High Performance Systems Language", isTemplate: true, checklist: "0/3" },
+            { id: "tlc-13", title: "Rust — High Performance Systems Language" },
             { id: "tlc-14", title: "Bun — High-speed JavaScript Runtime", cover: "/social_media_cover.jpg" },
             { id: "tlc-15", title: "tRPC — End-to-end Type-safe APIs" }
           ]
@@ -560,8 +520,8 @@ export const channelTemplates: ChannelTemplate[] = [
     id: "feedback-intake",
     name: "Feedback intake and triage",
     category: "engineering",
-    author: "Internal Tools",
-    uses: "1.2K",
+    author: "nannex",
+    uses: "",
     badge: "Intake & Triage Portal",
     tagline: "Streamline user feedback submission, automated triage rules, and engineering prioritization.",
     defaultTab: "Feedback instructions",
@@ -571,13 +531,6 @@ export const channelTemplates: ChannelTemplate[] = [
     ],
     bannerImage: "/template_banner.png",
     bannerGradient: "from-blue-700 via-indigo-800 to-purple-900",
-    videoPlaceholder: "/video-placeholder-2.png",
-    starterTasks: [
-      { id: "fi-1", title: "[CRITICAL BUG] Payment checkout fails intermittently on Safari iOS", status: "in_progress", priority: "High", date: "Urgent", tag: "Checkout" },
-      { id: "fi-2", title: "[FEATURE] Support export to CSV and Excel in Reports tab", status: "todo", priority: "Medium", date: "Sep 20", tag: "Reporting" },
-      { id: "fi-3", title: "[UX] Improve contrast for dark-mode text badges", status: "done", priority: "Low", date: "Sep 13", tag: "Accessibility" },
-      { id: "fi-4", title: "[SECURITY] Require 2-factor authentication on workspace admin role", status: "todo", priority: "High", date: "Sep 25", tag: "Security" },
-    ],
     templateConfig: {
       bgImage: "/crescent_moon_night_bg.jpg",
       boardName: "Feedback & Bug Triage",
@@ -585,56 +538,30 @@ export const channelTemplates: ChannelTemplate[] = [
         {
           id: "col-fi-incoming",
           title: "Incoming Feedback",
-          cards: [
-            { id: "fic-1", title: "Add keyboard shortcut (Cmd+K) for global search", hasDesc: true, checklist: "0/2" },
-            { id: "fic-2", title: "Dark mode sidebar contrast on smaller screens", cover: "/remote_laptop_cover.jpg" },
-            { id: "fic-3", title: "Support export to CSV and Excel in Reports tab", attachments: 1, hasEye: true }
-          ]
+          cards: []
         },
         {
           id: "col-fi-investigating",
           title: "Needs Investigation",
-          cards: [
-            { id: "fic-4", title: "[CRITICAL BUG] Payment checkout fails intermittently on Safari iOS", cover: "/social_media_cover.jpg", isTemplate: true, checklist: "0/3", assignee: "NS" },
-            { id: "fic-5", title: "Audit session timeout on 2-factor authentication", hasDesc: true }
-          ]
+          cards: []
         },
         {
           id: "col-fi-dev",
           title: "In Development",
-          cards: [
-            { id: "fic-6", title: "Workspace permission roles update for Admin & Member", hasDesc: true, assignee: "NS" },
-            { id: "fic-7", title: "Automated Slack alert webhook integration", cover: "/support_cover.jpg" }
-          ]
+          cards: []
         },
         {
           id: "col-fi-qa",
           title: "Review & QA",
-          cards: [
-            { id: "fic-8", title: "Mobile responsive navigation layout polish", checklistDone: "3/3", cover: "/goal_staircase_cover.jpg" },
-            { id: "fic-9", title: "Table column reordering performance test", hasDesc: true }
-          ]
+          cards: []
         },
         {
           id: "col-fi-shipped",
           title: "Shipped & Closed",
-          cards: [
-            { id: "fic-10", title: "Initial user onboarding checklist feature", checklistDone: "3/3" },
-            { id: "fic-11", title: "Password reset verification email flow", checklistDone: "3/3" }
-          ]
+          cards: []
         }
       ],
-      automations: [
-        { id: "a1", name: "Auto-assign High priority bugs to Tech Lead", active: true },
-        { id: "a2", name: "Send instant Slack ping when urgent ticket submitted", active: true },
-        { id: "a3", name: "Auto-close triaged feedback after 14 days of no response", active: false },
-      ],
-      triageIssues: [
-        { id: "T-101", title: "Payment checkout fails intermittently on Safari iOS", type: "Bug", priority: "Critical", status: "Investigating", author: "jessica@workspace.com", time: "10 mins ago" },
-        { id: "T-102", title: "Support export to CSV and Excel in Reports tab", type: "Feature", priority: "Medium", status: "Triaged", author: "alex.m@client.io", time: "2 hours ago" },
-        { id: "T-103", title: "Add keyboard shortcut (Cmd+K) for global search", type: "Enhancement", priority: "Low", status: "Incoming", author: "david.chen@studio.com", time: "Yesterday" },
-        { id: "T-104", title: "Dark mode sidebar contrast on smaller screens", type: "UX", priority: "Low", status: "Resolved", author: "sophie@design.co", time: "2 days ago" },
-      ]
+      triageIssues: []
     },
     tabs: [
       {
@@ -682,8 +609,8 @@ export const channelTemplates: ChannelTemplate[] = [
     id: "sales-deal",
     name: "Sales deal tracking",
     category: "marketing",
-    author: "Sales Team",
-    uses: "4.5K",
+    author: "nannex",
+    uses: "",
     badge: "CRM Deal Pipeline",
     tagline: "Track prospect pipeline, revenue targets, contract milestones, and deal velocity.",
     defaultTab: "Deal Hub",
@@ -693,98 +620,61 @@ export const channelTemplates: ChannelTemplate[] = [
     ],
     bannerImage: "/template_banner_4.png",
     bannerGradient: "from-emerald-700 to-cyan-900",
-    starterTasks: [
-      { id: "sd-1", title: "Send revised enterprise contract to Apex Enterprise ($45K)", status: "in_progress", priority: "High", date: "Today", tag: "Contract" },
-      { id: "sd-2", title: "Host technical deep-dive demo with Stark Industries", status: "todo", priority: "High", date: "Tomorrow", tag: "Demo" },
-      { id: "sd-3", title: "Complete security questionnaire for Wayne Enterprises", status: "todo", priority: "Medium", date: "Sep 22", tag: "Security" },
-      { id: "sd-4", title: "Prepare quarterly sales commission & quota report", status: "done", priority: "Low", date: "Sep 10", tag: "Reporting" },
-    ],
     templateConfig: {
       bgImage: "/wood_planks_bg.jpg",
       boardName: "Enterprise Sales Pipeline",
       columns: [
         {
           id: "col-sd-lead",
-          title: "Qualified Leads (2)",
-          cards: [
-            { id: "sdc-1", title: "Cyberdyne Systems — $65,000 (AI Infrastructure)", cover: "/remote_laptop_cover.jpg", hasDesc: true, assignee: "NS" },
-            { id: "sdc-2", title: "Initech Global — $35,000 (Migration Pilot)", checklist: "0/2" }
-          ]
+          title: "Qualified Leads",
+          cards: []
         },
         {
           id: "col-sd-demo",
-          title: "Meeting / Demo (2)",
-          cards: [
-            { id: "sdc-3", title: "Stark Industries — $120,000 (Full Platform License)", cover: "/goal_staircase_cover.jpg", hasEye: true, assignee: "NS" },
-            { id: "sdc-4", title: "Umbrella Corp — $50,000 (Custom Security Add-on)", hasDesc: true }
-          ]
+          title: "Meeting / Demo",
+          cards: []
         },
         {
           id: "col-sd-proposal",
-          title: "Proposal Sent (2)",
-          cards: [
-            { id: "sdc-5", title: "Apex Enterprise — $45,000 (Annual Enterprise Tier)", cover: "/social_media_cover.jpg", attachments: 1, hasDesc: true },
-            { id: "sdc-6", title: "Massive Dynamic — $80,000 (Multi-Region Cluster)", checklist: "1/3" }
-          ]
+          title: "Proposal Sent",
+          cards: []
         },
         {
           id: "col-sd-negotiation",
-          title: "Negotiation (2)",
-          cards: [
-            { id: "sdc-7", title: "Wayne Enterprises — $95,000 (Executive Signoff)", cover: "/support_cover.jpg", isTemplate: true, checklist: "2/3" },
-            { id: "sdc-8", title: "Oscorp BioTech — $70,000 (SLA Agreement Review)", hasDesc: true }
-          ]
+          title: "Negotiation",
+          cards: []
         },
         {
           id: "col-sd-won",
-          title: "Closed Won (2)",
-          cards: [
-            { id: "sdc-9", title: "Hooli Cloud — $90,000 (Signed 2-Year Contract)", checklistDone: "3/3" },
-            { id: "sdc-10", title: "Pied Piper — $60,000 (Enterprise Deployment Active)", checklistDone: "3/3" }
-          ]
+          title: "Closed Won",
+          cards: []
         }
       ],
-      stats: {
-        totalValue: "$415,000",
-        winRate: "74%",
-        activeDeals: 5,
-        avgDealSize: "$83,000"
-      },
       stages: [
         {
           id: "lead",
           name: "Qualified Leads",
-          deals: [
-            { id: "d1", company: "Cyberdyne Systems", value: "$65,000", owner: "Marcus V.", probability: "40%" },
-          ]
+          deals: []
         },
         {
           id: "demo",
           name: "Meeting / Demo",
-          deals: [
-            { id: "d2", company: "Stark Industries", value: "$120,000", owner: "Sarah J.", probability: "60%" },
-          ]
+          deals: []
         },
         {
           id: "proposal",
           name: "Proposal Sent",
-          deals: [
-            { id: "d3", company: "Apex Enterprise", value: "$45,000", owner: "David C.", probability: "75%" },
-          ]
+          deals: []
         },
         {
           id: "negotiation",
           name: "Negotiation",
-          deals: [
-            { id: "d4", company: "Wayne Enterprises", value: "$95,000", owner: "Sarah J.", probability: "85%" },
-          ]
+          deals: []
         },
         {
           id: "won",
           name: "Closed Won",
-          deals: [
-            { id: "d5", company: "Hooli Cloud", value: "$90,000", owner: "Marcus V.", probability: "100%" },
-          ]
+          deals: []
         }
       ]
     },
@@ -818,8 +708,8 @@ export const channelTemplates: ChannelTemplate[] = [
     id: "remote-standup",
     name: "Async Daily Standup & Sync",
     category: "remote-work",
-    author: "WorkFlow Core",
-    uses: "52.1K",
+    author: "nannex",
+    uses: "",
     badge: "Distributed Teams",
     tagline: "Coordinate asynchronous standups, daily priorities, and blocker resolution across timezones.",
     defaultTab: "Standup Board",
@@ -828,12 +718,6 @@ export const channelTemplates: ChannelTemplate[] = [
       { id: "blockers", name: "Blockers & Asks", icon: "alert-circle", description: "Flagged impediments and team support queue" },
     ],
     bannerGradient: "from-cyan-600 via-sky-600 to-indigo-700",
-    starterTasks: [
-      { id: "rs-1", title: "Share 3 key priorities for today in #standup thread", status: "done", priority: "High", date: "9:00 AM", tag: "Daily" },
-      { id: "rs-2", title: "Flag design dependency blocker for payment modal", status: "in_progress", priority: "High", date: "Urgent", tag: "Blocker" },
-      { id: "rs-3", title: "Async review of pull request #142 before merge window", status: "todo", priority: "Medium", date: "Today", tag: "Code Review" },
-      { id: "rs-4", title: "Post Friday celebration shout-outs and team kudos", status: "todo", priority: "Low", date: "Friday", tag: "Culture" },
-    ],
     templateConfig: {
       bgImage: "/calm_ocean_bg.jpg",
       boardName: "Async Daily Standup & Sync",
@@ -841,36 +725,22 @@ export const channelTemplates: ChannelTemplate[] = [
         {
           id: "col-rs-yesterday",
           title: "Yesterday Completed",
-          cards: [
-            { id: "rsc-1", title: "Migrated database schema to PostgreSQL 16", checklistDone: "3/3", hasDesc: true },
-            { id: "rsc-2", title: "Refactored chat feed hooks for real-time latency", cover: "/remote_laptop_cover.jpg" },
-            { id: "rsc-3", title: "Reviewed pull request #142 before merge window", checklistDone: "2/2" }
-          ]
+          cards: []
         },
         {
           id: "col-rs-today",
           title: "Today's Focus",
-          cards: [
-            { id: "rsc-4", title: "Implement new templates page full-screen UI", cover: "/goal_staircase_cover.jpg", hasEye: true, assignee: "NS" },
-            { id: "rsc-5", title: "Conduct customer discovery sync calls", hasDesc: true },
-            { id: "rsc-6", title: "Audit cross-browser styling & responsiveness", checklist: "0/3" }
-          ]
+          cards: []
         },
         {
           id: "col-rs-blockers",
           title: "Blockers & Asks",
-          cards: [
-            { id: "rsc-7", title: "[BLOCKER] Awaiting Apple App Store review approval", isTemplate: true, checklist: "0/2", cover: "/support_cover.jpg" },
-            { id: "rsc-8", title: "Staging database replication latency spike", hasDesc: true }
-          ]
+          cards: []
         },
         {
           id: "col-rs-kudos",
           title: "Kudos & Shoutouts",
-          cards: [
-            { id: "rsc-9", title: "Kudos to Priya for shipping the analytics dashboard!", cover: "/social_media_cover.jpg", attachments: 1 },
-            { id: "rsc-10", title: "Welcome our new frontend engineer to the team!", hasEye: true }
-          ]
+          cards: []
         }
       ]
     },
@@ -904,8 +774,8 @@ export const channelTemplates: ChannelTemplate[] = [
     id: "team-learning",
     name: "Team Academy & Training Hub",
     category: "education",
-    author: "WorkFlow Academy",
-    uses: "18.7K",
+    author: "nannex",
+    uses: "",
     badge: "Learning Curriculum",
     tagline: "Structured curriculum tracks, skill development benchmarks, and certification checklists.",
     defaultTab: "Curriculum",
@@ -914,12 +784,6 @@ export const channelTemplates: ChannelTemplate[] = [
       { id: "certifications", name: "Certifications", icon: "award", description: "Team skill badges and completion status" },
     ],
     bannerGradient: "from-emerald-600 via-teal-600 to-indigo-700",
-    starterTasks: [
-      { id: "tl-1", title: "Complete Module 1: System Architecture Fundamentals", status: "done", priority: "High", date: "Week 1", tag: "Engineering" },
-      { id: "tl-2", title: "Hands-on Workshop: Security best practices & OWASP", status: "in_progress", priority: "High", date: "Week 2", tag: "Security" },
-      { id: "tl-3", title: "Submit capstone project design doc for peer review", status: "todo", priority: "Medium", date: "Week 3", tag: "Capstone" },
-      { id: "tl-4", title: "Schedule final assessment and certification review", status: "todo", priority: "Low", date: "Week 4", tag: "Certification" },
-    ],
     templateConfig: {
       bgImage: "/library_books_bg.jpg",
       boardName: "Team Academy & Training Hub",
@@ -928,39 +792,36 @@ export const channelTemplates: ChannelTemplate[] = [
           id: "col-tl-curriculum",
           title: "Curriculum Modules",
           cards: [
-            { id: "tlc-1", title: "Module 1: Architecture & Design System", cover: "/remote_laptop_cover.jpg", checklistDone: "3/3" },
-            { id: "tlc-2", title: "Module 2: API Design & NestJS Microservices", checklistDone: "3/3", hasDesc: true },
-            { id: "tlc-3", title: "Module 3: Database Indexing & Query Optimization", checklist: "1/4", hasEye: true }
+            { id: "tlc-1", title: "Module 1: Architecture & Design System", cover: "/remote_laptop_cover.jpg" },
+            { id: "tlc-2", title: "Module 2: API Design & NestJS Microservices" },
+            { id: "tlc-3", title: "Module 3: Database Indexing & Query Optimization" }
           ]
         },
         {
           id: "col-tl-workshops",
           title: "Hands-on Workshops",
           cards: [
-            { id: "tlc-4", title: "Security Best Practices & OWASP Top 10", cover: "/goal_staircase_cover.jpg", isTemplate: true, checklist: "0/3", assignee: "NS" },
-            { id: "tlc-5", title: "Zero-Downtime Deployment & CI/CD Pipelines", hasDesc: true }
+            { id: "tlc-4", title: "Security Best Practices & OWASP Top 10", cover: "/goal_staircase_cover.jpg" },
+            { id: "tlc-5", title: "Zero-Downtime Deployment & CI/CD Pipelines" }
           ]
         },
         {
           id: "col-tl-capstone",
           title: "Capstone Projects",
           cards: [
-            { id: "tlc-6", title: "Full-Stack Dashboard Capstone Review", cover: "/social_media_cover.jpg", attachments: 2, hasDesc: true },
-            { id: "tlc-7", title: "Microservice Event Queue Architecture Draft", checklist: "0/2" }
+            { id: "tlc-6", title: "Full-Stack Dashboard Capstone Review", cover: "/social_media_cover.jpg" },
+            { id: "tlc-7", title: "Microservice Event Queue Architecture Draft" }
           ]
         },
         {
           id: "col-tl-certified",
           title: "Certified Teammates",
-          cards: [
-            { id: "tlc-8", title: "Frontend Specialist Certification Awarded", checklistDone: "4/4", assignee: "NS" },
-            { id: "tlc-9", title: "DevOps Practitioner Credential Earned", cover: "/support_cover.jpg", checklistDone: "4/4" }
-          ]
+          cards: []
         }
       ],
       modules: [
-        { id: "m-1", title: "Module 1: Architecture & Design System", duration: "2 hours", completed: true },
-        { id: "m-2", title: "Module 2: API Design & NestJS Microservices", duration: "3 hours", completed: true },
+        { id: "m-1", title: "Module 1: Architecture & Design System", duration: "2 hours", completed: false },
+        { id: "m-2", title: "Module 2: API Design & NestJS Microservices", duration: "3 hours", completed: false },
         { id: "m-3", title: "Module 3: Database Indexing & Query Optimization", duration: "2.5 hours", completed: false },
         { id: "m-4", title: "Module 4: CI/CD Pipelines & Zero-Downtime Deploys", duration: "2 hours", completed: false },
       ]
@@ -995,4 +856,40 @@ export const channelTemplates: ChannelTemplate[] = [
 
 export function getTemplateById(id: string): ChannelTemplate | undefined {
   return channelTemplates.find(t => t.id === id);
+}
+
+/** Fills the fields the UI relies on; admin-created templates only carry the basics. */
+export function normalizeTemplate(value: unknown): ChannelTemplate {
+  const raw = value && typeof value === "object"
+    ? value as Partial<Omit<ChannelTemplate, "id">> & { id?: string | number }
+    : {};
+  return {
+    ...raw,
+    id: String(raw.id),
+    name: raw.name || "Untitled template",
+    category: raw.category || "project-management",
+    author: raw.author || "Workspace admin",
+    uses: raw.uses != null ? String(raw.uses) : "",
+    defaultTab: raw.defaultTab || "Board",
+    customTabs: Array.isArray(raw.customTabs) ? raw.customTabs : [],
+    templateConfig: raw.templateConfig && typeof raw.templateConfig === "object" ? raw.templateConfig : {},
+    tabs: Array.isArray(raw.tabs) ? raw.tabs : [],
+  };
+}
+
+/** Built-in templates plus the ones added in the admin console (admin copies win on id clashes). */
+export function mergeTemplates(remote: unknown): ChannelTemplate[] {
+  const extra = Array.isArray(remote) ? remote.map(normalizeTemplate) : [];
+  const ids = new Set(extra.map((t) => t.id));
+  return [...channelTemplates.filter((t) => !ids.has(t.id)), ...extra];
+}
+
+/** The columns a board created from this template starts with. */
+export function templateBoardLists(template: ChannelTemplate): { title: string }[] {
+  const columns = Array.isArray(template.templateConfig?.columns) ? template.templateConfig.columns : [];
+  return columns
+    .map((c) => (typeof c?.title === "string" ? c.title.trim() : ""))
+    .filter(Boolean)
+    .slice(0, 20)
+    .map((title) => ({ title }));
 }

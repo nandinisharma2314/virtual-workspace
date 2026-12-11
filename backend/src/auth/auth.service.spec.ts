@@ -3,6 +3,7 @@ import { AuthService } from './auth.service.js';
 import { UsersService } from '../users/users.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { DatabaseService } from '../database/database.service.js';
 import { MailService } from '../mail/mail.service.js';
 
 describe('AuthService', () => {
@@ -16,6 +17,7 @@ describe('AuthService', () => {
         { provide: JwtService, useValue: {} },
         { provide: WorkspacesService, useValue: {} },
         { provide: MailService, useValue: {} },
+        { provide: DatabaseService, useValue: {} },
       ],
     }).compile();
 

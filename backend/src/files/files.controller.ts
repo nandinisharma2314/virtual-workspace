@@ -1,3 +1,4 @@
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import {
   Controller,
   Get,
@@ -9,25 +10,69 @@ import {
   Delete,
   UseGuards,
   Req,
+  Res,
   Query,
-  Headers,
   BadRequestException,
   ForbiddenException,
-  InternalServerErrorException,
+  NotFoundException,
 } from '@nestjs/common';
+import { NEXT_CURSOR_HEADER, parseListPage } from '../common/list-page.js';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
+import { Type } from 'class-transformer';
+import { IsOptional, IsString, MaxLength } from 'class-validator';
+import type { Request, Response } from 'express';
+import * as fs from 'fs';
+import * as path from 'path';
 import { FilesService } from './files.service.js';
-import { CreateFileDto } from './dto/create-file.dto.js';
-import { UpdateFileDto } from './dto/update-file.dto.js';
+import {
+  CreateFileDto,
+  UpdateFileDto,
+  UploadUrlQueryDto,
+} from './dto/create-file.dto.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
+import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
+import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
+import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
+import {
+  StorageService,
+  contentDisposition,
+} from '../storage/storage.service.js';
+
+/**
+ * Content types the local store may send, so browsers can play voice notes and show images.
+ * Anything else (HTML, SVG, scripts, ...) is sent as a plain download.
+ */
+const LOCAL_CONTENT_TYPES: Record<string, string> = {
+  webm: 'audio/webm',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  ogg: 'audio/ogg',
+  wav: 'audio/wav',
+  mp4: 'video/mp4',
+  mov: 'video/quicktime',
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+};
+
+class UploadUrlQuery extends UploadUrlQueryDto {
+  @Type(() => Number)
+  declare size: number;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  channelId?: string;
+}
 
 @Controller('files')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, WorkspaceGuard)
 export class FilesController {
-  constructor(
-    private readonly filesService: FilesService,
-    private readonly workspacesService: WorkspacesService,
-  ) {}
+  constructor(private readonly filesService: FilesService) {}
 
   @Get('storage-status')
   getStorageStatus() {
@@ -35,111 +80,166 @@ export class FilesController {
   }
 
   @Get('upload-url')
-  async getUploadUrl(
-    @Query('filename') filename: string,
-    @Query('contentType') contentType: string,
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
+  @RequireWorkspace()
+  getUploadUrl(
+    @Query() query: UploadUrlQuery,
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
   ) {
-    if (!filename || !contentType) {
-      throw new BadRequestException('filename and contentType query parameters are required');
-    }
-    const userId = req.user?.sub;
-    const workspaceId = wsIdHeader && !isNaN(Number(wsIdHeader)) ? Number(wsIdHeader) : undefined;
-    if (workspaceId && userId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('files:manage')) {
-        throw new ForbiddenException('You do not have permission to upload files to this workspace');
-      }
-    }
-    return this.filesService.generateUploadUrl(filename, contentType);
-  }
-
-  @Get(':id/download-url')
-  getDownloadUrl(@Param('id') id: string, @Query('name') name?: string) {
-    return this.filesService.generateDownloadUrl(+id, name);
+    return this.filesService.generateUploadUrl(
+      query,
+      workspace,
+      req.user.sub,
+      query.channelId,
+    );
   }
 
   @Post()
-  async create(
-    @Body() createFileDto: CreateFileDto,
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
+  @RequireWorkspace()
+  create(
+    @Body() dto: CreateFileDto,
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
   ) {
-    try {
-      const userId = req.user.sub;
-      const rawWsId = (createFileDto as any).workspaceId || wsIdHeader;
-      const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-      if (workspaceId) {
-        const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-        if (!auth.isOwner && !auth.permissions.includes('files:manage')) {
-          throw new ForbiddenException('You do not have permission to upload files to this workspace');
-        }
-      }
-      return await this.filesService.create(createFileDto, userId, workspaceId);
-    } catch (err: any) {
-      if (err instanceof ForbiddenException) throw err;
-      throw new InternalServerErrorException(`FilesController error: ${err.message || JSON.stringify(err)}`);
-    }
+    return this.filesService.create(dto, req.user.sub, workspace);
   }
 
   @Get()
+  @RequireWorkspace()
   async findAll(
-    @Req() req: any,
-    @Query('projectId') projectId?: string,
-    @Headers('x-workspace-id') wsIdHeader?: string,
-    @Query('workspaceId') wsIdQuery?: string,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Query() query: Record<string, unknown>,
+    @Res({ passthrough: true }) response: Response,
   ) {
-    const userId = req.user?.sub;
-    const rawWsId = wsIdHeader || wsIdQuery;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    if (workspaceId && userId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-    }
-    return this.filesService.findAll(projectId ? +projectId : undefined, workspaceId);
+    const page = await this.filesService.findAll(
+      workspace.id,
+      parseListPage(query),
+    );
+    if (page.nextCursor)
+      response.setHeader(NEXT_CURSOR_HEADER, page.nextCursor);
+    return page.items;
+  }
+
+  @Get(':id/download-url')
+  getDownloadUrl(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.filesService.generateDownloadUrl(id, req.user.sub);
   }
 
   @Get(':id')
-  findOne(@Param('id') id: string) {
-    return this.filesService.findOne(+id);
+  findOne(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.filesService.findOne(id, req.user.sub);
   }
 
   @Patch(':id')
-  update(@Param('id') id: string, @Body() updateFileDto: UpdateFileDto) {
-    return this.filesService.update(+id, updateFileDto);
+  update(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateFileDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.filesService.update(id, req.user.sub, dto);
   }
 
   @Delete(':id')
-  async remove(
-    @Param('id') id: string,
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
+  remove(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user?.sub;
-    const file = await this.filesService.findOne(+id);
-    const targetWsId = file?.workspaceId || (wsIdHeader && !isNaN(Number(wsIdHeader)) ? Number(wsIdHeader) : undefined);
-    if (targetWsId && userId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, targetWsId);
-      if (!auth.isOwner && !auth.permissions.includes('files:manage')) {
-        throw new ForbiddenException('You do not have permission to delete files from this workspace');
-      }
-    }
-    return this.filesService.remove(+id);
+    return this.filesService.remove(id, req.user.sub);
   }
 }
 
 /**
- * Public controller for local development simulated uploads
- * (when Cloudflare R2 / AWS S3 are not configured in dev)
+ * Local file store for development when no R2/S3 bucket is configured. Requests are
+ * authorised by the HMAC-signed URLs issued by the API (like S3 presigned URLs).
  */
 @Controller('files')
 export class FilesDevController {
+  constructor(private readonly storage: StorageService) {}
+
   @Put('dev-upload')
-  handleDevUpload(@Query('key') key: string) {
-    return {
-      success: true,
-      message: 'Local development file uploaded successfully',
-      key: key || 'local-dev-key',
-    };
+  async upload(
+    @Query('key') key: string,
+    @Query('size') size: string,
+    @Query('expires') expires: string,
+    @Query('sig') sig: string,
+    @Req() req: Request,
+  ) {
+    if (!this.storage.localStorageEnabled) throw new NotFoundException();
+    if (!this.storage.verifyLocalSignature('upload', key, expires, sig, size)) {
+      throw new ForbiddenException('Invalid or expired upload URL');
+    }
+
+    const maxBytes = Number(size);
+    const filePath = this.storage.localPathFor(key);
+    await fs.promises.mkdir(path.dirname(filePath), { recursive: true });
+
+    try {
+      await new Promise<void>((resolve, reject) => {
+        let received = 0;
+        const out = fs.createWriteStream(filePath);
+        req.on('data', (chunk: Buffer) => {
+          received += chunk.length;
+          if (received > maxBytes) {
+            req.unpipe(out);
+            out.destroy();
+            reject(
+              new BadRequestException(
+                'Upload is larger than the declared size',
+              ),
+            );
+          }
+        });
+        req.on('error', reject);
+        out.on('error', reject);
+        out.on('finish', resolve);
+        req.pipe(out);
+      });
+    } catch (err) {
+      await fs.promises.rm(filePath, { force: true });
+      throw err;
+    }
+
+    return { success: true, key };
+  }
+
+  @Get('dev-download')
+  async download(
+    @Query('key') key: string,
+    @Query('name') name: string,
+    @Query('expires') expires: string,
+    @Query('sig') sig: string,
+    @Res() res: Response,
+  ) {
+    if (!this.storage.localStorageEnabled) throw new NotFoundException();
+    if (
+      !this.storage.verifyLocalSignature('download', key, expires, sig, name)
+    ) {
+      throw new ForbiddenException('Invalid or expired download URL');
+    }
+
+    const filePath = this.storage.localPathFor(key);
+    try {
+      await fs.promises.access(filePath);
+    } catch {
+      throw new NotFoundException('File not found');
+    }
+
+    res.setHeader(
+      'Content-Disposition',
+      contentDisposition(name || 'download'),
+    );
+    const extension = (name || key).split('.').pop()?.toLowerCase() ?? '';
+    res.setHeader(
+      'Content-Type',
+      LOCAL_CONTENT_TYPES[extension] ?? 'application/octet-stream',
+    );
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    fs.createReadStream(filePath).pipe(res);
   }
 }

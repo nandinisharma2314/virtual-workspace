@@ -18,23 +18,29 @@ body {
   font-family: var(--font-sans);
 }
 
-/* Hide scrollbar globally across the entire project but keep functionality */
+/* Thin, unobtrusive scrollbars (content that scrolls must stay discoverable). */
 * {
-  scrollbar-width: none !important; /* Firefox */
-  -ms-overflow-style: none !important; /* IE and Edge */
+  scrollbar-width: thin;
+  scrollbar-color: rgb(203 213 225) transparent;
 }
 
 *::-webkit-scrollbar {
-  display: none !important; /* Chrome, Safari, Opera */
-  width: 0 !important;
-  height: 0 !important;
+  width: 8px;
+  height: 8px;
 }
 
-/* Custom slim scrollbar classes overridden to hide completely */
-.custom-scrollbar {
-  scrollbar-width: none !important;
+*::-webkit-scrollbar-thumb {
+  background-color: rgb(203 213 225);
+  border-radius: 9999px;
 }
 
-.custom-scrollbar::-webkit-scrollbar {
-  display: none !important;
+*::-webkit-scrollbar-track {
+  background: transparent;
 }
+
+/*
+ * Gradient stops chosen in the admin console (themes, board backgrounds, template banners) are
+ * stored as class names, so every colour/shade combination has to be generated up front.
+ */
+@source inline("{from,via,to}-{slate,gray,zinc,neutral,stone,red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,indigo,violet,purple,fuchsia,pink,rose}-{50,{100..900..100},950}");
+@source inline("bg-gradient-to-{t,tr,r,br,b,bl,l,tl}");

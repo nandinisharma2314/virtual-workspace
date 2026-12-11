@@ -1,166 +1,207 @@
-import { Injectable, Logger, NotFoundException, BadRequestException } from '@nestjs/common';
-import { CreateFileDto } from './dto/create-file.dto.js';
-import { UpdateFileDto } from './dto/update-file.dto.js';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  ServiceUnavailableException,
+} from '@nestjs/common';
+import {
+  CreateFileDto,
+  UpdateFileDto,
+  UploadUrlQueryDto,
+} from './dto/create-file.dto.js';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import {
+  WorkspaceAccess,
+  hasPermission,
+} from '../workspaces/workspace-access.js';
+import { ChatService } from '../chat/chat.service.js';
+import { StorageService } from '../storage/storage.service.js';
+import { SystemConfigService } from '../system-config/system-config.service.js';
 import * as schema from '../database/schema.js';
-import { eq, desc, and } from 'drizzle-orm';
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
-import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import * as crypto from 'crypto';
+import { eq, desc, and, isNull } from 'drizzle-orm';
+import {
+  beforePageCursor,
+  finishListPage,
+  ListPage,
+  pageTimestamp,
+} from '../common/list-page.js';
 
-export type StorageProvider = 'cloudflare-r2' | 'aws-s3' | 'local-dev';
-
-export interface StorageStatus {
-  isConfigured: boolean;
-  provider: StorageProvider;
-  bucketName: string | null;
-  publicUrl: string | null;
-}
+type FileRow = typeof schema.files.$inferSelect;
 
 @Injectable()
 export class FilesService {
   private readonly logger = new Logger(FilesService.name);
-  private s3Client: S3Client | null = null;
-  private bucketName: string | null = null;
-  private publicUrl: string | null = null;
-  private provider: StorageProvider = 'local-dev';
-  private isConfigured = false;
 
   constructor(
     private readonly dbService: DatabaseService,
     private readonly notificationsService: NotificationsService,
-  ) {
-    this.initializeStorageClient();
+    private readonly workspacesService: WorkspacesService,
+    private readonly chatService: ChatService,
+    private readonly storage: StorageService,
+    private readonly systemConfig: SystemConfigService,
+  ) {}
+
+  getStorageStatus() {
+    return this.storage.getStatus();
   }
 
-  private initializeStorageClient() {
-    // Check Cloudflare R2 credentials
-    const r2AccountId = process.env.R2_ACCOUNT_ID;
-    const r2AccessKeyId = process.env.R2_ACCESS_KEY_ID;
-    const r2SecretAccessKey = process.env.R2_SECRET_ACCESS_KEY;
-    const r2BucketName = process.env.R2_BUCKET_NAME;
-    const r2PublicUrl = process.env.R2_PUBLIC_URL;
-
-    // Check AWS S3 / MinIO credentials
-    const awsAccessKeyId = process.env.AWS_ACCESS_KEY_ID;
-    const awsSecretAccessKey = process.env.AWS_SECRET_ACCESS_KEY;
-    const awsBucket = process.env.AWS_S3_BUCKET;
-    const awsRegion = process.env.AWS_REGION || 'us-east-1';
-    const s3Endpoint = process.env.S3_ENDPOINT;
-
-    if (r2AccountId && r2AccessKeyId && r2SecretAccessKey && r2BucketName) {
-      // Cloudflare R2 Configuration
-      const endpoint = `https://${r2AccountId}.r2.cloudflarestorage.com`;
-      this.bucketName = r2BucketName;
-      this.publicUrl = r2PublicUrl ? r2PublicUrl.replace(/\/$/, '') : null;
-      this.provider = 'cloudflare-r2';
-      this.isConfigured = true;
-
-      this.s3Client = new S3Client({
-        region: 'auto',
-        endpoint,
-        credentials: {
-          accessKeyId: r2AccessKeyId,
-          secretAccessKey: r2SecretAccessKey,
-        },
-      });
-      this.logger.log(`Initialized Cloudflare R2 Object Storage for bucket: ${this.bucketName}`);
-    } else if (awsAccessKeyId && awsSecretAccessKey && awsBucket) {
-      // Standard AWS S3 / MinIO Configuration
-      this.bucketName = awsBucket;
-      this.publicUrl = process.env.S3_PUBLIC_URL ? process.env.S3_PUBLIC_URL.replace(/\/$/, '') : null;
-      this.provider = 'aws-s3';
-      this.isConfigured = true;
-
-      this.s3Client = new S3Client({
-        region: awsRegion,
-        ...(s3Endpoint ? { endpoint: s3Endpoint, forcePathStyle: true } : {}),
-        credentials: {
-          accessKeyId: awsAccessKeyId,
-          secretAccessKey: awsSecretAccessKey,
-        },
-      });
-      this.logger.log(`Initialized AWS S3 Object Storage for bucket: ${this.bucketName} (region: ${awsRegion})`);
-    } else {
-      this.provider = 'local-dev';
-      this.isConfigured = false;
-      this.logger.warn(
-        'Cloudflare R2 / AWS S3 credentials are not configured. FilesService is running in local-dev fallback mode.',
+  /** Enforces the admin console's size and extension limits. */
+  private async assertAllowed(fileName: string, size?: number | null) {
+    const policy = await this.systemConfig.getUploadPolicy();
+    const extension = fileName.includes('.')
+      ? fileName.split('.').pop()!.toLowerCase()
+      : '';
+    if (
+      policy.allowedExtensions.length > 0 &&
+      !policy.allowedExtensions.includes(extension)
+    ) {
+      throw new BadRequestException(
+        `Files of type ".${extension || '?'}" are not allowed. Allowed: ${policy.allowedExtensions.join(', ')}`,
+      );
+    }
+    if (size && size > policy.maxBytes) {
+      throw new BadRequestException(
+        `Files must be smaller than ${policy.maxUploadSizeMB} MB`,
       );
     }
   }
 
   /**
-   * Get current storage provider status
+   * Files shared in a conversation or call follow its access: chat channels and DMs, and
+   * meeting calls (meeting_<id>) for the people who can join them.
    */
-  getStorageStatus(): StorageStatus {
-    return {
-      isConfigured: this.isConfigured,
-      provider: this.provider,
-      bucketName: this.bucketName,
-      publicUrl: this.publicUrl,
-    };
+  private async canUseRoom(roomId: string, userId: number) {
+    return (await this.chatService.getCallRoomAccess(roomId, userId)).canJoin;
   }
 
-  async create(createFileDto: CreateFileDto, userId: number, workspaceId?: number) {
-    let validUserId: number | null = userId;
-
-    if (userId) {
-      const [existingUser] = await this.dbService.db
-        .select({ id: schema.users.id, name: schema.users.name, role: schema.users.role })
-        .from(schema.users)
-        .where(eq(schema.users.id, userId));
-
-      if (!existingUser) {
-        validUserId = null;
+  /** Uploads into a channel need chat access; workspace uploads need files:manage. */
+  private async assertCanUpload(
+    access: WorkspaceAccess,
+    userId: number,
+    channelId?: string,
+  ) {
+    if (channelId) {
+      if (!(await this.canUseRoom(channelId, userId))) {
+        throw new ForbiddenException(
+          'You cannot share files in this conversation',
+        );
       }
+      return;
+    }
+    if (!hasPermission(access, 'files:manage')) {
+      throw new ForbiddenException(
+        'You do not have permission to upload files to this workspace',
+      );
+    }
+  }
+
+  async generateUploadUrl(
+    query: UploadUrlQueryDto,
+    access: WorkspaceAccess,
+    userId: number,
+    channelId?: string,
+  ) {
+    await this.assertCanUpload(access, userId, channelId);
+    await this.assertAllowed(query.filename, query.size);
+    if (!this.storage.isConfigured && !this.storage.localStorageEnabled) {
+      throw new ServiceUnavailableException(
+        'File storage is not configured on this server',
+      );
     }
 
-    const fileUrl =
-      createFileDto.url ||
-      (this.publicUrl && createFileDto.storageKey
-        ? `${this.publicUrl}/${createFileDto.storageKey}`
-        : '');
-    const resolvedWorkspaceId = (createFileDto as any).workspaceId || workspaceId || null;
+    const storageKey = StorageService.buildKey(access.id, query.filename);
+    const uploadUrl = await this.storage.createUploadUrl(
+      storageKey,
+      query.contentType || 'application/octet-stream',
+      query.size,
+    );
+    return { uploadUrl, storageKey, provider: this.storage.provider };
+  }
+
+  async create(dto: CreateFileDto, userId: number, access: WorkspaceAccess) {
+    const workspaceId = access.id;
+    const channelId = dto.channelId
+      ? this.chatService.getCanonicalDmChannelId(dto.channelId, userId)
+      : undefined;
+    await this.assertCanUpload(access, userId, channelId);
+    await this.workspacesService.assertReferencesInWorkspace(workspaceId, {
+      projectId: dto.projectId,
+    });
+
+    let storedSize: number | null = null;
+    if (dto.storageKey) {
+      // Only keys issued for this workspace by GET /files/upload-url can be registered.
+      if (!StorageService.isKeyForWorkspace(dto.storageKey, workspaceId)) {
+        throw new BadRequestException(
+          'Unknown storage key; request an upload URL first',
+        );
+      }
+      const [alreadyRegistered] = await this.dbService.db
+        .select({ id: schema.files.id })
+        .from(schema.files)
+        .where(eq(schema.files.storageKey, dto.storageKey))
+        .limit(1);
+      if (alreadyRegistered) {
+        throw new ConflictException('This upload has already been saved');
+      }
+      // The size on record is what was actually stored, not what the client says.
+      storedSize = await this.storage.statObject(dto.storageKey);
+      if (storedSize === null) {
+        throw new BadRequestException(
+          'The file was not uploaded. Please try again.',
+        );
+      }
+      await this.assertAllowed(dto.name, storedSize);
+    } else if (!dto.url) {
+      throw new BadRequestException('Either storageKey or url is required');
+    }
 
     const [inserted] = await this.dbService.db
       .insert(schema.files)
       .values({
-        name: createFileDto.name,
-        url: fileUrl,
-        storageKey: createFileDto.storageKey,
-        size: createFileDto.size,
-        type: createFileDto.type,
-        uploadedById: validUserId,
-        projectId: createFileDto.projectId,
-        workspaceId: resolvedWorkspaceId,
+        name: dto.name.trim(),
+        url: dto.storageKey
+          ? this.storage.publicUrlFor(dto.storageKey)
+          : dto.url!,
+        storageKey: dto.storageKey || null,
+        size: storedSize ?? dto.size ?? null,
+        type: dto.type || null,
+        uploadedById: userId,
+        projectId: dto.projectId || null,
+        workspaceId,
+        channelId: channelId || null,
         createdAt: new Date(),
       })
       .returning();
 
-    if (validUserId) {
+    // Conversation attachments are announced by their message, not as workspace files.
+    if (!channelId) {
       const [user] = await this.dbService.db
-        .select({ name: schema.users.name, role: schema.users.role })
+        .select({ name: schema.users.name })
         .from(schema.users)
-        .where(eq(schema.users.id, validUserId));
-
-      if (resolvedWorkspaceId) {
-        const notifMsg = `${user?.name || 'A team member'} uploaded a new file: "${createFileDto.name}"`;
-        await this.notificationsService.notifyWorkspaceMembers(resolvedWorkspaceId, notifMsg, 'File');
-      } else if (user && user.role === 'Admin') {
-        const notifMsg = `Admin ${user.name} uploaded a new file: "${createFileDto.name}"`;
-        await this.notificationsService.notifyAllExcept(validUserId, notifMsg, 'File');
-      }
+        .where(eq(schema.users.id, userId));
+      await this.notificationsService.notifyWorkspaceMembers(
+        workspaceId,
+        `${user?.name || 'A team member'} uploaded a new file: "${inserted.name}"`,
+        'File',
+        userId,
+      );
     }
 
     return inserted;
   }
 
-  async findAll(projectId?: number, workspaceId?: number) {
-    const baseQuery = this.dbService.db
+  /** Workspace files (not chat attachments), newest first. */
+  async findAll(workspaceId: number, { limit, projectId, cursor }: ListPage) {
+    const rows = await this.dbService.db
       .select({
         id: schema.files.id,
+        cursorTimestamp: pageTimestamp(schema.files.createdAt),
         name: schema.files.name,
         url: schema.files.url,
         storageKey: schema.files.storageKey,
@@ -170,170 +211,132 @@ export class FilesService {
         projectId: schema.files.projectId,
         workspaceId: schema.files.workspaceId,
         createdAt: schema.files.createdAt,
-        updatedAt: schema.files.updatedAt,
         uploaderName: schema.users.name,
         uploaderAvatar: schema.users.avatar,
         uploaderEmail: schema.users.email,
       })
       .from(schema.files)
-      .leftJoin(schema.users, eq(schema.files.uploadedById, schema.users.id));
-
-    if (workspaceId && projectId) {
-      return baseQuery
-        .where(and(eq(schema.files.workspaceId, workspaceId), eq(schema.files.projectId, projectId)))
-        .orderBy(desc(schema.files.createdAt));
-    }
-    if (workspaceId) {
-      return baseQuery
-        .where(eq(schema.files.workspaceId, workspaceId))
-        .orderBy(desc(schema.files.createdAt));
-    }
-    if (projectId) {
-      return baseQuery
-        .where(eq(schema.files.projectId, projectId))
-        .orderBy(desc(schema.files.createdAt));
-    }
-    return baseQuery
-      .orderBy(desc(schema.files.createdAt));
+      .leftJoin(schema.users, eq(schema.files.uploadedById, schema.users.id))
+      .where(
+        and(
+          eq(schema.files.workspaceId, workspaceId),
+          isNull(schema.files.channelId),
+          beforePageCursor(schema.files.createdAt, schema.files.id, cursor),
+          projectId ? eq(schema.files.projectId, projectId) : undefined,
+        ),
+      )
+      .orderBy(desc(schema.files.createdAt), desc(schema.files.id))
+      .limit(limit + 1);
+    return finishListPage(rows, limit);
   }
 
-  /**
-   * Generates a presigned PUT upload URL for secure client-side uploads.
-   * If storage credentials are not configured, returns a local dev upload URL.
-   */
-  async generateUploadUrl(filename: string, contentType: string) {
-    const sanitizedFilename = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-    const storageKey = `${crypto.randomUUID()}-${sanitizedFilename}`;
-
-    if (!this.isConfigured || !this.s3Client || !this.bucketName) {
-      // Local dev fallback URL
-      const appPort = process.env.PORT || 3001;
-      const devUploadUrl = `http://localhost:${appPort}/files/dev-upload?key=${encodeURIComponent(storageKey)}`;
-      return {
-        uploadUrl: devUploadUrl,
-        storageKey,
-        provider: 'local-dev',
-      };
-    }
-
-    try {
-      const command = new PutObjectCommand({
-        Bucket: this.bucketName,
-        Key: storageKey,
-        ContentType: contentType || 'application/octet-stream',
-      });
-
-      const uploadUrl = await getSignedUrl(this.s3Client, command, { expiresIn: 3600 });
-      return { uploadUrl, storageKey, provider: this.provider };
-    } catch (err: any) {
-      this.logger.error(`Error generating presigned upload URL: ${err.message}`, err);
-      throw err;
-    }
-  }
-
-  /**
-   * Generates a signed download URL or returns the public CDN URL for a file
-   */
-  async generateDownloadUrl(id: number, fallbackName?: string) {
-    let [file] = await this.dbService.db
-      .select()
-      .from(schema.files)
-      .where(eq(schema.files.id, id));
-
-    if (!file && fallbackName) {
-      const files = await this.dbService.db
-        .select()
-        .from(schema.files)
-        .where(eq(schema.files.name, fallbackName))
-        .orderBy(desc(schema.files.createdAt))
-        .limit(1);
-      file = files[0];
-    }
-
-    if (!file) {
-      throw new NotFoundException(`File not found`);
-    }
-
-    // Direct URL exists and is valid
-    if (file.url && file.url !== '#' && file.url !== '') {
-      return { downloadUrl: file.url };
-    }
-
-    if (!file.storageKey) {
-      throw new NotFoundException('File does not have an associated storage key or URL');
-    }
-
-    // If public CDN is configured, use it
-    if (this.publicUrl) {
-      return { downloadUrl: `${this.publicUrl}/${file.storageKey}` };
-    }
-
-    // Generate signed download URL if S3/R2 client is configured
-    if (this.isConfigured && this.s3Client && this.bucketName) {
-      try {
-        const command = new GetObjectCommand({
-          Bucket: this.bucketName,
-          Key: file.storageKey,
-          ResponseContentDisposition: `attachment; filename="${encodeURIComponent(file.name)}"`,
-        });
-
-        const downloadUrl = await getSignedUrl(this.s3Client, command, { expiresIn: 3600 });
-        return { downloadUrl };
-      } catch (err: any) {
-        this.logger.error(`Failed to generate signed download URL for file ${id}: ${err.message}`, err);
-        throw err;
-      }
-    }
-
-    if (file.url && file.url !== '#' && file.url !== '') {
-      return { downloadUrl: file.url };
-    }
-
-    throw new BadRequestException('Storage service is not configured for downloading this file');
-  }
-
-  async findOne(id: number) {
+  /** Loads a file the caller may access: chat attachments follow chat access. */
+  async getFileAccess(id: number, userId: number) {
     const [file] = await this.dbService.db
       .select()
       .from(schema.files)
       .where(eq(schema.files.id, id));
-
     if (!file) {
       throw new NotFoundException(`File with ID ${id} not found`);
     }
-    return file;
+
+    if (file.channelId) {
+      if (!(await this.canUseRoom(file.channelId, userId))) {
+        throw new NotFoundException(`File with ID ${id} not found`);
+      }
+      return { file, access: null as WorkspaceAccess | null };
+    }
+    const access = await this.workspacesService.requireAccess(
+      userId,
+      file.workspaceId,
+    );
+    return { file, access };
   }
 
-  async update(id: number, updateFileDto: UpdateFileDto) {
-    await this.findOne(id);
+  /** Uploaders manage their own files; other people's files need files:delete_any. */
+  private async assertCanManage(
+    file: FileRow,
+    access: WorkspaceAccess | null,
+    userId: number,
+  ) {
+    if (file.uploadedById === userId) return;
+    const workspaceAccess =
+      access ??
+      (await this.workspacesService.requireAccess(userId, file.workspaceId));
+    if (!hasPermission(workspaceAccess, 'files:delete_any')) {
+      throw new ForbiddenException(
+        'Only the person who uploaded this file or a workspace admin can change it',
+      );
+    }
+  }
+
+  async generateDownloadUrl(id: number, userId: number) {
+    const { file } = await this.getFileAccess(id, userId);
+
+    if (!file.storageKey) {
+      if (file.url && /^https?:\/\//.test(file.url)) {
+        return { downloadUrl: file.url };
+      }
+      throw new NotFoundException('This file has no stored content');
+    }
+
+    try {
+      return {
+        downloadUrl: await this.storage.createDownloadUrl(
+          file.storageKey,
+          file.name,
+        ),
+      };
+    } catch (err) {
+      this.logger.error(
+        `Failed to create download URL for file ${id}: ${err instanceof Error ? err.message : 'Unknown storage error'}`,
+      );
+      throw new ServiceUnavailableException('File storage is not available');
+    }
+  }
+
+  async findOne(id: number, userId: number) {
+    return (await this.getFileAccess(id, userId)).file;
+  }
+
+  async update(id: number, userId: number, dto: UpdateFileDto) {
+    const { file, access } = await this.getFileAccess(id, userId);
+    await this.assertCanManage(file, access, userId);
+    if (dto.projectId !== undefined && file.workspaceId) {
+      await this.workspacesService.assertReferencesInWorkspace(
+        file.workspaceId,
+        { projectId: dto.projectId },
+      );
+    }
+
+    const changes = {
+      ...(dto.name !== undefined ? { name: dto.name.trim() } : {}),
+      ...(dto.projectId !== undefined
+        ? { projectId: dto.projectId || null }
+        : {}),
+    };
+    if (Object.keys(changes).length === 0) {
+      return file;
+    }
+
     const [updated] = await this.dbService.db
       .update(schema.files)
-      .set(updateFileDto)
+      .set(changes)
       .where(eq(schema.files.id, id))
       .returning();
 
     return updated;
   }
 
-  async remove(id: number) {
-    const file = await this.findOne(id);
-
-    if (file.storageKey && this.isConfigured && this.s3Client && this.bucketName) {
-      try {
-        const command = new DeleteObjectCommand({
-          Bucket: this.bucketName,
-          Key: file.storageKey,
-        });
-        await this.s3Client.send(command);
-      } catch (r2Err) {
-        this.logger.warn(`Could not delete file ${file.storageKey} from object storage: ${r2Err}`);
-      }
-    }
+  async remove(id: number, userId: number) {
+    const { file, access } = await this.getFileAccess(id, userId);
+    await this.assertCanManage(file, access, userId);
 
     const [deleted] = await this.dbService.db
       .delete(schema.files)
       .where(eq(schema.files.id, id))
       .returning();
+    await this.storage.deleteObjects([file.storageKey]);
 
     return { message: 'File deleted successfully', file: deleted };
   }

@@ -1,26 +1,24 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useState, useEffect } from "react";
 import AdminTopbar from "@/components/AdminTopbar";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
+import { AdminSessionChangedError, adminFetch, adminGet, appAssetUrl, readApiError, type ApiResult } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
-import {
-  Palette,
-  Image as ImageIcon,
-  Plus,
-  Trash2,
-  RefreshCw,
-  Sparkles,
-  Check,
-  X,
-  Loader2,
-  Layers,
-} from "lucide-react";
+import { Palette, Image as ImageIcon, Plus, Trash2, RefreshCw, Sparkles, X, Loader2 } from "lucide-react";
+
+type Wallpaper = { id: string; name: string; image: string; desc?: string; category?: string };
+type GradientTheme = { id: string; name: string; gradient: string; category?: string };
+
+const fetchAssets = () =>
+  Promise.all([
+    adminGet<Wallpaper[]>("/admin/wallpapers", "The wallpapers could not be loaded."),
+    adminGet<GradientTheme[]>("/admin/themes", "The themes could not be loaded."),
+  ]);
 
 export default function AdminThemesPage() {
   const [activeTab, setActiveTab] = useState<"wallpapers" | "gradients">("wallpapers");
-  const [wallpapers, setWallpapers] = useState<any[]>([]);
-  const [themes, setThemes] = useState<any[]>([]);
+  const [wallpapers, setWallpapers] = useState<Wallpaper[]>([]);
+  const [themes, setThemes] = useState<GradientTheme[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Modal State
@@ -32,32 +30,30 @@ export default function AdminThemesPage() {
   const [desc, setDesc] = useState("");
   const [saving, setSaving] = useState(false);
 
-  const fetchAssets = async () => {
-    try {
-      setLoading(true);
-      const [resWallpapers, resThemes] = await Promise.all([
-        fetch(`${API_URL}/admin/wallpapers`, { headers: getAuthHeaders() }),
-        fetch(`${API_URL}/admin/themes`, { headers: getAuthHeaders() }),
-      ]);
-
-      if (resWallpapers.ok) {
-        const wp = await resWallpapers.json();
-        setWallpapers(Array.isArray(wp) ? wp : []);
-      }
-      if (resThemes.ok) {
-        const th = await resThemes.json();
-        setThemes(Array.isArray(th) ? th : []);
-      }
-    } catch (err) {
-      toast.error("Failed to load themes and wallpapers from database.");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const applyAssets = useCallback(([wp, th]: [ApiResult<Wallpaper[]>, ApiResult<GradientTheme[]>]) => {
+    if (wp.ok) setWallpapers(Array.isArray(wp.data) ? wp.data : []);
+    if (th.ok) setThemes(Array.isArray(th.data) ? th.data : []);
+    const failed = [wp, th].find((r) => !r.ok);
+    if (failed && !failed.ok && failed.error) toast.error(failed.error);
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    fetchAssets();
-  }, []);
+    let cancelled = false;
+    void fetchAssets().then((results) => {
+      if (!cancelled) applyAssets(results);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyAssets]);
+
+  const loadAssets = () => fetchAssets().then(applyAssets);
+
+  const refresh = () => {
+    setLoading(true);
+    void loadAssets();
+  };
 
   const handleOpenAddModal = (type: "wallpaper" | "gradient") => {
     setModalType(type);
@@ -81,30 +77,23 @@ export default function AdminThemesPage() {
 
     setSaving(true);
     try {
-      const endpoint = modalType === "wallpaper" ? `${API_URL}/admin/wallpapers` : `${API_URL}/admin/themes`;
-      
-      const payload = modalType === "wallpaper"
-        ? { name: name.trim(), image: imageOrGradient.trim(), desc: desc.trim(), category: category.trim() }
-        : { name: name.trim(), gradient: imageOrGradient.trim(), bgClass: `bg-gradient-to-r ${imageOrGradient.trim()}`, category: category.trim() };
+      const endpoint = modalType === "wallpaper" ? "/admin/wallpapers" : "/admin/themes";
+      const payload =
+        modalType === "wallpaper"
+          ? { name: name.trim(), image: imageOrGradient.trim(), desc: desc.trim() || undefined, category: category.trim() || undefined }
+          : { name: name.trim(), gradient: imageOrGradient.trim(), category: category.trim() || undefined };
 
-      const res = await fetch(endpoint, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getAuthHeaders(),
-        },
-        body: JSON.stringify(payload),
-      });
+      const res = await adminFetch(endpoint, { method: "POST", body: JSON.stringify(payload) });
 
       if (res.ok) {
-        toast.success(`${modalType === "wallpaper" ? "Wallpaper" : "Theme"} added successfully!`);
+        toast.success(`${modalType === "wallpaper" ? "Wallpaper" : "Theme"} added.`);
         setIsModalOpen(false);
-        fetchAssets();
+        void loadAssets();
       } else {
-        const data = await res.json().catch(() => null);
-        toast.error(data?.message || "Failed to save asset.");
+        toast.error(await readApiError(res, "The item could not be saved."));
       }
-    } catch (err) {
+    } catch (error) {
+      if (error instanceof AdminSessionChangedError) return;
       toast.error("Network error while creating asset.");
     } finally {
       setSaving(false);
@@ -114,23 +103,24 @@ export default function AdminThemesPage() {
   const handleDelete = (id: string, type: "wallpaper" | "theme", assetName: string) => {
     confirmDialog({
       title: `Delete ${type === "wallpaper" ? "Wallpaper" : "Theme"}`,
-      message: `Are you sure you want to delete "${assetName}"? It will no longer be available in the chat wallpaper picker.`,
+      message:
+        type === "wallpaper"
+          ? `Delete "${assetName}"? It will no longer be offered as a chat or board wallpaper.`
+          : `Delete "${assetName}"? It will no longer be offered as a board or chat colour theme.`,
       type: "danger",
       confirmText: "Delete",
       onConfirm: async () => {
         try {
-          const endpoint = type === "wallpaper" ? `${API_URL}/admin/wallpapers/${id}` : `${API_URL}/admin/themes/${id}`;
-          const res = await fetch(endpoint, {
-            method: "DELETE",
-            headers: getAuthHeaders(),
-          });
+          const endpoint = `${type === "wallpaper" ? "/admin/wallpapers" : "/admin/themes"}/${encodeURIComponent(id)}`;
+          const res = await adminFetch(endpoint, { method: "DELETE" });
           if (res.ok) {
-            toast.success("Asset deleted successfully.");
-            fetchAssets();
+            toast.success(`"${assetName}" deleted.`);
+            void loadAssets();
           } else {
-            toast.error("Failed to delete asset.");
+            toast.error(await readApiError(res, "The item could not be deleted."));
           }
-        } catch (err) {
+        } catch (error) {
+          if (error instanceof AdminSessionChangedError) return;
           toast.error("Network error while deleting asset.");
         }
       },
@@ -172,7 +162,8 @@ export default function AdminThemesPage() {
 
           <div className="flex items-center gap-3">
             <button
-              onClick={fetchAssets}
+              onClick={refresh}
+              aria-label="Refresh"
               disabled={loading}
               className="p-2 rounded-xl bg-white border border-gray-200/80 text-gray-500 hover:text-gray-900 hover:bg-gray-50 shadow-2xs transition-colors cursor-pointer"
             >
@@ -192,7 +183,7 @@ export default function AdminThemesPage() {
         {loading ? (
           <div className="py-24 flex items-center justify-center text-gray-400 gap-2">
             <Loader2 className="animate-spin" size={20} />
-            <span className="text-sm font-semibold">Loading assets from PostgreSQL...</span>
+            <span className="text-sm font-semibold">Loading themes and wallpapers...</span>
           </div>
         ) : activeTab === "wallpapers" ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-5">
@@ -202,8 +193,9 @@ export default function AdminThemesPage() {
                 className="bg-white rounded-2xl border border-gray-200/80 overflow-hidden shadow-2xs group flex flex-col justify-between hover:shadow-md transition-all"
               >
                 <div className="relative h-36 bg-gray-100 overflow-hidden">
+                  {/* eslint-disable-next-line @next/next/no-img-element -- remote or app-hosted image */}
                   <img
-                    src={wp.image}
+                    src={appAssetUrl(wp.image)}
                     alt={wp.name}
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                   />
@@ -299,7 +291,7 @@ export default function AdminThemesPage() {
 
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">
-                    {modalType === "wallpaper" ? "Image URL / Path" : "Tailwind Gradient Classes"}
+                    {modalType === "wallpaper" ? "Image URL (https://…) or path in the main app (/…)" : "Tailwind gradient stops"}
                   </label>
                   <input
                     type="text"
@@ -309,6 +301,11 @@ export default function AdminThemesPage() {
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs text-gray-900 font-semibold focus:outline-none focus:border-indigo-500 focus:bg-white"
                     required
                   />
+                  <p className="mt-1 text-[11px] font-medium text-gray-400">
+                    {modalType === "wallpaper"
+                      ? "Paths such as /calm_ocean_bg.jpg are served from the main app's public folder."
+                      : "One to three stops using Tailwind colour names and shades 50–950, e.g. from-cyan-500 via-blue-600 to-indigo-700."}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3">
@@ -340,7 +337,8 @@ export default function AdminThemesPage() {
                   {modalType === "wallpaper" ? (
                     <div className="h-28 rounded-xl border border-gray-200 overflow-hidden bg-gray-100 flex items-center justify-center">
                       {imageOrGradient ? (
-                        <img src={imageOrGradient} alt="Preview" className="w-full h-full object-cover" />
+                        // eslint-disable-next-line @next/next/no-img-element -- remote or app-hosted image
+                        <img src={appAssetUrl(imageOrGradient.trim())} alt="Preview" className="w-full h-full object-cover" />
                       ) : (
                         <span className="text-gray-400 text-[11px] font-medium">Image preview will appear here</span>
                       )}
@@ -367,7 +365,7 @@ export default function AdminThemesPage() {
                     className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-sm transition-all flex items-center gap-2 cursor-pointer"
                   >
                     {saving && <Loader2 className="animate-spin" size={13} />}
-                    <span>{saving ? "Saving to DB..." : "Save to Database"}</span>
+                    <span>{saving ? "Saving..." : "Save"}</span>
                   </button>
                 </div>
               </form>

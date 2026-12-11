@@ -8,15 +8,16 @@
   "scripts": {
     "build": "nest build",
     "format": "prettier --write \"src/**/*.ts\" \"test/**/*.ts\"",
-    "prestart": "fuser -k 8080/tcp -s || true",
     "start": "nest start",
-    "prestart:dev": "fuser -k 8080/tcp -s || true",
     "start:dev": "nest start --watch",
-    "prestart:debug": "fuser -k 8080/tcp -s || true",
     "start:debug": "nest start --debug --watch",
-    "prestart:prod": "fuser -k 8080/tcp -s || true",
     "start:prod": "node dist/main",
-    "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
+    "db:generate": "drizzle-kit generate",
+    "db:migrate": "drizzle-kit migrate",
+    "db:push": "drizzle-kit push",
+    "migrate:prod": "node dist/database/migrate.js",
+    "lint": "eslint \"{src,apps,libs,test}/**/*.ts\"",
+    "lint:fix": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
@@ -33,13 +34,15 @@
     "@nestjs/mapped-types": "*",
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/platform-socket.io": "^11.2.1",
+    "@nestjs/throttler": "^6.7.1",
     "@nestjs/websockets": "^11.2.1",
     "bcrypt": "^6.0.0",
     "class-transformer": "^0.5.1",
     "class-validator": "^0.15.1",
     "dotenv": "^17.4.2",
     "drizzle-orm": "^0.45.2",
-    "nodemailer": "^9.0.5",
+    "helmet": "^8.3.0",
+    "nodemailer": "10.1.4",
     "pg": "^8.23.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
@@ -66,6 +69,7 @@
     "jest": "^30.0.0",
     "kill-port": "^2.0.1",
     "prettier": "^3.4.2",
+    "socket.io-client": "^4.8.4",
     "source-map-support": "^0.5.21",
     "supertest": "^7.0.0",
     "ts-jest": "^29.2.5",
@@ -93,6 +97,14 @@
     "testEnvironment": "node",
     "moduleNameMapper": {
       "^(\\.{1,2}/.*)\\.js$": "$1"
+    }
+  },
+  "overrides": {
+    "socket.io-adapter": {
+      "ws": "8.23.1"
+    },
+    "engine.io-client": {
+      "ws": "8.23.1"
     }
   }
 }

@@ -1,16 +1,20 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import { Search, Plus, Filter, LayoutGrid, List, ArrowUpDown, FolderOpen, MoreHorizontal, Clock, CheckCircle2, AlertCircle, X } from "lucide-react";
-import Avatar from "@/components/Avatar";
+import type { ProjectRecord } from "@/lib/projectRecords";
+import { useState, useEffect, useCallback } from "react";
+import { Search, Plus, LayoutGrid, List, FolderOpen, Clock, X } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { toast } from "@/lib/toast";
+import ErrorState from "@/components/ErrorState";
+import { projectStatusLabel } from "./projectStatus";
 
 export default function ProjectsDirectory() {
   const { currentWorkspace, can } = useWorkspace();
-  const [projects, setProjects] = useState<any[]>([]);
+  const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
@@ -18,40 +22,43 @@ export default function ProjectsDirectory() {
   const [newDescription, setNewDescription] = useState("");
   const [newTeamId, setNewTeamId] = useState<number | "">("");
   const [creating, setCreating] = useState(false);
-  const [teams, setTeams] = useState<any[]>([]);
+  const [teams, setTeams] = useState<{ id: number; name: string }[]>([]);
   const router = useRouter();
 
-  const fetchProjects = async () => {
-    try {
-      const activeWsId = currentWorkspace?.id || getActiveWorkspaceId();
-      const headers = getAuthHeaders(activeWsId ? { "x-workspace-id": String(activeWsId) } : {});
-
-      const [projRes, teamRes] = await Promise.all([
+  const fetchProjects = useCallback(async () => {
+    if (!currentWorkspace?.id) return;
+    const headers = getAuthHeaders();
+    return Promise.all([
         fetch(`${API_URL}/projects`, { headers }),
-        fetch(`${API_URL}/teams?workspaceId=${activeWsId || ''}`, { headers })
-      ]);
+        fetch(`${API_URL}/teams`, { headers }),
+      ])
+      .then(async ([projRes, teamRes]) => {
 
-      if (projRes.ok) {
-        const data = await projRes.json();
-        if (Array.isArray(data)) setProjects(data);
-      }
-      if (teamRes.ok) {
-        const teamData = await teamRes.json();
-        if (Array.isArray(teamData)) setTeams(teamData);
-      }
-    } catch (err) {
-      console.error("Failed to fetch projects or teams:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+        if (projRes.ok) {
+          const data = await projRes.json();
+          setProjects(Array.isArray(data) ? data : []);
+          setLoadError(null);
+        } else {
+          setLoadError(await readApiError(projRes, "Projects could not be loaded."));
+        }
+        if (teamRes.ok) {
+          const teamData = await teamRes.json();
+          setTeams(Array.isArray(teamData) ? teamData : []);
+        }
+      })
+      .catch((err) => {
+        console.error("Failed to fetch projects or teams:", err);
+        setLoadError(NETWORK_ERROR_MESSAGE);
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [currentWorkspace?.id]);
 
+  // Reloads when the workspace changes.
   useEffect(() => {
     fetchProjects();
-    const handleWsChanged = () => fetchProjects();
-    window.addEventListener("workspaceChanged", handleWsChanged);
-    return () => window.removeEventListener("workspaceChanged", handleWsChanged);
-  }, [currentWorkspace?.id]);
+  }, [fetchProjects]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -59,27 +66,30 @@ export default function ProjectsDirectory() {
 
     setCreating(true);
     try {
-      const activeWsId = currentWorkspace?.id || getActiveWorkspaceId();
       const res = await fetch(`${API_URL}/projects`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           name: newName.trim(),
           description: newDescription.trim() || undefined,
-          workspaceId: activeWsId || undefined,
           teamId: newTeamId ? Number(newTeamId) : undefined,
         }),
       });
 
-      if (res.ok) {
-        setNewName("");
-        setNewDescription("");
-        setNewTeamId("");
-        setIsCreateModalOpen(false);
-        fetchProjects();
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The project could not be created"));
+        return;
       }
+      const created = await res.json();
+      setNewName("");
+      setNewDescription("");
+      setNewTeamId("");
+      setIsCreateModalOpen(false);
+      toast.success("Project created");
+      router.push(`/projects/${created.id}`);
     } catch (err) {
       console.error("Failed to create project:", err);
+      toast.error("The project could not be created");
     } finally {
       setCreating(false);
     }
@@ -150,6 +160,8 @@ export default function ProjectsDirectory() {
           <div className="flex justify-center items-center py-20">
             <div className="h-7 w-7 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
           </div>
+        ) : loadError && projects.length === 0 ? (
+          <ErrorState message={loadError} onRetry={fetchProjects} className="py-20" />
         ) : filteredProjects.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <div className="h-16 w-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-4">
@@ -209,7 +221,7 @@ export default function ProjectsDirectory() {
                     project.status === "at_risk" ? "bg-rose-50 text-rose-700" :
                     "bg-blue-50 text-blue-700"
                   }`}>
-                    {project.status || "Active"}
+                    {projectStatusLabel(project.status)}
                   </span>
                   
                   <div className="flex items-center gap-1.5 text-gray-400">
@@ -257,7 +269,7 @@ export default function ProjectsDirectory() {
                         project.status === "at_risk" ? "bg-rose-50 text-rose-700" :
                         "bg-blue-50 text-blue-700"
                       }`}>
-                        {project.status || "Active"}
+                        {projectStatusLabel(project.status)}
                       </span>
                     </td>
                     <td className="px-5 py-4">

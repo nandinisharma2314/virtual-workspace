@@ -93,12 +93,6 @@ export const DEFAULT_BOARD_BACKGROUNDS = [
   { id: 'desk', name: 'Modern Workspace Desk', image: '/workspace_desk_bg.jpg', desc: 'Clean laptop & coffee flat lay (Onboarding)' },
 ];
 
-export const DEFAULT_AI_SUGGESTIONS = [
-  "Summarize this week's progress",
-  "What are my overdue tasks?",
-  "Generate meeting notes",
-];
-
 // ─── Generic fetch helper ────────────────────────────────────────────────────
 
 async function fetchAdminData<T>(endpoint: string, fallback: T): Promise<T> {
@@ -125,16 +119,17 @@ export function useChannelThemes() {
   return themes;
 }
 
+/** Board backgrounds: the built-in gradients plus the gradient themes added in the admin console. */
 export function useBoardGradients() {
   const [gradients, setGradients] = useState(DEFAULT_BOARD_GRADIENTS);
 
   useEffect(() => {
-    fetchAdminData("themes", DEFAULT_BOARD_GRADIENTS).then(data => {
-      // Board gradients may come from the same endpoint but with thumb field
-      // Fall back to board-specific defaults if API data doesn't have thumb field
-      if (data.length > 0 && data[0] && 'thumb' in data[0]) {
-        setGradients(data);
-      }
+    fetchAdminData<{ id: string; name: string; gradient: string }[]>("themes", []).then((themes) => {
+      const builtInIds = new Set(DEFAULT_BOARD_GRADIENTS.map((g) => g.id));
+      const extra = themes
+        .filter((t) => t && typeof t.gradient === "string" && !builtInIds.has(t.id))
+        .map((t) => ({ id: t.id, name: t.name, gradient: t.gradient, thumb: t.gradient }));
+      if (extra.length > 0) setGradients([...DEFAULT_BOARD_GRADIENTS, ...extra]);
     });
   }, []);
 
@@ -149,15 +144,5 @@ export function useBoardBackgrounds() {
   }, []);
 
   return backgrounds;
-}
-
-export function useAiSuggestions() {
-  const [suggestions, setSuggestions] = useState(DEFAULT_AI_SUGGESTIONS);
-
-  useEffect(() => {
-    fetchAdminData<string[]>("ai-suggestions", DEFAULT_AI_SUGGESTIONS).then(setSuggestions);
-  }, []);
-
-  return suggestions;
 }
 

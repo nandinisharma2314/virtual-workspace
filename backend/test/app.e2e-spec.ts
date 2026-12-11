@@ -4,6 +4,12 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
 
+if (!/_test(\?|$)/.test(process.env.DATABASE_URL ?? '')) {
+  throw new Error(
+    'Refusing to run e2e tests: DATABASE_URL must point at a database whose name ends in _test',
+  );
+}
+
 describe('AppController (e2e)', () => {
   let app: INestApplication<App>;
 

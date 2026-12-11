@@ -1,3 +1,4 @@
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import {
   Controller,
   Get,
@@ -8,13 +9,36 @@ import {
   Param,
   UseGuards,
   Req,
-  ParseIntPipe,
 } from '@nestjs/common';
+import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { WorkspacesService } from './workspaces.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { CreateWorkspaceDto } from './dto/create-workspace.dto.js';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
+import { UserThrottlerGuard } from '../common/user-throttler.guard.js';
+import {
+  CreateWorkspaceDto,
+  UpdateWorkspaceDto,
+} from './dto/create-workspace.dto.js';
 import { CreateRoleDto, UpdateRoleDto } from './dto/create-role.dto.js';
-import { InviteMemberDto, UpdateMemberDto } from './dto/member-management.dto.js';
+import {
+  AcceptInviteDto,
+  InviteMemberDto,
+  TransferOwnershipDto,
+  UpdateMemberDto,
+} from './dto/member-management.dto.js';
+
+/** Invitation details for the signed-out invite page; the token in the link is the secret. */
+@Controller('workspaces/invites')
+export class PublicInvitesController {
+  constructor(private readonly workspacesService: WorkspacesService) {}
+
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Get(':token/summary')
+  getInviteSummary(@Param('token') token: string) {
+    return this.workspacesService.getInviteSummary(token);
+  }
+}
 
 @Controller('workspaces')
 @UseGuards(AuthGuard)
@@ -27,34 +51,62 @@ export class WorkspacesController {
   }
 
   @Post()
-  createWorkspace(@Req() req: any, @Body() dto: CreateWorkspaceDto) {
+  createWorkspace(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: CreateWorkspaceDto,
+  ) {
     const userId = req.user.sub;
     return this.workspacesService.createWorkspace(userId, dto);
   }
 
   @Get()
-  getUserWorkspaces(@Req() req: any) {
+  getUserWorkspaces(@Req() req: AuthenticatedRequest) {
     const userId = req.user.sub;
     return this.workspacesService.getUserWorkspaces(userId);
   }
 
   @Post('invites/accept')
-  acceptInvite(@Req() req: any, @Body('token') token: string) {
+  acceptInvite(@Req() req: AuthenticatedRequest, @Body() dto: AcceptInviteDto) {
     const userId = req.user.sub;
-    return this.workspacesService.acceptInvite(token, userId);
+    return this.workspacesService.acceptInvite(dto.token, userId);
+  }
+
+  @Post('invites/decline')
+  declineInvite(
+    @Req() req: AuthenticatedRequest,
+    @Body() dto: AcceptInviteDto,
+  ) {
+    return this.workspacesService.declineInvite(dto.token, req.user.sub);
+  }
+
+  @Get('invites/:token/preview')
+  getInvitePreview(
+    @Req() req: AuthenticatedRequest,
+    @Param('token') token: string,
+  ) {
+    return this.workspacesService.getInvitePreview(token, req.user.sub);
+  }
+
+  /** Pending invitations for the caller's (verified) email address. */
+  @Get('invites/mine')
+  getMyInvites(@Req() req: AuthenticatedRequest) {
+    return this.workspacesService.getMyInvites(req.user.sub);
   }
 
   @Get(':id')
-  getWorkspace(@Req() req: any, @Param('id', ParseIntPipe) id: number) {
+  getWorkspace(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+  ) {
     const userId = req.user.sub;
     return this.workspacesService.getWorkspaceById(id, userId);
   }
 
   @Patch(':id')
   updateWorkspace(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
-    @Body() dto: Partial<CreateWorkspaceDto>,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateWorkspaceDto,
   ) {
     const userId = req.user.sub;
     return this.workspacesService.updateWorkspace(id, userId, dto);
@@ -62,24 +114,48 @@ export class WorkspacesController {
 
   @Delete(':id')
   deleteWorkspace(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
   ) {
     const userId = req.user.sub;
     return this.workspacesService.deleteWorkspace(id, userId);
   }
 
+  @Post(':id/leave')
+  leaveWorkspace(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+  ) {
+    return this.workspacesService.leaveWorkspace(id, req.user.sub);
+  }
+
+  @Post(':id/transfer-ownership')
+  transferOwnership(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: TransferOwnershipDto,
+  ) {
+    return this.workspacesService.transferOwnership(
+      id,
+      req.user.sub,
+      dto.userId,
+    );
+  }
+
   // --- Roles Management ---
 
   @Get(':id/roles')
-  getRoles(@Param('id', ParseIntPipe) id: number) {
-    return this.workspacesService.getRoles(id);
+  getRoles(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+  ) {
+    return this.workspacesService.getRoles(id, req.user.sub);
   }
 
   @Post(':id/roles')
   createRole(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: CreateRoleDto,
   ) {
     const userId = req.user.sub;
@@ -88,9 +164,9 @@ export class WorkspacesController {
 
   @Patch(':id/roles/:roleId')
   updateRole(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
-    @Param('roleId', ParseIntPipe) roleId: number,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('roleId', ParseIdPipe) roleId: number,
     @Body() dto: UpdateRoleDto,
   ) {
     const userId = req.user.sub;
@@ -99,9 +175,9 @@ export class WorkspacesController {
 
   @Delete(':id/roles/:roleId')
   deleteRole(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
-    @Param('roleId', ParseIntPipe) roleId: number,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('roleId', ParseIdPipe) roleId: number,
   ) {
     const userId = req.user.sub;
     return this.workspacesService.deleteRole(id, roleId, userId);
@@ -110,26 +186,34 @@ export class WorkspacesController {
   // --- Members Management ---
 
   @Get(':id/members')
-  getMembers(@Param('id', ParseIntPipe) id: number) {
-    return this.workspacesService.getMembers(id);
+  getMembers(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+  ) {
+    return this.workspacesService.getMembers(id, req.user.sub);
   }
 
   @Patch(':id/members/:userId')
   updateMember(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
-    @Param('userId', ParseIntPipe) targetUserId: number,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('userId', ParseIdPipe) targetUserId: number,
     @Body() dto: UpdateMemberDto,
   ) {
     const currentUserId = req.user.sub;
-    return this.workspacesService.updateMember(id, targetUserId, currentUserId, dto);
+    return this.workspacesService.updateMember(
+      id,
+      targetUserId,
+      currentUserId,
+      dto,
+    );
   }
 
   @Delete(':id/members/:userId')
   removeMember(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
-    @Param('userId', ParseIntPipe) targetUserId: number,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('userId', ParseIdPipe) targetUserId: number,
   ) {
     const currentUserId = req.user.sub;
     return this.workspacesService.removeMember(id, targetUserId, currentUserId);
@@ -138,17 +222,32 @@ export class WorkspacesController {
   // --- Invitations ---
 
   @Get(':id/invites')
-  getInvites(@Param('id', ParseIntPipe) id: number) {
-    return this.workspacesService.getInvites(id);
+  getInvites(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+  ) {
+    return this.workspacesService.getInvites(id, req.user.sub);
   }
 
+  // Each invitation sends an email to an outside address.
+  @UseGuards(UserThrottlerGuard)
+  @Throttle({ default: { limit: 20, ttl: 3_600_000 } })
   @Post(':id/invites')
   inviteMember(
-    @Req() req: any,
-    @Param('id', ParseIntPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: InviteMemberDto,
   ) {
     const currentUserId = req.user.sub;
     return this.workspacesService.inviteMember(id, currentUserId, dto);
+  }
+
+  @Delete(':id/invites/:inviteId')
+  revokeInvite(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('inviteId', ParseIdPipe) inviteId: number,
+  ) {
+    return this.workspacesService.revokeInvite(id, inviteId, req.user.sub);
   }
 }

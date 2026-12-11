@@ -1,23 +1,101 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
-import { JwtService } from '@nestjs/jwt';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
-import * as schema from '../database/schema.js';
-import { messages, users, channels, channelMembers, workspaceMembers, workspaces, workspaceRoles } from '../database/schema.js';
-import { eq, desc, inArray, or, and, sql, isNull, ilike } from 'drizzle-orm';
-import * as nodemailer from 'nodemailer';
+import {
+  messages,
+  users,
+  channels,
+  channelMembers,
+  chatReadStates,
+  workspaceMembers,
+  tasks,
+  meetings,
+  meetingAttendees,
+} from '../database/schema.js';
+import { eq, desc, inArray, or, and, sql, isNotNull, lt } from 'drizzle-orm';
 import { NotificationsService } from '../notifications/notifications.service.js';
+import { MailService } from '../mail/mail.service.js';
+import { RealtimeService } from '../common/realtime.js';
+import {
+  WorkspacesService,
+  generalChannelId,
+} from '../workspaces/workspaces.service.js';
+import {
+  WorkspaceAccess,
+  hasPermission,
+} from '../workspaces/workspace-access.js';
+import {
+  CreateChannelDto,
+  MAX_MESSAGE_LENGTH,
+  UpdateChannelDto,
+} from './dto/chat.dto.js';
+
+type ChannelRow = typeof channels.$inferSelect;
+
+export interface ChannelAccess {
+  channel: ChannelRow | null;
+  /** Workspace the conversation belongs to (null for direct messages). */
+  workspaceId: number | null;
+  canRead: boolean;
+  /** Rename, invite/remove members, moderate messages. */
+  canManage: boolean;
+}
+
+export interface CallRoomAccess {
+  canJoin: boolean;
+  canHost: boolean;
+}
+
+export interface MessageAttachment {
+  name: string;
+  url?: string;
+  type?: string;
+  size?: string | number;
+  fileId?: number;
+}
+
+const NO_ACCESS: ChannelAccess = {
+  channel: null,
+  workspaceId: null,
+  canRead: false,
+  canManage: false,
+};
+const DEFAULT_MESSAGE_PAGE = 50;
+const MAX_MESSAGE_PAGE = 200;
+// Attachments are uploaded files (fileId); a direct link is only kept when it is https.
+const SAFE_ATTACHMENT_URL = /^https:\/\//i;
+
+function cleanChannelName(name: string) {
+  return name.replace(/^#\s*/, '').trim();
+}
 
 @Injectable()
 export class ChatService {
+  private readonly logger = new Logger(ChatService.name);
+
   constructor(
     private readonly dbService: DatabaseService,
     private readonly notificationsService: NotificationsService,
-    private readonly jwtService: JwtService,
+    private readonly workspacesService: WorkspacesService,
+    private readonly mailService: MailService,
+    private readonly realtime: RealtimeService,
   ) {}
 
+  // --- Access control ---
+
+  /** Normalises direct-message ids to dm-<lower>-<higher>; other ids are returned unchanged. */
   getCanonicalDmChannelId(channelId: string, currentUserId?: number): string {
     if (!channelId || !channelId.startsWith('dm-')) return channelId;
-    const parts = channelId.substring(3).split('-').map(Number).filter(n => !isNaN(n));
+    const parts = channelId
+      .substring(3)
+      .split('-')
+      .map(Number)
+      .filter((n) => !isNaN(n));
     if (parts.length === 2) {
       return `dm-${Math.min(parts[0], parts[1])}-${Math.max(parts[0], parts[1])}`;
     }
@@ -28,214 +106,402 @@ export class ChatService {
     return channelId;
   }
 
-  async getOrEnsureChannel(channelId: string) {
-    let [channel] = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId));
-    if (!channel && channelId === 'c-general') {
-      await this.dbService.db.insert(channels).values({
-        id: 'c-general',
-        name: 'general',
-        description: 'General discussion channel',
-      }).onConflictDoNothing();
-      const res = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId));
-      channel = res[0];
-    } else if (!channel && channelId.startsWith('c-general-ws-')) {
-      const wsId = Number(channelId.replace('c-general-ws-', ''));
-      if (!isNaN(wsId)) {
-        await this.dbService.db.insert(channels).values({
-          id: channelId,
-          name: 'general',
-          description: 'Company-wide announcements and discussion',
-          workspaceId: wsId,
-          isTemplate: false,
-        }).onConflictDoNothing();
-        const res = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId));
-        channel = res[0];
-      }
-    }
-    return channel;
+  private parseDmParticipants(channelId: string): [number, number] | null {
+    const match = /^dm-(\d+)-(\d+)$/.exec(channelId);
+    if (!match) return null;
+    const a = Number(match[1]);
+    const b = Number(match[2]);
+    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a === b)
+      return null;
+    return [a, b];
   }
 
-  async isUserAdminOrWsOwner(userId: number, workspaceId?: number | null): Promise<boolean> {
-    const [user] = await this.dbService.db.select().from(users).where(eq(users.id, userId)).limit(1);
-    if (user && user.role?.toLowerCase() === 'admin') return true;
-    if (workspaceId) {
-      const [ws] = await this.dbService.db.select().from(workspaces).where(eq(workspaces.id, workspaceId)).limit(1);
-      if (ws && ws.ownerId === userId) return true;
-
-      const [member] = await this.dbService.db
-        .select({ roleName: workspaceRoles.name })
-        .from(workspaceMembers)
-        .leftJoin(workspaceRoles, eq(workspaceMembers.roleId, workspaceRoles.id))
-        .where(and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.userId, userId),
-          eq(workspaceMembers.status, 'active')
-        ))
-        .limit(1);
-      if (member && (member.roleName?.toLowerCase() === 'admin' || member.roleName === 'Workspace Owner')) {
-        return true;
-      }
-    }
-    return false;
+  /** People can message each other directly only when they share an active workspace. */
+  private async shareWorkspace(userA: number, userB: number): Promise<boolean> {
+    const otherWorkspaces = this.dbService.db
+      .select({ id: workspaceMembers.workspaceId })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.userId, userB),
+          eq(workspaceMembers.status, 'active'),
+        ),
+      );
+    const rows = await this.dbService.db
+      .select({ id: workspaceMembers.workspaceId })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.userId, userA),
+          eq(workspaceMembers.status, 'active'),
+          inArray(workspaceMembers.workspaceId, otherWorkspaces),
+        ),
+      )
+      .limit(1);
+    return rows.length > 0;
   }
 
-  async checkChannelAccess(channelId: string, userId?: number): Promise<boolean> {
-    if (!userId) return false;
-
-    // Check system super-admin
-    const [user] = await this.dbService.db.select().from(users).where(eq(users.id, userId)).limit(1);
-    if (user && user.role?.toLowerCase() === 'admin') return true;
-
-    // 1. Direct Messages
-    if (channelId.startsWith('dm-')) {
-      const canonical = this.getCanonicalDmChannelId(channelId, userId);
-      const parts = canonical.substring(3).split('-').map(Number);
-      if (parts.length === 2) {
-        return parts[0] === userId || parts[1] === userId;
-      }
-      return true;
-    }
-
-    // 2. Global general channel
-    if (channelId === 'c-general') return true;
-
-    // 3. Database channel check
-    const [dbChannel] = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId)).limit(1);
-    if (!dbChannel) {
-      return true;
-    }
-
-    // Channel creator always has access
-    if (dbChannel.creatorId === userId) return true;
-
-    // Workspace owner or workspace admin
-    if (dbChannel.workspaceId) {
-      const isWsAdmin = await this.isUserAdminOrWsOwner(userId, dbChannel.workspaceId);
-      if (isWsAdmin) return true;
-
-      // Default/general channel of the workspace: ANY active member of that workspace has access!
-      if (dbChannel.id === `c-general-ws-${dbChannel.workspaceId}` || dbChannel.name === 'general') {
-        const [wsMember] = await this.dbService.db
-          .select({ id: workspaceMembers.id })
-          .from(workspaceMembers)
-          .where(and(
-            eq(workspaceMembers.workspaceId, dbChannel.workspaceId),
-            eq(workspaceMembers.userId, userId),
-            eq(workspaceMembers.status, 'active')
-          ))
-          .limit(1);
-        if (wsMember) return true;
-      }
-    }
-
-    // Explicit accepted membership in channelMembers
+  private async isAcceptedMember(channelId: string, userId: number) {
     const [membership] = await this.dbService.db
       .select({ id: channelMembers.id })
       .from(channelMembers)
-      .where(and(
-        eq(channelMembers.channelId, channelId),
-        eq(channelMembers.userId, userId),
-        eq(channelMembers.status, 'accepted')
-      ))
+      .where(
+        and(
+          eq(channelMembers.channelId, channelId),
+          eq(channelMembers.userId, userId),
+          eq(channelMembers.status, 'accepted'),
+        ),
+      )
       .limit(1);
-
     return Boolean(membership);
   }
 
-  async getMessagesByChannel(channelId: string, userId?: number) {
-    const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
-
-    if (userId) {
-      const hasAccess = await this.checkChannelAccess(canonicalChannelId, userId);
-      if (!hasAccess) {
-        return [];
-      }
+  private async tryWorkspaceAccess(
+    userId: number,
+    workspaceId: number,
+  ): Promise<WorkspaceAccess | null> {
+    try {
+      return await this.workspacesService.requireAccess(userId, workspaceId);
+    } catch {
+      return null;
     }
-
-    const isDm = canonicalChannelId.startsWith('dm-');
-    const rawMessages = await this.dbService.db
-      .select({
-        id: messages.id,
-        content: messages.content,
-        channelId: messages.channelId,
-        createdAt: messages.createdAt,
-        senderId: users.id,
-        senderName: users.name,
-        senderAvatar: users.avatar,
-        parentId: messages.parentId,
-        reactions: messages.reactions,
-        isEdited: messages.isEdited,
-        attachments: messages.attachments,
-      })
-      .from(messages)
-      .leftJoin(users, eq(messages.senderId, users.id))
-      .where(
-        isDm
-          ? or(eq(messages.channelId, canonicalChannelId), eq(messages.channelId, channelId))
-          : eq(messages.channelId, canonicalChannelId)
-      )
-      .orderBy(messages.createdAt);
-
-    return rawMessages.map(m => ({
-      id: m.id.toString(),
-      text: m.content,
-      senderName: m.senderName || 'Unknown',
-      senderPerson: m.senderName?.split(' ')[0].toLowerCase() || 'unknown',
-      senderAvatar: m.senderAvatar || undefined,
-      timestamp: new Date(m.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      channelId: m.channelId,
-      parentId: m.parentId?.toString(),
-      reactions: m.reactions || {},
-      isEdited: m.isEdited,
-      attachment: m.attachments?.[0] || undefined
-    }));
   }
 
-  async saveMessage(userId: number, content: string, channelId: string, parentId?: number, attachment?: any) {
-    const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
-    const [saved] = await this.dbService.db
-      .insert(messages)
-      .values({
-        content,
-        senderId: userId,
-        channelId: canonicalChannelId,
-        parentId: parentId || null,
-        attachments: attachment ? [attachment] : null,
-      })
-      .returning();
-      
-    // Fetch user details for the broadcast
-    const [user] = await this.dbService.db
-      .select({ name: users.name, role: users.role, avatar: users.avatar })
-      .from(users)
-      .where(eq(users.id, userId));
-      
-    if (user && user.role === 'Admin') {
-      await this.notificationsService.notifyAllExcept(userId, `Admin ${user.name} sent a message in ${channelId}: "${content.substring(0, 30)}${content.length > 30 ? '...' : ''}"`);
+  /**
+   * Who may read and manage a conversation:
+   * - DMs: the two participants, if they share a workspace.
+   * - Workspace channels: active workspace members only; #general is open to all of them,
+   *   other channels to their creator, accepted members and workspace admins.
+   */
+  async getChannelAccess(
+    channelId: string,
+    userId: number,
+  ): Promise<ChannelAccess> {
+    if (!userId || !channelId) return NO_ACCESS;
+
+    if (channelId.startsWith('dm-')) {
+      const participants = this.parseDmParticipants(
+        this.getCanonicalDmChannelId(channelId, userId),
+      );
+      if (!participants || !participants.includes(userId)) return NO_ACCESS;
+      const otherId =
+        participants[0] === userId ? participants[1] : participants[0];
+      const canRead = await this.shareWorkspace(userId, otherId);
+      return { channel: null, workspaceId: null, canRead, canManage: false };
     }
 
+    const [channel] = await this.dbService.db
+      .select()
+      .from(channels)
+      .where(eq(channels.id, channelId))
+      .limit(1);
+    if (!channel) return NO_ACCESS;
+
+    const isCreator = channel.creatorId === userId;
+
+    if (!channel.workspaceId) {
+      // Legacy channels created without a workspace: creator and accepted members only.
+      const canRead =
+        isCreator || (await this.isAcceptedMember(channel.id, userId));
+      return { channel, workspaceId: null, canRead, canManage: isCreator };
+    }
+
+    const access = await this.tryWorkspaceAccess(userId, channel.workspaceId);
+    if (!access) return NO_ACCESS;
+
+    const isWorkspaceAdmin = hasPermission(access, 'workspace:manage');
+    const isGeneral = channel.id === generalChannelId(channel.workspaceId);
+    const canRead =
+      isGeneral ||
+      isCreator ||
+      isWorkspaceAdmin ||
+      (await this.isAcceptedMember(channel.id, userId));
+
     return {
-      id: saved.id.toString(),
-      text: saved.content,
-      senderName: user?.name || 'Unknown',
-      senderPerson: user?.name?.split(' ')[0].toLowerCase() || 'unknown',
-      senderAvatar: user?.avatar || undefined,
-      timestamp: new Date(saved.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      channelId: saved.channelId,
-      parentId: saved.parentId?.toString(),
-      reactions: {},
-      isEdited: false,
-      attachment: saved.attachments?.[0] || undefined
+      channel,
+      workspaceId: channel.workspaceId,
+      canRead,
+      canManage: canRead && (isCreator || isWorkspaceAdmin),
     };
   }
 
-  async editMessage(messageId: number, userId: number, newContent: string) {
-    const [msg] = await this.dbService.db.select().from(messages).where(eq(messages.id, messageId));
-    if (!msg) throw new NotFoundException('Message not found');
+  async checkChannelAccess(
+    channelId: string,
+    userId?: number,
+  ): Promise<boolean> {
+    if (!userId) return false;
+    return (await this.getChannelAccess(channelId, userId)).canRead;
+  }
 
-    const [user] = await this.dbService.db.select().from(users).where(eq(users.id, userId));
-    if (msg.senderId !== userId && user?.role !== 'Admin') {
+  private async requireChannelAccess(
+    channelId: string,
+    userId: number,
+    manage = false,
+  ) {
+    const access = await this.getChannelAccess(channelId, userId);
+    if (!access.canRead) {
+      throw new NotFoundException('Channel not found');
+    }
+    if (manage && !access.canManage) {
+      throw new ForbiddenException(
+        'Only the channel creator or a workspace admin can do this.',
+      );
+    }
+    return access;
+  }
+
+  /** Access to a call room: a channel/DM id, or meeting_<id> for scheduled meetings. */
+  async getCallRoomAccess(
+    roomId: string,
+    userId: number,
+  ): Promise<CallRoomAccess> {
+    const meetingMatch = /^meeting_(\d+)$/.exec(roomId);
+    if (!meetingMatch) {
+      const access = await this.getChannelAccess(roomId, userId);
+      return { canJoin: access.canRead, canHost: access.canManage };
+    }
+
+    const [meeting] = await this.dbService.db
+      .select()
+      .from(meetings)
+      .where(eq(meetings.id, Number(meetingMatch[1])))
+      .limit(1);
+    if (!meeting) return { canJoin: false, canHost: false };
+
+    const isOrganizer = meeting.organizerId === userId;
+    const workspaceAccess = meeting.workspaceId
+      ? await this.tryWorkspaceAccess(userId, meeting.workspaceId)
+      : null;
+    // Same people who can see the meeting: organizer, invitees and workspace admins.
+    let canJoin =
+      isOrganizer ||
+      Boolean(
+        workspaceAccess && hasPermission(workspaceAccess, 'workspace:manage'),
+      );
+    if (!canJoin && (workspaceAccess || !meeting.workspaceId)) {
+      const [attendee] = await this.dbService.db
+        .select({ id: meetingAttendees.id })
+        .from(meetingAttendees)
+        .where(
+          and(
+            eq(meetingAttendees.meetingId, meeting.id),
+            eq(meetingAttendees.userId, userId),
+          ),
+        )
+        .limit(1);
+      canJoin = Boolean(attendee);
+    }
+    const canHost =
+      canJoin &&
+      (isOrganizer ||
+        Boolean(
+          workspaceAccess && hasPermission(workspaceAccess, 'meetings:manage'),
+        ));
+    return { canJoin, canHost };
+  }
+
+  // --- Messages ---
+
+  private mapMessage(m: {
+    id: number;
+    content: string;
+    channelId: string | null;
+    createdAt: Date;
+    senderId: number | null;
+    senderName: string | null;
+    senderAvatar: string | null;
+    parentId: number | null;
+    reactions: unknown;
+    isEdited: boolean;
+    attachments: unknown;
+  }) {
+    const attachments = Array.isArray(m.attachments) ? m.attachments : [];
+    return {
+      id: m.id.toString(),
+      text: m.content,
+      senderId: m.senderId,
+      senderName: m.senderName || 'Deleted user',
+      senderPerson: m.senderName?.split(' ')[0].toLowerCase() || 'unknown',
+      senderAvatar: m.senderAvatar || undefined,
+      // Clients format this in the viewer's own time zone.
+      createdAt: new Date(m.createdAt).toISOString(),
+      channelId: m.channelId,
+      parentId: m.parentId?.toString(),
+      reactions: (m.reactions as Record<string, number[]>) || {},
+      isEdited: m.isEdited,
+      attachment:
+        (attachments[0] as MessageAttachment | undefined) ?? undefined,
+    };
+  }
+
+  private messageColumns() {
+    return {
+      id: messages.id,
+      content: messages.content,
+      channelId: messages.channelId,
+      createdAt: messages.createdAt,
+      senderId: messages.senderId,
+      senderName: users.name,
+      senderAvatar: users.avatar,
+      parentId: messages.parentId,
+      reactions: messages.reactions,
+      isEdited: messages.isEdited,
+      attachments: messages.attachments,
+    };
+  }
+
+  /** Returns the newest messages (oldest first). Pass `before` (a message id) to page backwards. */
+  async getMessagesByChannel(
+    channelId: string,
+    userId: number,
+    options: { before?: number; limit?: number } = {},
+  ) {
+    const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
+    await this.requireChannelAccess(canonicalChannelId, userId);
+
+    // Older DM messages may be stored under the reversed id (dm-<high>-<low>).
+    const channelIds = [canonicalChannelId];
+    const participants = this.parseDmParticipants(canonicalChannelId);
+    if (participants) {
+      channelIds.push(`dm-${participants[1]}-${participants[0]}`);
+    }
+
+    const limit = Math.min(
+      Math.max(options.limit || DEFAULT_MESSAGE_PAGE, 1),
+      MAX_MESSAGE_PAGE,
+    );
+    const rows = await this.dbService.db
+      .select(this.messageColumns())
+      .from(messages)
+      .leftJoin(users, eq(messages.senderId, users.id))
+      .where(
+        and(
+          inArray(messages.channelId, channelIds),
+          options.before ? lt(messages.id, options.before) : undefined,
+        ),
+      )
+      .orderBy(desc(messages.id))
+      .limit(limit);
+
+    return rows.reverse().map((m) => this.mapMessage(m));
+  }
+
+  private sanitizeAttachment(input: unknown): MessageAttachment | null {
+    if (!input || typeof input !== 'object') return null;
+    const raw = input as Record<string, unknown>;
+
+    const fileId = Number(raw.fileId);
+    const hasFile = Number.isInteger(fileId) && fileId > 0;
+    const rawUrl = typeof raw.url === 'string' ? raw.url.trim() : '';
+    const url = SAFE_ATTACHMENT_URL.test(rawUrl) ? rawUrl : '';
+    if (!hasFile && !url) {
+      throw new BadRequestException(
+        'Attachments must be uploaded before they are sent',
+      );
+    }
+
+    return {
+      name:
+        typeof raw.name === 'string' && raw.name.trim()
+          ? raw.name.trim().slice(0, 255)
+          : 'attachment',
+      ...(url ? { url } : {}),
+      ...(typeof raw.type === 'string' ? { type: raw.type.slice(0, 100) } : {}),
+      ...(typeof raw.size === 'string' || typeof raw.size === 'number'
+        ? {
+            size:
+              typeof raw.size === 'string' ? raw.size.slice(0, 50) : raw.size,
+          }
+        : {}),
+      ...(hasFile ? { fileId } : {}),
+    };
+  }
+
+  async saveMessage(
+    userId: number,
+    content: string,
+    channelId: string,
+    parentId?: number,
+    attachment?: unknown,
+  ) {
+    if (!channelId) {
+      throw new BadRequestException('channelId is required');
+    }
+    const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
+    const access = await this.getChannelAccess(canonicalChannelId, userId);
+    if (!access.canRead) {
+      throw new ForbiddenException('You cannot post in this channel');
+    }
+
+    const text = typeof content === 'string' ? content : '';
+    const cleanAttachment = this.sanitizeAttachment(attachment);
+    if (!text.trim() && !cleanAttachment) {
+      throw new BadRequestException('Message is empty');
+    }
+    if (text.length > MAX_MESSAGE_LENGTH) {
+      throw new BadRequestException(
+        `Messages are limited to ${MAX_MESSAGE_LENGTH} characters`,
+      );
+    }
+
+    if (parentId) {
+      const [parent] = await this.dbService.db
+        .select({ channelId: messages.channelId })
+        .from(messages)
+        .where(eq(messages.id, parentId));
+      if (!parent || parent.channelId !== canonicalChannelId) {
+        throw new BadRequestException(
+          'Thread parent not found in this channel',
+        );
+      }
+    }
+
+    const [saved] = await this.dbService.db
+      .insert(messages)
+      .values({
+        content: text,
+        senderId: userId,
+        channelId: canonicalChannelId,
+        parentId: parentId || null,
+        attachments: cleanAttachment ? [cleanAttachment] : null,
+      })
+      .returning();
+
+    const [user] = await this.dbService.db
+      .select({ name: users.name, avatar: users.avatar })
+      .from(users)
+      .where(eq(users.id, userId));
+
+    return this.mapMessage({
+      ...saved,
+      senderName: user?.name ?? null,
+      senderAvatar: user?.avatar ?? null,
+    });
+  }
+
+  private async getMessageOrThrow(messageId: number) {
+    const [msg] = await this.dbService.db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, messageId));
+    if (!msg || !msg.channelId)
+      throw new NotFoundException('Message not found');
+    return msg as typeof msg & { channelId: string };
+  }
+
+  /** Only the author can edit a message. */
+  async editMessage(messageId: number, userId: number, newContent: string) {
+    const msg = await this.getMessageOrThrow(messageId);
+    await this.requireChannelAccess(msg.channelId, userId);
+    if (msg.senderId !== userId) {
       throw new ForbiddenException('You cannot edit this message');
+    }
+    if (
+      typeof newContent !== 'string' ||
+      !newContent.trim() ||
+      newContent.length > MAX_MESSAGE_LENGTH
+    ) {
+      throw new BadRequestException('Message text is required');
     }
 
     const [updated] = await this.dbService.db
@@ -247,80 +513,96 @@ export class ChatService {
     return {
       id: updated.id.toString(),
       text: updated.content,
-      isEdited: updated.isEdited
+      isEdited: updated.isEdited,
+      channelId: msg.channelId,
     };
   }
 
+  /** Authors can delete their messages; channel managers can delete any message. Replies go too. */
   async deleteMessage(messageId: number, userId: number) {
-    const [msg] = await this.dbService.db.select().from(messages).where(eq(messages.id, messageId));
-    if (!msg) throw new NotFoundException('Message not found');
-
-    const [channel] = await this.dbService.db.select().from(channels).where(eq(channels.id, msg.channelId));
-    const isAdminOrOwner = await this.isUserAdminOrWsOwner(userId, channel?.workspaceId);
-    if (msg.senderId !== userId && !isAdminOrOwner) {
+    const msg = await this.getMessageOrThrow(messageId);
+    const access = await this.requireChannelAccess(msg.channelId, userId);
+    if (msg.senderId !== userId && !access.canManage) {
       throw new ForbiddenException('You cannot delete this message');
     }
 
-    await this.dbService.db.delete(messages).where(eq(messages.id, messageId));
-    return { success: true };
+    await this.dbService.db
+      .delete(messages)
+      .where(or(eq(messages.id, messageId), eq(messages.parentId, messageId)));
+    return { success: true, channelId: msg.channelId };
   }
 
+  /** Toggles the caller's reaction; the row is locked so concurrent reactions aren't lost. */
   async addReaction(messageId: number, userId: number, emoji: string) {
-    const [msg] = await this.dbService.db.select().from(messages).where(eq(messages.id, messageId));
-    if (!msg) throw new NotFoundException('Message not found');
-
-    const reactions: Record<string, number[]> = (msg.reactions as Record<string, number[]>) || {};
-    
-    // Toggle reaction
-    if (reactions[emoji] && reactions[emoji].includes(userId)) {
-      reactions[emoji] = reactions[emoji].filter(id => id !== userId);
-      if (reactions[emoji].length === 0) {
-        delete reactions[emoji];
-      }
-    } else {
-      if (!reactions[emoji]) reactions[emoji] = [];
-      reactions[emoji].push(userId);
+    const msg = await this.getMessageOrThrow(messageId);
+    await this.requireChannelAccess(msg.channelId, userId);
+    if (typeof emoji !== 'string' || !emoji.trim() || emoji.length > 32) {
+      throw new BadRequestException('Invalid reaction');
     }
 
-    await this.dbService.db
-      .update(messages)
-      .set({ reactions })
-      .where(eq(messages.id, messageId));
-      
-    return reactions;
+    const reactions = await this.dbService.db.transaction(async (tx) => {
+      const [locked] = await tx
+        .select({ reactions: messages.reactions })
+        .from(messages)
+        .where(eq(messages.id, messageId))
+        .for('update');
+      const current: Record<string, number[]> =
+        (locked?.reactions as Record<string, number[]>) || {};
+
+      if (current[emoji]?.includes(userId)) {
+        current[emoji] = current[emoji].filter((id) => id !== userId);
+        if (current[emoji].length === 0) delete current[emoji];
+      } else {
+        current[emoji] = [...(current[emoji] || []), userId];
+      }
+
+      await tx
+        .update(messages)
+        .set({ reactions: current })
+        .where(eq(messages.id, messageId));
+      return current;
+    });
+
+    return { reactions, channelId: msg.channelId };
   }
+
+  // --- Channels ---
 
   async getChannelsForUser(userId: number, workspaceId?: number) {
-    const [currentUser] = await this.dbService.db.select().from(users).where(eq(users.id, userId));
-    if (!currentUser) return [];
+    if (!workspaceId) return [];
+    const access = await this.workspacesService.requireAccess(
+      userId,
+      workspaceId,
+    );
+    const generalId =
+      await this.workspacesService.ensureGeneralChannelFor(workspaceId);
+    const isWorkspaceAdmin = hasPermission(access, 'workspace:manage');
 
-    const defaultWsChannelId = workspaceId ? `c-general-ws-${workspaceId}` : 'c-general';
-    if (workspaceId) {
-      await this.getOrEnsureChannel(defaultWsChannelId);
-    }
+    const myChannels = this.dbService.db
+      .select({ id: channelMembers.channelId })
+      .from(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.userId, userId),
+          eq(channelMembers.status, 'accepted'),
+        ),
+      );
 
-    const isAdminOrOwner = await this.isUserAdminOrWsOwner(userId, workspaceId);
+    const latestMessage = this.dbService.db
+      .select({
+        content: messages.content,
+        createdAt: messages.createdAt,
+        senderName: users.name,
+        senderAvatar: users.avatar,
+      })
+      .from(messages)
+      .leftJoin(users, eq(messages.senderId, users.id))
+      .where(eq(messages.channelId, channels.id))
+      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .limit(1)
+      .as('latest_message');
 
-    const whereConditions = workspaceId
-      ? and(
-          eq(channels.workspaceId, workspaceId),
-          isAdminOrOwner
-            ? sql`true`
-            : or(
-                and(eq(channelMembers.userId, userId), eq(channelMembers.status, 'accepted')),
-                eq(channels.creatorId, userId),
-                eq(channels.id, defaultWsChannelId),
-                eq(channels.name, 'general')
-              )
-        )
-      : or(
-          and(eq(channelMembers.userId, userId), eq(channelMembers.status, 'accepted')),
-          eq(channels.creatorId, userId),
-          eq(channels.id, 'c-general')
-        );
-
-    // Return visible channels
-    const rawUserChannels = await this.dbService.db
+    const visible = await this.dbService.db
       .select({
         id: channels.id,
         name: channels.name,
@@ -328,463 +610,519 @@ export class ChatService {
         creatorId: channels.creatorId,
         bgGradient: channels.bgGradient,
         isTemplate: channels.isTemplate,
+        isPrivate: channels.isPrivate,
         createdAt: channels.createdAt,
+        latestMessage: {
+          content: latestMessage.content,
+          createdAt: latestMessage.createdAt,
+          senderName: latestMessage.senderName,
+          senderAvatar: latestMessage.senderAvatar,
+        },
       })
       .from(channels)
-      .leftJoin(channelMembers, eq(channels.id, channelMembers.channelId))
-      .where(whereConditions)
+      .leftJoinLateral(latestMessage, sql`true`)
+      .where(
+        and(
+          eq(channels.workspaceId, workspaceId),
+          isWorkspaceAdmin
+            ? undefined
+            : or(
+                eq(channels.id, generalId),
+                eq(channels.creatorId, userId),
+                inArray(channels.id, myChannels),
+              ),
+        ),
+      )
       .orderBy(desc(channels.createdAt));
 
-    const seen = new Set<string>();
-    const userChannels = rawUserChannels.filter(c => {
-      if (seen.has(c.id)) return false;
-      seen.add(c.id);
-      return true;
-    });
+    if (visible.length === 0) return [];
+    const channelIds = visible.map((c) => c.id);
 
-    // Enhance each channel with member count and latest message
-    const enhanced = await Promise.all(
-      userChannels.map(async (c) => {
-        let membersCount = 1;
-        if (c.id === 'c-general') {
-          const userRows = await this.dbService.db.select({ count: sql`count(*)` }).from(users);
-          membersCount = Number(userRows[0]?.count || 1);
-        } else if (workspaceId && (c.id === defaultWsChannelId || c.name === 'general')) {
-          const wsMemberRows = await this.dbService.db
-            .select({ count: sql`count(*)` })
-            .from(workspaceMembers)
-            .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.status, 'active')));
-          membersCount = Number(wsMemberRows[0]?.count || 1);
-        } else {
-          const memberRows = await this.dbService.db
-            .select({ count: sql`count(*)` })
-            .from(channelMembers)
-            .where(and(eq(channelMembers.channelId, c.id), eq(channelMembers.status, 'accepted')));
-          membersCount = Number(memberRows[0]?.count || 1);
-        }
-
-        const latestMsg = await this.dbService.db
-          .select({
-            id: messages.id,
-            content: messages.content,
-            createdAt: messages.createdAt,
-            senderName: users.name,
-          })
-          .from(messages)
-          .leftJoin(users, eq(messages.senderId, users.id))
-          .where(eq(messages.channelId, c.id))
-          .orderBy(desc(messages.createdAt))
-          .limit(1);
-
-        return {
-          ...c,
-          membersCount,
-          latestMessage: latestMsg[0]
-            ? {
-                text: latestMsg[0].content,
-                senderName: latestMsg[0].senderName || 'Team member',
-                time: new Date(latestMsg[0].createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-                date: new Date(latestMsg[0].createdAt).toLocaleDateString(),
-              }
-            : null,
-        };
+    const memberCounts = await this.dbService.db
+      .select({
+        channelId: channelMembers.channelId,
+        count: sql<number>`count(*)::int`,
       })
+      .from(channelMembers)
+      .where(
+        and(
+          inArray(channelMembers.channelId, channelIds),
+          eq(channelMembers.status, 'accepted'),
+        ),
+      )
+      .groupBy(channelMembers.channelId);
+    const countByChannel = new Map(
+      memberCounts.map((r) => [r.channelId, r.count]),
     );
 
-    return enhanced;
+    const [workspaceCount] = await this.dbService.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.status, 'active'),
+        ),
+      );
+
+    const unreadByChannel = await this.countUnread(userId, channelIds);
+
+    return visible.map(({ latestMessage: last, ...c }) => {
+      return {
+        ...c,
+        isGeneral: c.id === generalId,
+        membersCount:
+          c.id === generalId
+            ? (workspaceCount?.count ?? 1)
+            : Math.max(countByChannel.get(c.id) ?? 0, 1),
+        latestMessage: last
+          ? {
+              text: last.content,
+              senderName: last.senderName || 'Deleted user',
+              senderAvatar: last.senderAvatar,
+              createdAt: new Date(last.createdAt).toISOString(),
+            }
+          : null,
+        unreadCount: unreadByChannel.get(c.id) ?? 0,
+      };
+    });
   }
 
-  async createChannel(name: string, description: string, creatorId: number, bgGradient?: string, memberEmails?: string[], workspaceId?: number) {
-    const cleanName = name.replace(/^#\s*/, '').trim();
-    const baseSlug = cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'channel';
-    let channelId = 'c-' + baseSlug;
-
-    // Check if channel already exists with this ID
-    const existing = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId));
-    if (existing.length > 0) {
-      channelId = `c-${baseSlug}-${Math.random().toString(36).substring(2, 6)}`;
-    }
-
-    const gradients = [
-      "from-indigo-600 via-indigo-700 to-purple-800",
-      "from-indigo-600 via-purple-600 to-violet-700",
-      "from-purple-700 via-violet-600 to-indigo-800",
-      "from-slate-800 via-indigo-900 to-purple-900",
-      "from-blue-600 via-indigo-600 to-violet-700",
-      "from-indigo-700 via-purple-700 to-pink-700",
-    ];
-    const gradient = bgGradient || gradients[Math.floor(Math.random() * gradients.length)];
-
-    await this.dbService.db
-      .insert(channels)
-      .values({
-        id: channelId,
-        name: cleanName,
-        description: description || '',
-        creatorId,
-        workspaceId: workspaceId || null,
-        bgGradient: gradient,
-        isTemplate: false,
-      });
-
-    // Creator is always added as the initial channel member
-    await this.dbService.db
-      .insert(channelMembers)
-      .values({
-        channelId,
-        userId: creatorId,
-        addedById: creatorId,
-        status: 'accepted',
+  /**
+   * Messages from others since the user last read each conversation. Without a read marker,
+   * counting starts when they joined; conversations they never joined count as read.
+   */
+  private async countUnread(
+    userId: number,
+    channelIds: string[],
+    { fromStart = false }: { fromStart?: boolean } = {},
+  ) {
+    if (channelIds.length === 0) return new Map<string, number>();
+    const since = fromStart
+      ? sql`coalesce(${chatReadStates.lastReadAt}, 'epoch'::timestamptz)`
+      : sql`coalesce(${chatReadStates.lastReadAt}, ${channelMembers.createdAt})`;
+    const rows = await this.dbService.db
+      .select({
+        channelId: messages.channelId,
+        count: sql<number>`count(*)::int`,
       })
-      .onConflictDoNothing();
+      .from(messages)
+      .leftJoin(
+        chatReadStates,
+        and(
+          eq(chatReadStates.channelId, messages.channelId),
+          eq(chatReadStates.userId, userId),
+        ),
+      )
+      .leftJoin(
+        channelMembers,
+        and(
+          eq(channelMembers.channelId, messages.channelId),
+          eq(channelMembers.userId, userId),
+          eq(channelMembers.status, 'accepted'),
+        ),
+      )
+      .where(
+        and(
+          inArray(messages.channelId, channelIds),
+          sql`${messages.senderId} is distinct from ${userId}`,
+          sql`${messages.createdAt} > ${since}`,
+        ),
+      )
+      .groupBy(messages.channelId);
+    return new Map(rows.map((r) => [r.channelId as string, r.count]));
+  }
 
-    // If initial members were provided, add them now
-    if (Array.isArray(memberEmails) && memberEmails.length > 0) {
-      const [creator] = await this.dbService.db.select().from(users).where(eq(users.id, creatorId));
-      const creatorName = creator?.name || 'A team member';
+  /** Records that the user has read a conversation up to now. */
+  async markRead(channelId: string, userId: number) {
+    const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
+    await this.requireChannelAccess(canonicalChannelId, userId);
+    const now = new Date();
+    await this.dbService.db
+      .insert(chatReadStates)
+      .values({ userId, channelId: canonicalChannelId, lastReadAt: now })
+      .onConflictDoUpdate({
+        target: [chatReadStates.userId, chatReadStates.channelId],
+        set: { lastReadAt: now },
+      });
+    return { channelId: canonicalChannelId, lastReadAt: now.toISOString() };
+  }
 
-      for (const email of memberEmails) {
-        if (email && typeof email === 'string' && email.trim()) {
-          try {
-            await this.addMemberByEmail(channelId, email.trim(), creatorId, creatorName);
-          } catch (err) {
-            console.error(`Failed to add initial member ${email}:`, err);
-          }
+  /**
+   * Tells everyone in a conversation about a new message, including people who don't have it
+   * open (for unread badges). Direct messages to someone who is offline also become a
+   * notification, so they see it next time they sign in.
+   */
+  async announceMessage(message: {
+    id: string;
+    text: string;
+    channelId: string | null;
+    senderId: number | null;
+    senderName: string;
+    parentId?: string;
+    createdAt: string;
+    attachment?: MessageAttachment;
+  }) {
+    if (!message.channelId || !message.senderId) return;
+    const recipients = await this.getConversationRecipients(
+      message.channelId,
+      message.senderId,
+    );
+    if (recipients.userIds.length === 0) return;
+
+    const preview = message.text.trim()
+      ? message.text.trim().slice(0, 120)
+      : message.attachment
+        ? `Sent ${message.attachment.name}`
+        : '';
+    this.realtime.emitToUsers(recipients.userIds, 'conversation_activity', {
+      channelId: message.channelId,
+      messageId: message.id,
+      senderId: message.senderId,
+      senderName: message.senderName,
+      isDirect: recipients.isDirect,
+      channelName: recipients.channelName,
+      workspaceId: recipients.workspaceId,
+      isThreadReply: Boolean(message.parentId),
+      preview,
+      createdAt: message.createdAt,
+    });
+
+    if (recipients.isDirect) {
+      for (const userId of recipients.userIds) {
+        if (!(await this.realtime.isOnline(userId))) {
+          await this.notificationsService.createNotification(
+            userId,
+            `${message.senderName} sent you a message: "${preview.slice(0, 80)}"`,
+            'message',
+            null,
+          );
         }
       }
     }
+  }
 
-    // Fetch accurate member count
-    const memberRows = await this.dbService.db
-      .select({ count: sql`count(*)` })
-      .from(channelMembers)
-      .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.status, 'accepted')));
-    const membersCount = Number(memberRows[0]?.count || 1);
+  /**
+   * Who should hear about a new message, besides the people looking at the conversation:
+   * the other DM participant, every member of #general, or a channel's members.
+   */
+  async getConversationRecipients(channelId: string, senderId: number) {
+    const participants = this.parseDmParticipants(channelId);
+    if (participants) {
+      return {
+        userIds: participants.filter((id) => id !== senderId),
+        workspaceId: null as number | null,
+        isDirect: true,
+        channelName: null as string | null,
+      };
+    }
 
-    return { 
-      id: channelId, 
-      name: cleanName, 
-      description, 
-      creatorId,
-      bgGradient: gradient,
-      membersCount,
+    const [channel] = await this.dbService.db
+      .select()
+      .from(channels)
+      .where(eq(channels.id, channelId))
+      .limit(1);
+    if (!channel?.workspaceId) {
+      return {
+        userIds: [],
+        workspaceId: null,
+        isDirect: false,
+        channelName: null,
+      };
+    }
+
+    const rows =
+      channel.id === generalChannelId(channel.workspaceId)
+        ? await this.dbService.db
+            .select({ userId: workspaceMembers.userId })
+            .from(workspaceMembers)
+            .where(
+              and(
+                eq(workspaceMembers.workspaceId, channel.workspaceId),
+                eq(workspaceMembers.status, 'active'),
+              ),
+            )
+        : await this.dbService.db
+            .select({ userId: channelMembers.userId })
+            .from(channelMembers)
+            .where(
+              and(
+                eq(channelMembers.channelId, channel.id),
+                eq(channelMembers.status, 'accepted'),
+              ),
+            );
+    const userIds = new Set(rows.map((r) => r.userId));
+    if (channel.creatorId) userIds.add(channel.creatorId);
+    userIds.delete(senderId);
+    return {
+      userIds: [...userIds],
+      workspaceId: channel.workspaceId,
+      isDirect: false,
+      channelName: cleanChannelName(channel.name),
     };
   }
 
-  private escapeHtml(str: string): string {
-    return String(str || '')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;')
-      .replace(/'/g, '&#039;');
+  private async addOrUpdateMembership(
+    channelId: string,
+    userId: number,
+    status: 'accepted' | 'pending',
+    addedById: number,
+  ) {
+    const [existing] = await this.dbService.db
+      .select({ id: channelMembers.id, status: channelMembers.status })
+      .from(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.channelId, channelId),
+          eq(channelMembers.userId, userId),
+        ),
+      );
+
+    if (!existing) {
+      await this.dbService.db
+        .insert(channelMembers)
+        .values({ channelId, userId, addedById, status });
+    } else if (existing.status !== 'accepted') {
+      await this.dbService.db
+        .update(channelMembers)
+        .set({ status, addedById })
+        .where(eq(channelMembers.id, existing.id));
+    }
   }
 
-  private buildInvitationEmailHtml({
-    recipientName,
-    inviterName,
-    channelName,
-    channelDescription,
-    acceptUrl,
-    declineUrl,
-    isNewUser,
-  }: {
-    recipientName: string;
-    inviterName: string;
-    channelName: string;
-    channelDescription?: string;
-    acceptUrl: string;
-    declineUrl?: string;
-    isNewUser?: boolean;
-  }): string {
-    const safeRecipient = this.escapeHtml(recipientName);
-    const safeInviter = this.escapeHtml(inviterName);
-    const safeChannel = this.escapeHtml(channelName);
-    const safeDescription = channelDescription ? this.escapeHtml(channelDescription) : '';
+  async createChannel(
+    creatorId: number,
+    workspaceId: number | undefined,
+    dto: CreateChannelDto,
+  ) {
+    if (!workspaceId) {
+      throw new BadRequestException(
+        'Workspace context (x-workspace-id header) is required',
+      );
+    }
+    await this.workspacesService.requireAccess(
+      creatorId,
+      workspaceId,
+      'channels:create',
+    );
 
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Invitation to join #${safeChannel}</title>
-</head>
-<body style="margin: 0; padding: 0; background-color: #F8FAFC; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; -webkit-font-smoothing: antialiased;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #F8FAFC; padding: 40px 16px;">
-    <tr>
-      <td align="center">
-        <!-- Card Container -->
-        <table role="presentation" width="100%" style="max-width: 540px; background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.05), 0 8px 10px -6px rgba(0, 0, 0, 0.03); border: 1px solid #E2E8F0;" cellspacing="0" cellpadding="0">
-          
-          <!-- Header Banner -->
-          <tr>
-            <td style="background: linear-gradient(135deg, #4F46E5 0%, #7C3AED 100%); padding: 32px 28px; text-align: center;">
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                <tr>
-                  <td align="center">
-                    <div style="display: inline-block; background: rgba(255, 255, 255, 0.16); border-radius: 10px; padding: 6px 14px; margin-bottom: 10px;">
-                      <span style="font-size: 16px; font-weight: 800; color: #ffffff; letter-spacing: -0.3px;">
-                        ⚡ WorkFlow Connect
-                      </span>
-                    </div>
-                    <h1 style="color: #ffffff; font-size: 22px; font-weight: 700; margin: 0; letter-spacing: -0.2px;">
-                      You're Invited to Collaborate
-                    </h1>
-                  </td>
-                </tr>
-              </table>
-            </td>
-          </tr>
+    const cleanName = cleanChannelName(dto.name);
+    if (!cleanName) {
+      throw new BadRequestException('Channel name is required');
+    }
+    const baseSlug =
+      cleanName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'channel';
 
-          <!-- Body Content -->
-          <tr>
-            <td style="padding: 32px 28px;">
-              <p style="font-size: 15px; line-height: 22px; color: #334155; margin: 0 0 16px 0;">
-                Hello <strong style="color: #0f172a;">${safeRecipient}</strong>,
-              </p>
-              
-              <p style="font-size: 15px; line-height: 23px; color: #475569; margin: 0 0 22px 0;">
-                <strong style="color: #4F46E5;">${safeInviter}</strong> has invited you to join and collaborate in the <strong style="color: #0f172a;">#${safeChannel}</strong> channel on WorkFlow Dashboard.
-              </p>
+    const gradients = [
+      'from-indigo-600 via-indigo-700 to-purple-800',
+      'from-indigo-600 via-purple-600 to-violet-700',
+      'from-purple-700 via-violet-600 to-indigo-800',
+      'from-slate-800 via-indigo-900 to-purple-900',
+      'from-blue-600 via-indigo-600 to-violet-700',
+      'from-indigo-700 via-purple-700 to-pink-700',
+    ];
+    const gradient =
+      dto.bgGradient || gradients[Math.floor(Math.random() * gradients.length)];
 
-              <!-- Channel Preview Card -->
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 12px; margin-bottom: 26px;">
-                <tr>
-                  <td style="padding: 16px 18px;">
-                    <table role="presentation" width="100%" cellspacing="0" cellpadding="0">
-                      <tr>
-                        <td width="36" valign="top">
-                          <div style="width: 32px; height: 32px; background-color: #EDE9FE; color: #6366F1; border-radius: 8px; text-align: center; line-height: 32px; font-size: 16px; font-weight: bold;">
-                            #
-                          </div>
-                        </td>
-                        <td style="padding-left: 12px;" valign="middle">
-                          <div style="font-size: 15px; font-weight: 700; color: #0F172A;">
-                            ${safeChannel}
-                          </div>
-                          ${safeDescription ? `
-                          <div style="font-size: 12.5px; color: #64748B; margin-top: 3px; line-height: 17px;">
-                            ${safeDescription}
-                          </div>` : ''}
-                        </td>
-                      </tr>
-                    </table>
-                  </td>
-                </tr>
-              </table>
+    // Channel ids are global; retry with a random suffix when the slug is taken.
+    let channelId = `c-${baseSlug}`;
+    for (let attempt = 0; ; attempt++) {
+      const inserted = await this.dbService.db
+        .insert(channels)
+        .values({
+          id: channelId,
+          name: cleanName,
+          description: dto.description?.trim() || '',
+          creatorId,
+          workspaceId,
+          bgGradient: gradient,
+          // Only #general is open to the whole workspace; other channels are members-only.
+          isPrivate: true,
+          isTemplate: false,
+        })
+        .onConflictDoNothing()
+        .returning({ id: channels.id });
+      if (inserted.length > 0) break;
+      if (attempt >= 5)
+        throw new BadRequestException(
+          'Could not create the channel, please try again',
+        );
+      channelId = `c-${baseSlug}-${Math.random().toString(36).substring(2, 8)}`;
+    }
 
-              <!-- Action Button -->
-              <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin-bottom: 22px;">
-                <tr>
-                  <td align="center">
-                    <a href="${acceptUrl}" target="_blank" style="display: inline-block; background-color: #4F46E5; color: #ffffff; font-size: 15px; font-weight: 700; text-decoration: none; padding: 13px 32px; border-radius: 8px; box-shadow: 0 4px 10px rgba(79, 70, 229, 0.25); text-align: center;">
-                      ${isNewUser ? 'Create Account & Join Channel' : 'Accept Invitation & Join'} &rarr;
-                    </a>
-                  </td>
-                </tr>
-              </table>
+    // Creator is always the first member
+    await this.addOrUpdateMembership(
+      channelId,
+      creatorId,
+      'accepted',
+      creatorId,
+    );
 
-              ${declineUrl ? `
-              <p style="text-align: center; margin: 0 0 20px 0;">
-                <a href="${declineUrl}" target="_blank" style="font-size: 12.5px; color: #94a3b8; text-decoration: none;">
-                  Decline invitation
-                </a>
-              </p>` : ''}
-
-              <div style="height: 1px; background-color: #F1F5F9; width: 100%; margin: 24px 0 16px 0;"></div>
-
-              <p style="font-size: 11.5px; line-height: 16px; color: #94A3B8; margin: 0; text-align: center;">
-                This link was sent securely to ${safeRecipient}. If you did not expect this invitation, you can safely ignore this email.
-              </p>
-            </td>
-          </tr>
-
-          <!-- Footer -->
-          <tr>
-            <td style="background-color: #F8FAFC; padding: 18px 28px; border-top: 1px solid #F1F5F9; text-align: center;">
-              <p style="font-size: 11.5px; color: #94A3B8; margin: 0;">
-                WorkFlow &bull; Modern Team Collaboration &bull; Secure Workspaces
-              </p>
-            </td>
-          </tr>
-
-        </table>
-      </td>
-    </tr>
-  </table>
-</body>
-</html>`;
-  }
-
-  private async sendActualEmail(to: string, subject: string, text: string, html?: string) {
-    try {
-      let transporter;
-      
-      // If the user has provided real SMTP credentials in their .env
-      let testAccountUser: string | null = null;
-      if (process.env.SMTP_USER && process.env.SMTP_PASS) {
-        transporter = nodemailer.createTransport({
-          service: 'gmail',
-          auth: {
-            user: process.env.SMTP_USER,
-            pass: process.env.SMTP_PASS,
-          },
-        });
-      } else {
-        const testAccount = await nodemailer.createTestAccount();
-        testAccountUser = testAccount.user;
-        transporter = nodemailer.createTransport({
-          host: 'smtp.ethereal.email',
-          port: 587,
-          secure: false,
-          auth: {
-            user: testAccount.user,
-            pass: testAccount.pass,
-          },
+    const failedInvites: { email: string; reason: string }[] = [];
+    for (const email of dto.memberEmails ?? []) {
+      try {
+        await this.addMemberByEmail(channelId, email, creatorId);
+      } catch (err) {
+        failedInvites.push({
+          email,
+          reason:
+            err instanceof Error ? err.message : 'Could not invite this person',
         });
       }
-
-      const fromAddress = process.env.SMTP_USER || testAccountUser || 'notifications@nannex.com';
-
-      const info = await transporter.sendMail({
-        from: `"WorkFlow" <${fromAddress}>`,
-        to,
-        subject,
-        text,
-        html: html || undefined,
-      });
-
-      if (!process.env.SMTP_USER) {
-        console.log(`[Email Sent to ${to}] Preview URL: ${nodemailer.getTestMessageUrl(info)}`);
-      } else {
-        console.log(`[Email Sent to ${to}] Successfully delivered to real inbox!`);
-      }
-    } catch (error) {
-      console.error('Failed to send email:', error);
     }
+
+    const [memberCount] = await this.dbService.db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.channelId, channelId),
+          eq(channelMembers.status, 'accepted'),
+        ),
+      );
+
+    return {
+      id: channelId,
+      name: cleanName,
+      description: dto.description?.trim() || '',
+      creatorId,
+      bgGradient: gradient,
+      isPrivate: true,
+      isGeneral: false,
+      membersCount: memberCount?.count ?? 1,
+      failedInvites,
+    };
   }
 
-  async addMemberByEmail(channelId: string, email: string, inviterId: number, inviterName: string = 'A team member') {
-    if (!inviterId) {
-      throw new ForbiddenException('Authentication required to add members.');
+  /**
+   * Invites a workspace member to a channel. People outside the workspace get a workspace
+   * invitation instead (if the inviter may invite members); the response never reveals whether
+   * an email is registered elsewhere on the platform.
+   */
+  async addMemberByEmail(channelId: string, email: string, inviterId: number) {
+    const access = await this.requireChannelAccess(channelId, inviterId, true);
+    const channel = access.channel;
+    if (!channel || !access.workspaceId) {
+      throw new BadRequestException(
+        'Members can only be added to workspace channels',
+      );
+    }
+    if (channel.id === generalChannelId(access.workspaceId)) {
+      throw new BadRequestException(
+        'Everyone in the workspace is already in #general',
+      );
     }
 
-    const [inviter] = await this.dbService.db.select().from(users).where(eq(users.id, inviterId));
-    if (!inviter) {
-      throw new ForbiddenException('User not found.');
-    }
-
-    const channel = await this.getOrEnsureChannel(channelId);
-    if (!channel) {
-      throw new NotFoundException('Channel not found.');
-    }
-
-    // Permission check: Channel creator or workspace owner/admin can add/invite members
-    const isAdminOrOwner = await this.isUserAdminOrWsOwner(inviterId, channel.workspaceId);
-    const isCreator = channel.creatorId ? (channel.creatorId === inviterId) : isAdminOrOwner;
-
-    if (!isCreator && !isAdminOrOwner) {
-      throw new ForbiddenException('Only the channel creator or workspace owner can invite members to this channel.');
-    }
-
-    const cleanEmail = email.trim();
+    const cleanEmail = email.trim().toLowerCase();
     const [user] = await this.dbService.db
       .select()
       .from(users)
-      .where(or(eq(users.email, cleanEmail), ilike(users.email, cleanEmail)));
-    
-    const frontendUrl = process.env.FRONTEND_URL;
-    if (!frontendUrl) {
-      throw new Error('FRONTEND_URL environment variable is required');
-    }
-    const channelDisplayName = channel.name.replace(/^#\s*/, '');
+      .where(sql`lower(${users.email}) = ${cleanEmail}`)
+      .limit(1);
 
-    if (!user) {
-      const subject = `Invitation: ${inviterName} invited you to join #${channelDisplayName}`;
-      const registerUrl = `${frontendUrl}/register?invite=true&email=${encodeURIComponent(cleanEmail)}&channel=${encodeURIComponent(channelId)}`;
-      const text = `Hello,\n\n${inviterName} has invited you to join the workspace and participate in channel #${channelDisplayName}.\n\nPlease register at: ${registerUrl} to get started.`;
-      const html = this.buildInvitationEmailHtml({
-        recipientName: cleanEmail,
+    const [inviter] = await this.dbService.db
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, inviterId));
+    const inviterName = inviter?.name || 'A team member';
+    const channelDisplayName = cleanChannelName(channel.name);
+
+    const isWorkspaceMember = user
+      ? await this.workspacesService.isActiveMember(access.workspaceId, user.id)
+      : false;
+
+    if (!user || !isWorkspaceMember) {
+      const workspaceAccess = await this.workspacesService.requireAccess(
+        inviterId,
+        access.workspaceId,
+      );
+      if (!hasPermission(workspaceAccess, 'members:invite')) {
+        throw new BadRequestException(
+          'This person is not a member of the workspace. Ask a workspace admin to invite them first.',
+        );
+      }
+      const roleId = await this.workspacesService.getDefaultMemberRoleId(
+        access.workspaceId,
+      );
+      await this.workspacesService.inviteMember(access.workspaceId, inviterId, {
+        email: cleanEmail,
+        roleId,
+      });
+      if (
+        !user ||
+        !(await this.workspacesService.isActiveMember(
+          access.workspaceId,
+          user.id,
+        ))
+      ) {
+        return {
+          success: true,
+          message: `An invitation to join the workspace was sent to ${cleanEmail}. Add them to #${channelDisplayName} once they have joined.`,
+        };
+      }
+    }
+
+    // user is a workspace member from here on
+    const member = user;
+    if (await this.isAcceptedMember(channelId, member.id)) {
+      return {
+        success: false,
+        message: `${member.name} is already a member of this channel.`,
+      };
+    }
+
+    await this.addOrUpdateMembership(
+      channelId,
+      member.id,
+      'pending',
+      inviterId,
+    );
+
+    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
+    this.mailService
+      .sendChannelInvitation({
+        email: member.email,
+        recipientName: member.name,
         inviterName,
         channelName: channelDisplayName,
         channelDescription: channel.description || undefined,
-        acceptUrl: registerUrl,
-        isNewUser: true,
-      });
+        acceptUrl: `${frontendUrl}/chat?acceptChannel=${encodeURIComponent(channelId)}`,
+        declineUrl: `${frontendUrl}/chat?declineChannel=${encodeURIComponent(channelId)}`,
+      })
+      .catch((err) =>
+        this.logger.error(
+          `Failed to send channel invitation to ${member.email}`,
+          err,
+        ),
+      );
 
-      console.log(`[Email Action] Preparing to send invite to unregistered user: ${cleanEmail}`);
-      this.sendActualEmail(cleanEmail, subject, text, html).catch(err => console.error('Failed to send invite email:', err));
-      return { success: true, message: 'Invite sent to unregistered user' };
-    }
-
-    // Check if user is already an accepted member or pending
-    const [existingMember] = await this.dbService.db
-      .select()
-      .from(channelMembers)
-      .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.userId, user.id)));
-
-    if (existingMember && existingMember.status === 'accepted') {
-      return { success: false, message: `${user.name} is already a member of this channel.` };
-    }
-
-    if (!existingMember) {
-      await this.dbService.db
-        .insert(channelMembers)
-        .values({
-          channelId,
-          userId: user.id,
-          addedById: inviterId,
-          status: 'pending',
-        });
-    } else {
-      await this.dbService.db
-        .update(channelMembers)
-        .set({ status: 'pending', addedById: inviterId })
-        .where(eq(channelMembers.id, existingMember.id));
-    }
-    
-    const inviteToken = await this.jwtService.signAsync({
-      sub: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-      channelId,
-    }, { expiresIn: '7d' });
-
-    const acceptUrl = `${frontendUrl}/chat?acceptChannel=${encodeURIComponent(channelId)}&token=${encodeURIComponent(inviteToken)}`;
-    const declineUrl = `${frontendUrl}/chat?declineChannel=${encodeURIComponent(channelId)}&token=${encodeURIComponent(inviteToken)}`;
-
-    const subject = `Invitation: ${inviterName} invited you to join #${channelDisplayName}`;
-    const text = `Hello ${user.name},\n\n${inviterName} has invited you to join the channel #${channelDisplayName} on WorkFlow Dashboard.\n\nAccept Invitation: ${acceptUrl}\nDecline Invitation: ${declineUrl}\n\nYou can also accept or decline this invitation directly within your WorkFlow Dashboard.`;
-    const html = this.buildInvitationEmailHtml({
-      recipientName: user.name,
-      inviterName,
-      channelName: channelDisplayName,
-      channelDescription: channel.description || undefined,
-      acceptUrl,
-      declineUrl,
-      isNewUser: false,
-    });
-
-    console.log(`[Email Action] Preparing to send invitation email to registered user: ${cleanEmail}`);
-    this.sendActualEmail(cleanEmail, subject, text, html).catch(err => console.error('Failed to send invitation email:', err));
-
-    // Real-time in-app notification
     await this.notificationsService.createNotification(
-      user.id,
+      member.id,
       `${inviterName} invited you to join #${channelDisplayName}`,
-      'channel_invite'
+      'channel_invite',
+      access.workspaceId,
     );
 
-    return { 
-      success: true, 
-      message: `Invitation sent to ${user.name}`, 
-      user: { id: user.id, name: user.name, role: user.role, avatar: user.avatar, email: user.email, status: 'pending' } 
+    return {
+      success: true,
+      message: `Invitation sent to ${member.name}`,
+      user: {
+        id: member.id,
+        name: member.name,
+        role: member.role,
+        avatar: member.avatar,
+        email: member.email,
+        status: 'pending',
+      },
     };
   }
 
   async getPendingInvitations(userId: number) {
-    if (!userId) return [];
+    const myWorkspaces =
+      await this.workspacesService.getAccessibleWorkspaceIds(userId);
 
     const invites = await this.dbService.db
       .select({
@@ -793,41 +1131,78 @@ export class ChatService {
         channelName: channels.name,
         channelDescription: channels.description,
         bgGradient: channels.bgGradient,
+        workspaceId: channels.workspaceId,
         invitedAt: channelMembers.createdAt,
-        inviterId: channelMembers.addedById,
         inviterName: users.name,
         inviterAvatar: users.avatar,
       })
       .from(channelMembers)
       .innerJoin(channels, eq(channelMembers.channelId, channels.id))
       .leftJoin(users, eq(channelMembers.addedById, users.id))
-      .where(and(eq(channelMembers.userId, userId), eq(channelMembers.status, 'pending')))
+      .where(
+        and(
+          eq(channelMembers.userId, userId),
+          eq(channelMembers.status, 'pending'),
+          inArray(channels.workspaceId, myWorkspaces),
+        ),
+      )
       .orderBy(desc(channelMembers.createdAt));
 
-    return invites.map(inv => ({
+    return invites.map((inv) => ({
       membershipId: inv.membershipId,
       channelId: inv.channelId,
-      channelName: inv.channelName.startsWith('#') ? inv.channelName : `# ${inv.channelName}`,
+      channelName: inv.channelName.startsWith('#')
+        ? inv.channelName
+        : `# ${inv.channelName}`,
       description: inv.channelDescription,
       bgGradient: inv.bgGradient,
+      workspaceId: inv.workspaceId,
       invitedAt: inv.invitedAt,
       inviterName: inv.inviterName || 'A teammate',
       inviterAvatar: inv.inviterAvatar,
     }));
   }
 
-  async acceptInvitation(channelId: string, userId: number) {
+  private async getPendingMembership(channelId: string, userId: number) {
     const [membership] = await this.dbService.db
       .select()
       .from(channelMembers)
-      .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.userId, userId)));
-
+      .where(
+        and(
+          eq(channelMembers.channelId, channelId),
+          eq(channelMembers.userId, userId),
+        ),
+      );
     if (!membership) {
       throw new NotFoundException('Invitation not found.');
     }
+    return membership;
+  }
 
+  async acceptInvitation(channelId: string, userId: number) {
+    const membership = await this.getPendingMembership(channelId, userId);
     if (membership.status === 'accepted') {
-      return { success: true, message: 'You are already a member of this channel.', channelId };
+      return {
+        success: true,
+        message: 'You are already a member of this channel.',
+        channelId,
+      };
+    }
+
+    const [channel] = await this.dbService.db
+      .select()
+      .from(channels)
+      .where(eq(channels.id, channelId));
+    if (
+      !channel?.workspaceId ||
+      !(await this.workspacesService.isActiveMember(
+        channel.workspaceId,
+        userId,
+      ))
+    ) {
+      throw new ForbiddenException(
+        'You are no longer a member of this workspace.',
+      );
     }
 
     await this.dbService.db
@@ -835,28 +1210,31 @@ export class ChatService {
       .set({ status: 'accepted' })
       .where(eq(channelMembers.id, membership.id));
 
-    const [user] = await this.dbService.db.select().from(users).where(eq(users.id, userId));
-    const [channel] = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId));
-
-    if (user && channel) {
+    const [user] = await this.dbService.db
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, userId));
+    if (user) {
       await this.saveMessage(
         userId,
-        `👋 ${user.name} accepted the invitation and joined #${channel.name.replace(/^#\s*/, '')}!`,
-        channelId
+        `👋 ${user.name} accepted the invitation and joined #${cleanChannelName(channel.name)}!`,
+        channelId,
       );
     }
 
-    return { success: true, message: 'Invitation accepted successfully.', channelId };
+    return {
+      success: true,
+      message: 'Invitation accepted successfully.',
+      channelId,
+    };
   }
 
   async declineInvitation(channelId: string, userId: number) {
-    const [membership] = await this.dbService.db
-      .select()
-      .from(channelMembers)
-      .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.userId, userId)));
-
-    if (!membership) {
-      throw new NotFoundException('Invitation not found.');
+    const membership = await this.getPendingMembership(channelId, userId);
+    if (membership.status !== 'pending') {
+      throw new BadRequestException(
+        'There is no pending invitation for this channel.',
+      );
     }
 
     await this.dbService.db
@@ -866,320 +1244,430 @@ export class ChatService {
     return { success: true, message: 'Invitation declined.' };
   }
 
-  async removeMember(channelId: string, targetUserId: number, requesterId: number) {
-    const [requester] = await this.dbService.db.select().from(users).where(eq(users.id, requesterId));
-    if (!requester) {
-      throw new ForbiddenException('User not found.');
+  async leaveChannel(channelId: string, userId: number) {
+    const access = await this.requireChannelAccess(channelId, userId);
+    if (!access.channel) {
+      throw new BadRequestException('Direct messages cannot be left');
+    }
+    if (
+      access.workspaceId &&
+      access.channel.id === generalChannelId(access.workspaceId)
+    ) {
+      throw new BadRequestException('You cannot leave #general');
+    }
+    if (access.channel.creatorId === userId) {
+      throw new BadRequestException(
+        'Channel creators cannot leave their own channel',
+      );
     }
 
-    const channel = await this.getOrEnsureChannel(channelId);
-    if (!channel) {
-      throw new NotFoundException('Channel not found.');
-    }
-
-    // Channel creator or workspace owner/admin can remove members from it
-    const isAdminOrOwner = await this.isUserAdminOrWsOwner(requesterId, channel.workspaceId);
-    const isCreator = channel.creatorId ? (channel.creatorId === requesterId) : isAdminOrOwner;
-
-    if (!isCreator && !isAdminOrOwner) {
-      throw new ForbiddenException('Only the channel creator or workspace owner has rights to remove members from this channel.');
-    }
-
-    if (targetUserId === requesterId) {
-      throw new ForbiddenException('You cannot remove yourself from the channel.');
-    }
-
-    const [targetUser] = await this.dbService.db.select().from(users).where(eq(users.id, targetUserId));
-    if (!targetUser) {
-      throw new NotFoundException('Target user not found.');
-    }
-
-    // Delete membership
-    await this.dbService.db
+    const removed = await this.dbService.db
       .delete(channelMembers)
-      .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.userId, targetUserId)));
+      .where(
+        and(
+          eq(channelMembers.channelId, channelId),
+          eq(channelMembers.userId, userId),
+        ),
+      )
+      .returning({ id: channelMembers.id });
+    if (removed.length === 0) {
+      throw new BadRequestException('You are not a member of this channel');
+    }
+    this.realtime.removeFromRoom(userId, [channelId, `call:${channelId}`]);
 
-    // Send in-app notification to removed user
-    await this.notificationsService.createNotification(
-      targetUserId,
-      `You were removed from #${channel.name.replace(/^#\s*/, '')} by ${requester.name}.`,
-      'channel_removal'
-    );
+    const [user] = await this.dbService.db
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, userId));
+    await this.dbService.db.insert(messages).values({
+      content: `👋 ${user?.name || 'A member'} left the channel.`,
+      senderId: userId,
+      channelId,
+    });
 
-    // Broadcast message in channel
-    await this.saveMessage(
-      requesterId,
-      `🚫 ${targetUser.name} was removed from the channel by ${requester.name}.`,
-      channelId
-    );
-
-    return { success: true, message: `${targetUser.name} was removed from #${channel.name.replace(/^#\s*/, '')}.` };
+    return {
+      success: true,
+      message: `You left #${cleanChannelName(access.channel.name)}.`,
+    };
   }
 
-  async revokeInvitation(channelId: string, targetUserId: number, requesterId: number) {
-    const [requester] = await this.dbService.db.select().from(users).where(eq(users.id, requesterId));
-    const channel = await this.getOrEnsureChannel(channelId);
-    if (!channel) throw new NotFoundException('Channel not found.');
+  async removeMember(
+    channelId: string,
+    targetUserId: number,
+    requesterId: number,
+  ) {
+    const access = await this.requireChannelAccess(
+      channelId,
+      requesterId,
+      true,
+    );
+    const channel = access.channel!;
 
-    const isAdminOrOwner = await this.isUserAdminOrWsOwner(requesterId, channel.workspaceId);
-    const isCreator = channel.creatorId ? (channel.creatorId === requesterId) : isAdminOrOwner;
-    if (!isCreator && !isAdminOrOwner) {
-      throw new ForbiddenException('Only the channel creator or workspace owner can revoke invitations for this channel.');
+    if (targetUserId === requesterId) {
+      throw new BadRequestException('Use "Leave channel" to remove yourself.');
+    }
+    if (
+      access.workspaceId &&
+      channel.id === generalChannelId(access.workspaceId)
+    ) {
+      throw new BadRequestException('Members cannot be removed from #general');
     }
 
-    await this.dbService.db
+    const [targetUser] = await this.dbService.db
+      .select()
+      .from(users)
+      .where(eq(users.id, targetUserId));
+    const removed = await this.dbService.db
       .delete(channelMembers)
-      .where(and(
-        eq(channelMembers.channelId, channelId),
-        eq(channelMembers.userId, targetUserId),
-        eq(channelMembers.status, 'pending')
-      ));
+      .where(
+        and(
+          eq(channelMembers.channelId, channelId),
+          eq(channelMembers.userId, targetUserId),
+        ),
+      )
+      .returning({ id: channelMembers.id });
+    if (!targetUser || removed.length === 0) {
+      throw new NotFoundException(
+        'That person is not a member of this channel.',
+      );
+    }
+    this.realtime.removeFromRoom(targetUserId, [
+      channelId,
+      `call:${channelId}`,
+    ]);
+
+    const [requester] = await this.dbService.db
+      .select({ name: users.name })
+      .from(users)
+      .where(eq(users.id, requesterId));
+    const requesterName = requester?.name || 'A channel admin';
+
+    await this.notificationsService.createNotification(
+      targetUserId,
+      `You were removed from #${cleanChannelName(channel.name)} by ${requesterName}.`,
+      'channel_removal',
+      access.workspaceId,
+    );
+
+    await this.saveMessage(
+      requesterId,
+      `🚫 ${targetUser.name} was removed from the channel by ${requesterName}.`,
+      channelId,
+    );
+
+    return {
+      success: true,
+      message: `${targetUser.name} was removed from #${cleanChannelName(channel.name)}.`,
+    };
+  }
+
+  async revokeInvitation(
+    channelId: string,
+    targetUserId: number,
+    requesterId: number,
+  ) {
+    await this.requireChannelAccess(channelId, requesterId, true);
+
+    const removed = await this.dbService.db
+      .delete(channelMembers)
+      .where(
+        and(
+          eq(channelMembers.channelId, channelId),
+          eq(channelMembers.userId, targetUserId),
+          eq(channelMembers.status, 'pending'),
+        ),
+      )
+      .returning({ id: channelMembers.id });
+    if (removed.length === 0) {
+      throw new NotFoundException('No pending invitation for that person.');
+    }
 
     return { success: true, message: 'Invitation revoked.' };
   }
 
-  async getChannelInfo(channelId: string, userId?: number) {
-    const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
-
-    if (userId) {
-      const hasAccess = await this.checkChannelAccess(canonicalChannelId, userId);
-      if (!hasAccess) {
-        throw new ForbiddenException('You do not have access to this channel.');
-      }
-    }
-
-    // Direct Message handling
-    if (canonicalChannelId.startsWith('dm-')) {
-      const parts = canonicalChannelId.substring(3).split('-').map(Number);
-      const dmUsers = await this.dbService.db
-        .select({
-          id: users.id,
-          name: users.name,
-          role: users.role,
-          avatar: users.avatar,
-          email: users.email,
-          status: users.status,
-          department: users.department,
-        })
-        .from(users)
-        .where(inArray(users.id, parts));
-
-      const otherUser = dmUsers.find(u => u.id !== userId) || dmUsers[0];
-      return {
-        id: canonicalChannelId,
-        name: otherUser ? `@${otherUser.name}` : canonicalChannelId,
-        description: otherUser ? `Direct conversation with ${otherUser.name}` : 'Direct Message',
-        creatorId: null,
-        avatar: otherUser?.avatar,
-        status: otherUser?.status || 'Active',
-        membersCount: dmUsers.length,
-        members: dmUsers.map(u => ({
-          id: u.id,
-          name: u.name,
-          role: u.role,
-          email: u.email,
-          avatarPerson: u.name.split(' ')[0].toLowerCase(),
-          avatar: u.avatar
-        })),
-        pendingMembers: [],
-        tasks: [],
-        files: [],
-      };
-    }
-
-    const [dbChannel] = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId));
-
-    let name = dbChannel ? `# ${dbChannel.name}` : (channelId.startsWith('c-') ? `# ${channelId.substring(2)}` : channelId);
-    let description = dbChannel?.description || "Discussion channel";
-
-    // Fetch accepted members from database for this specific channel
-    let memberUsers;
-    if (channelId === 'c-general') {
-      memberUsers = await this.dbService.db
-        .select({
-          id: users.id,
-          name: users.name,
-          role: users.role,
-          avatar: users.avatar,
-          email: users.email,
-        })
-        .from(users);
-    } else if (dbChannel?.workspaceId && (dbChannel.id === `c-general-ws-${dbChannel.workspaceId}` || dbChannel.name === 'general')) {
-      memberUsers = await this.dbService.db
-        .select({
-          id: users.id,
-          name: users.name,
-          role: users.role,
-          avatar: users.avatar,
-          email: users.email,
-        })
-        .from(workspaceMembers)
-        .innerJoin(users, eq(workspaceMembers.userId, users.id))
-        .where(and(eq(workspaceMembers.workspaceId, dbChannel.workspaceId), eq(workspaceMembers.status, 'active')));
-    } else {
-      memberUsers = await this.dbService.db
-        .select({
-          id: users.id,
-          name: users.name,
-          role: users.role,
-          avatar: users.avatar,
-          email: users.email,
-        })
-        .from(channelMembers)
-        .innerJoin(users, eq(channelMembers.userId, users.id))
-        .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.status, 'accepted')));
-    }
-
-    // Fetch pending invitees
-    const pendingUsers = await this.dbService.db
-      .select({
-        id: users.id,
-        name: users.name,
-        role: users.role,
-        avatar: users.avatar,
-        email: users.email,
-        invitedAt: channelMembers.createdAt,
-      })
-      .from(channelMembers)
-      .innerJoin(users, eq(channelMembers.userId, users.id))
-      .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.status, 'pending')));
-
-    // Also include creator if not already in memberUsers
-    let creatorUser: any = null;
-    if (dbChannel?.creatorId) {
-      const [cu] = await this.dbService.db
-        .select({ id: users.id, name: users.name, role: users.role, avatar: users.avatar, email: users.email })
-        .from(users)
-        .where(eq(users.id, dbChannel.creatorId));
-      creatorUser = cu;
-    }
-
-    const membersMap = new Map<number, any>();
-    if (creatorUser) membersMap.set(creatorUser.id, creatorUser);
-    memberUsers.forEach(m => membersMap.set(m.id, m));
-
-    const members = Array.from(membersMap.values()).map(u => ({
+  private memberSummary(u: {
+    id: number;
+    name: string;
+    role: string | null;
+    avatar: string | null;
+    email: string;
+  }) {
+    return {
       id: u.id,
       name: u.name,
       role: u.role,
       email: u.email,
       avatarPerson: u.name.split(' ')[0].toLowerCase(),
-      avatar: u.avatar
-    }));
-
-    // Fetch tasks specifically associated with this channel
-    const { tasks, files } = await import('../database/schema.js');
-    const channelTasks = await this.dbService.db
-      .select()
-      .from(tasks)
-      .where(eq(tasks.channelId, channelId));
-    const mappedTasks = channelTasks.map(t => ({
-      id: t.id,
-      title: t.title,
-      status: t.status,
-      priority: t.priority === 'high' ? 'High' : (t.priority === 'medium' ? 'Medium' : 'Low'),
-      color: t.priority === 'high' ? 'text-rose-600' : (t.priority === 'medium' ? 'text-amber-500' : 'text-emerald-500'),
-      date: new Date(t.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
-    }));
-
-    // Fetch files
-    const allFiles = await this.dbService.db.select().from(files).limit(5);
-    const mappedFiles = allFiles.map(f => ({
-      name: f.name,
-      icon: f.type || 'unknown',
-      meta: f.size ? `${(f.size / 1024 / 1024).toFixed(1)} MB` : 'Unknown size',
-      time: new Date(f.createdAt).toLocaleDateString(),
-      pinnedBy: 'System'
-    }));
-
-    return {
-      id: dbChannel?.id || channelId,
-      name,
-      description,
-      creatorId: dbChannel?.creatorId,
-      bgGradient: dbChannel?.bgGradient,
-      members,
-      pendingMembers: pendingUsers.map(u => ({
-        id: u.id,
-        name: u.name,
-        role: u.role,
-        email: u.email,
-        avatarPerson: u.name.split(' ')[0].toLowerCase(),
-        avatar: u.avatar,
-        invitedAt: u.invitedAt,
-      })),
-      tasks: mappedTasks,
-      files: mappedFiles
+      avatar: u.avatar,
     };
   }
 
-  async updateChannelInfo(channelId: string, name: string, description: string, userId: number, bgGradient?: string) {
-    const [channel] = await this.dbService.db.select().from(channels).where(eq(channels.id, channelId));
-    
-    const isAdminOrOwner = await this.isUserAdminOrWsOwner(userId, channel?.workspaceId);
-    const isCreator = channel?.creatorId ? (channel.creatorId === userId) : isAdminOrOwner;
+  async getChannelInfo(channelId: string, userId: number) {
+    const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
+    const access = await this.requireChannelAccess(canonicalChannelId, userId);
 
-    if (!isCreator && !isAdminOrOwner && channel) {
-      throw new ForbiddenException('Only the channel creator or workspace owner can edit this channel.');
+    const userColumns = {
+      id: users.id,
+      name: users.name,
+      role: users.role,
+      avatar: users.avatar,
+      email: users.email,
+    };
+
+    // Direct Message handling
+    if (!access.channel) {
+      const participants = this.parseDmParticipants(canonicalChannelId) ?? [];
+      const dmUsers = await this.dbService.db
+        .select({ ...userColumns, status: users.status })
+        .from(users)
+        .where(inArray(users.id, participants));
+
+      const otherUser = dmUsers.find((u) => u.id !== userId) || dmUsers[0];
+      return {
+        id: canonicalChannelId,
+        name: otherUser ? `@${otherUser.name}` : canonicalChannelId,
+        description: otherUser
+          ? `Direct conversation with ${otherUser.name}`
+          : 'Direct Message',
+        creatorId: null,
+        avatar: otherUser?.avatar,
+        status: otherUser?.status || 'Active',
+        membersCount: dmUsers.length,
+        members: dmUsers.map((u) => this.memberSummary(u)),
+        pendingMembers: [],
+        canManage: false,
+        tasks: [],
+        files: [],
+      };
     }
 
-    const cleanName = name ? (name.startsWith('# ') ? name.slice(2) : name) : (channel?.name || 'general');
-    const finalGradient = bgGradient !== undefined ? bgGradient : channel?.bgGradient;
+    const channel = access.channel;
+    const isGeneral =
+      access.workspaceId !== null &&
+      channel.id === generalChannelId(access.workspaceId);
+
+    const memberUsers = isGeneral
+      ? await this.dbService.db
+          .select(userColumns)
+          .from(workspaceMembers)
+          .innerJoin(users, eq(workspaceMembers.userId, users.id))
+          .where(
+            and(
+              eq(workspaceMembers.workspaceId, access.workspaceId!),
+              eq(workspaceMembers.status, 'active'),
+            ),
+          )
+      : await this.dbService.db
+          .select(userColumns)
+          .from(channelMembers)
+          .innerJoin(users, eq(channelMembers.userId, users.id))
+          .where(
+            and(
+              eq(channelMembers.channelId, channel.id),
+              eq(channelMembers.status, 'accepted'),
+            ),
+          );
+
+    const pendingUsers = await this.dbService.db
+      .select({ ...userColumns, invitedAt: channelMembers.createdAt })
+      .from(channelMembers)
+      .innerJoin(users, eq(channelMembers.userId, users.id))
+      .where(
+        and(
+          eq(channelMembers.channelId, channel.id),
+          eq(channelMembers.status, 'pending'),
+        ),
+      );
+
+    const membersMap = new Map<number, (typeof memberUsers)[number]>();
+    if (channel.creatorId) {
+      const [creator] = await this.dbService.db
+        .select(userColumns)
+        .from(users)
+        .where(eq(users.id, channel.creatorId));
+      if (creator) membersMap.set(creator.id, creator);
+    }
+    memberUsers.forEach((m) => membersMap.set(m.id, m));
+
+    const channelTasks = await this.dbService.db
+      .select()
+      .from(tasks)
+      .where(eq(tasks.channelId, channel.id));
+    const mappedTasks = channelTasks.map((t) => ({
+      id: t.id,
+      title: t.title,
+      status: t.status,
+      priority:
+        t.priority === 'high'
+          ? 'High'
+          : t.priority === 'medium'
+            ? 'Medium'
+            : 'Low',
+      color:
+        t.priority === 'high'
+          ? 'text-rose-600'
+          : t.priority === 'medium'
+            ? 'text-amber-500'
+            : 'text-emerald-500',
+      date: new Date(t.createdAt).toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+      }),
+      dueDate: t.dueDate ? t.dueDate.toISOString() : null,
+      createdAt: t.createdAt.toISOString(),
+    }));
+
+    // Files are the attachments most recently shared in this channel.
+    const recentAttachments = await this.dbService.db
+      .select({
+        attachments: messages.attachments,
+        createdAt: messages.createdAt,
+        senderName: users.name,
+      })
+      .from(messages)
+      .leftJoin(users, eq(messages.senderId, users.id))
+      .where(
+        and(
+          eq(messages.channelId, channel.id),
+          isNotNull(messages.attachments),
+        ),
+      )
+      .orderBy(desc(messages.createdAt))
+      .limit(5);
+    const mappedFiles = recentAttachments
+      .map((m) => {
+        const attachment = (
+          Array.isArray(m.attachments) ? m.attachments[0] : null
+        ) as MessageAttachment | null;
+        if (!attachment) return null;
+        return {
+          name: attachment.name,
+          fileId: attachment.fileId,
+          url: attachment.url,
+          icon: attachment.type || 'unknown',
+          meta: attachment.size ? String(attachment.size) : 'Unknown size',
+          time: new Date(m.createdAt).toLocaleDateString(),
+          createdAt: m.createdAt.toISOString(),
+          pinnedBy: m.senderName || 'Deleted user',
+        };
+      })
+      .filter(Boolean);
+
+    return {
+      id: channel.id,
+      name: cleanChannelName(channel.name),
+      description: channel.description || '',
+      creatorId: channel.creatorId,
+      bgGradient: channel.bgGradient,
+      isGeneral,
+      canManage: access.canManage,
+      members: Array.from(membersMap.values()).map((u) =>
+        this.memberSummary(u),
+      ),
+      pendingMembers: pendingUsers.map((u) => ({
+        ...this.memberSummary(u),
+        invitedAt: u.invitedAt,
+      })),
+      tasks: mappedTasks,
+      files: mappedFiles,
+    };
+  }
+
+  async updateChannelInfo(
+    channelId: string,
+    userId: number,
+    dto: UpdateChannelDto,
+  ) {
+    const access = await this.requireChannelAccess(channelId, userId, true);
+    const channel = access.channel;
+    if (!channel) {
+      throw new BadRequestException('Direct messages have no channel settings');
+    }
+    const isGeneral =
+      access.workspaceId !== null &&
+      channel.id === generalChannelId(access.workspaceId);
+
+    const name =
+      dto.name !== undefined ? cleanChannelName(dto.name) : undefined;
+    if (name !== undefined && !name) {
+      throw new BadRequestException('Channel name cannot be empty');
+    }
+    if (isGeneral && name && name !== channel.name) {
+      throw new BadRequestException('#general cannot be renamed');
+    }
 
     await this.dbService.db
-      .insert(channels)
-      .values({
-        id: channelId,
-        name: cleanName,
-        description,
-        creatorId: channel?.creatorId || userId,
-        bgGradient: finalGradient,
+      .update(channels)
+      .set({
+        ...(name ? { name } : {}),
+        ...(dto.description !== undefined
+          ? { description: dto.description }
+          : {}),
+        ...(dto.bgGradient !== undefined ? { bgGradient: dto.bgGradient } : {}),
         updatedAt: new Date(),
       })
-      .onConflictDoUpdate({
-        target: channels.id,
-        set: { 
-          name: cleanName, 
-          description, 
-          ...(bgGradient !== undefined ? { bgGradient } : {}),
-          updatedAt: new Date() 
-        },
-      });
+      .where(eq(channels.id, channelId));
 
     return this.getChannelInfo(channelId, userId);
   }
 
-  async getDirectMessageUsers(workspaceId?: number) {
-    if (workspaceId) {
-      const dmUsers = await this.dbService.db
-        .select({
-          id: users.id,
-          name: users.name,
-          email: users.email,
-          avatar: users.avatar,
-          status: users.status,
-          role: users.role,
-          department: users.department,
-        })
-        .from(workspaceMembers)
-        .innerJoin(users, eq(workspaceMembers.userId, users.id))
-        .where(eq(workspaceMembers.workspaceId, workspaceId));
-      return dmUsers;
-    }
+  /** Active members of the workspace, for starting direct messages. */
+  /** Workspace members someone can message, with unread counts for existing conversations. */
+  async getDirectMessageUsers(userId: number, workspaceId?: number) {
+    if (!workspaceId) return [];
+    await this.workspacesService.requireAccess(userId, workspaceId);
 
-    const dmUsers = await this.dbService.db
+    const people = await this.dbService.db
       .select({
         id: users.id,
         name: users.name,
         email: users.email,
         avatar: users.avatar,
         status: users.status,
+        presence: users.presence,
         role: users.role,
         department: users.department,
       })
-      .from(users);
-    
-    return dmUsers;
+      .from(workspaceMembers)
+      .innerJoin(users, eq(workspaceMembers.userId, users.id))
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.status, 'active'),
+        ),
+      )
+      .orderBy(users.name);
+
+    const dmIdOf = (otherId: number) =>
+      `dm-${Math.min(userId, otherId)}-${Math.max(userId, otherId)}`;
+    const dmIds = people
+      .filter((p) => p.id !== userId)
+      .map((p) => dmIdOf(p.id));
+    const unread = await this.countUnread(userId, dmIds, { fromStart: true });
+    const lastActivity =
+      dmIds.length > 0
+        ? await this.dbService.db
+            .select({
+              channelId: messages.channelId,
+              lastAt: sql<string>`max(${messages.createdAt})`,
+            })
+            .from(messages)
+            .where(inArray(messages.channelId, dmIds))
+            .groupBy(messages.channelId)
+        : [];
+    const lastByDm = new Map(
+      lastActivity.map((r) => [r.channelId, new Date(r.lastAt).toISOString()]),
+    );
+
+    return people.map((p) => {
+      const dmChannelId = p.id === userId ? null : dmIdOf(p.id);
+      return {
+        ...p,
+        dmChannelId,
+        unreadCount: dmChannelId ? (unread.get(dmChannelId) ?? 0) : 0,
+        lastMessageAt: dmChannelId ? (lastByDm.get(dmChannelId) ?? null) : null,
+      };
+    });
   }
 
   /**
@@ -1187,24 +1675,43 @@ export class ChatService {
    * Provides configured STUN and TURN servers with fallback to public STUN.
    */
   getIceServers(): {
-    iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }>;
+    iceServers: Array<{
+      urls: string | string[];
+      username?: string;
+      credential?: string;
+    }>;
     iceTransportPolicy: 'all' | 'relay';
   } {
     const stunUrls = process.env.STUN_SERVER_URL
-      ? process.env.STUN_SERVER_URL.split(',').map((s) => s.trim()).filter(Boolean)
-      : ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'];
+      ? process.env.STUN_SERVER_URL.split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : [
+          'stun:stun.l.google.com:19302',
+          'stun:stun1.l.google.com:19302',
+          'stun:stun2.l.google.com:19302',
+        ];
 
-    const iceServers: Array<{ urls: string | string[]; username?: string; credential?: string }> = [
-      { urls: stunUrls },
-    ];
+    const iceServers: Array<{
+      urls: string | string[];
+      username?: string;
+      credential?: string;
+    }> = [{ urls: stunUrls }];
 
     const turnUrl = process.env.TURN_SERVER_URL;
     const turnUsername = process.env.TURN_USERNAME;
     const turnCredential = process.env.TURN_CREDENTIAL;
 
     if (turnUrl) {
-      const urls = turnUrl.split(',').map((s) => s.trim()).filter(Boolean);
-      const turnEntry: { urls: string | string[]; username?: string; credential?: string } = { urls };
+      const urls = turnUrl
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const turnEntry: {
+        urls: string | string[];
+        username?: string;
+        credential?: string;
+      } = { urls };
       if (turnUsername) turnEntry.username = turnUsername;
       if (turnCredential) turnEntry.credential = turnCredential;
       iceServers.push(turnEntry);
@@ -1218,4 +1725,3 @@ export class ChatService {
     };
   }
 }
-

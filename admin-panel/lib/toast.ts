@@ -1,3 +1,5 @@
+import { getAuthToken, getSessionRevision } from "./apis";
+
 type ToastType = 'success' | 'error' | 'info' | 'warning';
 
 export interface ToastMessage {
@@ -45,7 +47,7 @@ class ToastManager {
   }
 
   show(message: string, type: ToastType = 'info', duration = 3500) {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
     const newToast: ToastMessage = { id, type, message, duration };
     this.toasts.push(newToast);
     this.notify();
@@ -79,7 +81,22 @@ class ToastManager {
   }
 
   confirm(options: ConfirmOptions) {
-    this.confirmListeners.forEach(l => l(options));
+    const token = getAuthToken();
+    const revision = getSessionRevision();
+    this.confirmListeners.forEach(listener => listener({
+      ...options,
+      onConfirm: () => {
+        if (token && token === getAuthToken() && revision === getSessionRevision()) {
+          return options.onConfirm();
+        }
+      },
+    }));
+  }
+
+  clearSessionState() {
+    this.toasts = [];
+    this.notify();
+    this.closeConfirm();
   }
 
   closeConfirm() {

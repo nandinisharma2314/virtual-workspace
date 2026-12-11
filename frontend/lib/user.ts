@@ -1,19 +1,19 @@
 import { cookies } from "next/headers";
-import { API_URL } from "@/lib/apis";
+import { SERVER_API_URL } from "@/lib/apis";
 
+/** The signed-in user for Server Components, or null when the session is missing or invalid. */
 export async function getUser() {
   const cookieStore = await cookies();
   const token = cookieStore.get("token")?.value;
   if (!token) return null;
 
   try {
-    const res = await fetch(`${API_URL}/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` }
+    const res = await fetch(`${SERVER_API_URL}/auth/me`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
     });
-    if (res.ok) {
-      return await res.json();
-    }
-  } catch (e) {
+    return res.ok ? await res.json() : null;
+  } catch {
     return null;
   }
 }

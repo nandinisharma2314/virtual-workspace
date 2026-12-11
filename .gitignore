@@ -1,3 +1,7 @@
 .env
+.env*.local
 node_modules
 .next
+*.tsbuildinfo
+# Files uploaded in local development (no object storage configured)
+backend/uploads/

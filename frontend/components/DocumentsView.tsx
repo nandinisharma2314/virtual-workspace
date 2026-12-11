@@ -1,5 +1,6 @@
 "use client";
 
+import { fetchPaginatedList } from "@/lib/paginatedList";
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   FileText,
@@ -20,13 +21,15 @@ import {
   List,
   ListOrdered,
   Quote,
-  Sparkles,
-  ChevronRight,
-  FolderOpen
+  FolderOpen,
+  ArrowLeft,
+  AlertTriangle,
+  History,
 } from "lucide-react";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, NETWORK_ERROR_MESSAGE, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { toast, confirmDialog } from "@/lib/toast";
+import ErrorState from "@/components/ErrorState";
 
 interface DocumentItem {
   id: number;
@@ -39,177 +42,346 @@ interface DocumentItem {
   updatedAt: string;
 }
 
+/**
+ * Unsaved edits are also kept in this browser until the server has them, so text survives a
+ * lost connection, an ended session or a closed tab.
+ */
+type DocumentDraft = { title: string; content: string; baseUpdatedAt: string; savedAt: string };
+
+const draftKey = (userId: number | null, docId: number) => `doc_draft_${userId ?? "anon"}_${docId}`;
+
+function readDraft(userId: number | null, docId: number): DocumentDraft | null {
+  try {
+    const raw = localStorage.getItem(draftKey(userId, docId));
+    return raw ? (JSON.parse(raw) as DocumentDraft) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDraft(userId: number | null, docId: number, draft: DocumentDraft) {
+  try {
+    localStorage.setItem(draftKey(userId, docId), JSON.stringify(draft));
+  } catch {
+    // Storage full or blocked: the server save still runs.
+  }
+}
+
+function clearDraft(userId: number | null, docId: number) {
+  try {
+    localStorage.removeItem(draftKey(userId, docId));
+  } catch {
+    // ignore
+  }
+}
+
+type SaveJob = { id: number; title: string; content: string };
+
 export default function DocumentsView() {
+  const { currentWorkspace } = useWorkspace();
+  return <WorkspaceDocumentsView key={currentWorkspace?.id} />;
+}
+
+function WorkspaceDocumentsView() {
   const { currentWorkspace, can } = useWorkspace();
-  const canManage = Boolean(currentWorkspace?.isOwner) || can("documents:manage");
+  const canCreate = can("documents:manage");
+  const [currentUserId] = useState<number | null>(() => decodeToken(getAuthToken())?.sub ?? null);
   const [documents, setDocuments] = useState<DocumentItem[]>([]);
   const [selectedDoc, setSelectedDoc] = useState<DocumentItem | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "unsaved">("saved");
+  // Someone else saved the open document after this editor loaded it.
+  const [conflict, setConflict] = useState<{ docId: number; server: DocumentItem | null } | null>(null);
+  // Edits from an earlier visit that never reached the server.
+  const [draftOffer, setDraftOffer] = useState<({ docId: number } & DocumentDraft) | null>(null);
+  const [saveStatus, setSaveStatus] = useState<"saved" | "saving" | "unsaved" | "error">("saved");
   const [isPreview, setIsPreview] = useState(false);
   const [copied, setCopied] = useState(false);
+  // On small screens either the list or the editor is shown.
+  const [showListOnMobile, setShowListOnMobile] = useState(true);
   const editorRef = useRef<HTMLTextAreaElement>(null);
   const saveTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  // The edit waiting for the debounce, so it can be saved before switching documents.
+  const pendingSaveRef = useRef<SaveJob | null>(null);
+  // The server version each document was last loaded or saved at (sent as baseUpdatedAt).
+  const versionsRef = useRef<Record<number, string>>({});
+  // Saves run one at a time; the newest edit made meanwhile waits here.
+  const savingRef = useRef(false);
+  const queuedSaveRef = useRef<SaveJob | null>(null);
 
-  const fetchDocuments = useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const activeWsId = currentWorkspace?.id || getActiveWorkspaceId();
-      const headers = getAuthHeaders(activeWsId ? { "x-workspace-id": String(activeWsId) } : {});
-      const url = activeWsId ? `${API_URL}/documents?workspaceId=${activeWsId}` : `${API_URL}/documents`;
+  // Authors can edit their own documents; documents:manage can edit any.
+  const isAuthor = Boolean(selectedDoc && currentUserId !== null && selectedDoc.authorId === currentUserId);
+  const canEdit = Boolean(selectedDoc && (canCreate || isAuthor));
+  // Deleting is for the author, or documents:delete_any (Admins, Managers).
+  const canDelete = Boolean(selectedDoc && (isAuthor || can("documents:delete_any")));
 
-      const res = await fetch(url, { headers });
-      if (res.ok) {
-        const data: DocumentItem[] = await res.json();
-        setDocuments(data);
-        if (data.length > 0) {
-          // If no doc is selected or current selected is not in new list, pick first
-          setSelectedDoc(prev => {
-            if (prev) {
-              const found = data.find(d => d.id === prev.id);
-              if (found) return found;
-            }
-            return data[0];
-          });
-        } else {
-          setSelectedDoc(null);
-        }
-      }
-    } catch (err) {
-      console.error("Failed to load documents:", err);
-    } finally {
-      setIsLoading(false);
+  const openDocument = useCallback((doc: DocumentItem | null) => {
+    setSelectedDoc(doc);
+    setTitle(doc?.title || "");
+    setContent(doc?.content || "");
+    setSaveStatus("saved");
+    setConflict(null);
+    if (!doc) {
+      setDraftOffer(null);
+      return;
     }
-  }, [currentWorkspace?.id]);
-
-  useEffect(() => {
-    fetchDocuments();
-    const handleWsChanged = () => fetchDocuments();
-    window.addEventListener("workspaceChanged", handleWsChanged);
-    return () => window.removeEventListener("workspaceChanged", handleWsChanged);
-  }, [fetchDocuments]);
-
-  useEffect(() => {
-    if (selectedDoc) {
-      setTitle(selectedDoc.title || "");
-      setContent(selectedDoc.content || "");
-      setSaveStatus("saved");
+    versionsRef.current[doc.id] = doc.updatedAt;
+    const draft = readDraft(currentUserId, doc.id);
+    if (draft && (draft.title !== doc.title || draft.content !== (doc.content ?? ""))) {
+      setDraftOffer({ docId: doc.id, ...draft });
     } else {
-      setTitle("");
-      setContent("");
-      setSaveStatus("saved");
+      if (draft) clearDraft(currentUserId, doc.id);
+      setDraftOffer(null);
     }
-  }, [selectedDoc?.id]);
+  }, [currentUserId]);
+
+  /** One PATCH; refused with 409 when someone else saved since our version. */
+  const runSave = useCallback(async (job: SaveJob) => {
+    try {
+      const res = await fetch(`${API_URL}/documents/${job.id}`, {
+        method: "PATCH",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          title: job.title.trim() || "Untitled Document",
+          content: job.content,
+          baseUpdatedAt: versionsRef.current[job.id],
+        }),
+      });
+      if (res.status === 409) {
+        const body = await res.json().catch(() => null);
+        // Later edits of this document would conflict the same way.
+        if (queuedSaveRef.current?.id === job.id) queuedSaveRef.current = null;
+        setConflict({ docId: job.id, server: body?.document ?? null });
+        setSaveStatus("error");
+        return;
+      }
+      if (!res.ok) {
+        setSaveStatus("error");
+        toast.error(await readApiError(res, "The document could not be saved."));
+        return;
+      }
+      const updated: DocumentItem = await res.json();
+      versionsRef.current[updated.id] = updated.updatedAt;
+      // The browser copy is only needed for edits the server doesn't have yet.
+      const draft = readDraft(currentUserId, job.id);
+      if (draft && draft.title === job.title && draft.content === job.content) clearDraft(currentUserId, job.id);
+      setDocuments(prev => prev.map(d => (d.id === updated.id ? { ...d, ...updated } : d)));
+      // Only refresh the open document if the user is still on it.
+      setSelectedDoc(prev => (prev?.id === updated.id ? { ...prev, ...updated } : prev));
+      setSaveStatus(prev => (prev === "saving" ? "saved" : prev));
+    } catch (err) {
+      console.error("Failed to save document:", err);
+      setSaveStatus("error");
+      toast.error("The document could not be saved. Your text is kept in this browser; check your connection.");
+    }
+  }, [currentUserId]);
+
+  const saveDocument = useCallback(async (id: number, nextTitle: string, nextContent: string) => {
+    if (savingRef.current) {
+      queuedSaveRef.current = { id, title: nextTitle, content: nextContent };
+      return;
+    }
+    savingRef.current = true;
+    setIsSaving(true);
+    let job: SaveJob | null = { id, title: nextTitle, content: nextContent };
+    try {
+      while (job) {
+        setSaveStatus("saving");
+        await runSave(job);
+        job = queuedSaveRef.current;
+        queuedSaveRef.current = null;
+      }
+    } finally {
+      savingRef.current = false;
+      setIsSaving(false);
+    }
+  }, [runSave]);
+
+  /** Saves the debounced edit right away (before switching documents or leaving the page). */
+  const flushPendingSave = useCallback(() => {
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = null;
+    const pending = pendingSaveRef.current;
+    pendingSaveRef.current = null;
+    if (pending) void saveDocument(pending.id, pending.title, pending.content);
+  }, [saveDocument]);
+
+  const scheduleSave = (nextTitle: string, nextContent: string, delay = 1200) => {
+    if (!selectedDoc || !canEdit) return;
+    setSaveStatus("unsaved");
+    writeDraft(currentUserId, selectedDoc.id, {
+      title: nextTitle,
+      content: nextContent,
+      baseUpdatedAt: versionsRef.current[selectedDoc.id] ?? selectedDoc.updatedAt,
+      savedAt: new Date().toISOString(),
+    });
+    // While a conflict is open, edits stay local until the user picks a version.
+    if (conflict?.docId === selectedDoc.id) return;
+    pendingSaveRef.current = { id: selectedDoc.id, title: nextTitle, content: nextContent };
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = setTimeout(() => {
+      const pending = pendingSaveRef.current;
+      pendingSaveRef.current = null;
+      saveTimeoutRef.current = null;
+      if (pending) void saveDocument(pending.id, pending.title, pending.content);
+    }, delay);
+  };
+
+  // Don't lose an edit that is still waiting to be saved when the page closes.
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (pendingSaveRef.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => {
+      window.removeEventListener("beforeunload", warn);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
+
+  const fetchDocuments = useCallback(async (signal?: AbortSignal) => {
+    if (!currentWorkspace?.id) return;
+    return fetchPaginatedList<DocumentItem>("/documents", "Documents could not be loaded.", signal)
+      .then(async (data) => {
+        if (signal?.aborted) return;
+        setLoadError(null);
+        setDocuments(data);
+        openDocument(data[0] ?? null);
+      })
+      .catch((err) => {
+        if (signal?.aborted) return;
+        setLoadError(err instanceof Error && !(err instanceof TypeError) ? err.message : NETWORK_ERROR_MESSAGE);
+      })
+      .finally(() => {
+        if (!signal?.aborted) setIsLoading(false);
+      });
+  }, [currentWorkspace?.id, openDocument]);
+
+  // Reloads when the workspace changes (and saves anything pending first).
+  useEffect(() => {
+    flushPendingSave();
+    const controller = new AbortController();
+    void fetchDocuments(controller.signal);
+    return () => controller.abort();
+  }, [fetchDocuments, flushPendingSave]);
+
+  const selectDocument = (doc: DocumentItem) => {
+    if (doc.id !== selectedDoc?.id) {
+      flushPendingSave();
+      openDocument(doc);
+    }
+    setShowListOnMobile(false);
+  };
 
   const handleCreateDocument = async () => {
     try {
-      const activeWsId = currentWorkspace?.id || getActiveWorkspaceId();
-      const headers = getAuthHeaders({ "Content-Type": "application/json" });
-
-      const newDocPayload = {
-        title: "Untitled Document",
-        content: "# Untitled Document\n\nStart writing your document here...",
-        workspaceId: activeWsId ? Number(activeWsId) : undefined,
-      };
-
       const res = await fetch(`${API_URL}/documents`, {
         method: "POST",
-        headers,
-        body: JSON.stringify(newDocPayload),
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          title: "Untitled Document",
+          content: "# Untitled Document\n\nStart writing your document here...",
+        }),
       });
-
-      if (res.ok) {
-        const created: DocumentItem = await res.json();
-        setDocuments(prev => [created, ...prev]);
-        setSelectedDoc(created);
-        toast.success("New document created");
+      if (!res.ok) {
+        toast.error(await readApiError(res, "Failed to create document"));
+        return;
       }
+      const created: DocumentItem = await res.json();
+      flushPendingSave();
+      setDocuments(prev => [created, ...prev]);
+      openDocument(created);
+      setShowListOnMobile(false);
+      toast.success("New document created");
     } catch (err) {
       console.error("Failed to create document:", err);
       toast.error("Failed to create document");
     }
   };
 
-  const handleSave = async (customTitle?: string, customContent?: string) => {
+  const handleSave = () => {
     if (!selectedDoc) return;
-    const finalTitle = customTitle !== undefined ? customTitle : title;
-    const finalContent = customContent !== undefined ? customContent : content;
+    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+    saveTimeoutRef.current = null;
+    pendingSaveRef.current = null;
+    void saveDocument(selectedDoc.id, title, content);
+  };
 
-    setIsSaving(true);
-    setSaveStatus("saving");
-    try {
-      const headers = getAuthHeaders({ "Content-Type": "application/json" });
-      const res = await fetch(`${API_URL}/documents/${selectedDoc.id}`, {
-        method: "PATCH",
-        headers,
-        body: JSON.stringify({
-          title: finalTitle.trim() || "Untitled Document",
-          content: finalContent,
-        }),
-      });
+  /** Conflict: replace the editor's text with the version someone else saved. */
+  const loadTheirVersion = () => {
+    if (!conflict?.server) return;
+    const server = conflict.server;
+    clearDraft(currentUserId, server.id);
+    setDocuments(prev => prev.map(d => (d.id === server.id ? { ...d, ...server } : d)));
+    openDocument(server);
+  };
 
-      if (res.ok) {
-        const updated: DocumentItem = await res.json();
-        setDocuments(prev => prev.map(d => (d.id === updated.id ? updated : d)));
-        setSelectedDoc(updated);
-        setSaveStatus("saved");
-      }
-    } catch (err) {
-      console.error("Failed to save document:", err);
-      setSaveStatus("unsaved");
-      toast.error("Error saving document");
-    } finally {
-      setIsSaving(false);
-    }
+  /** Conflict: save this editor's text over the other version. */
+  const keepMyVersion = () => {
+    if (!conflict || !selectedDoc) return;
+    if (conflict.server) versionsRef.current[conflict.docId] = conflict.server.updatedAt;
+    setConflict(null);
+    void saveDocument(selectedDoc.id, title, content);
+  };
+
+  const restoreDraft = () => {
+    if (!draftOffer || selectedDoc?.id !== draftOffer.docId) return;
+    // Saved against the version the draft started from: newer edits by others show a conflict.
+    versionsRef.current[draftOffer.docId] = draftOffer.baseUpdatedAt;
+    setTitle(draftOffer.title);
+    setContent(draftOffer.content);
+    setDraftOffer(null);
+    scheduleSave(draftOffer.title, draftOffer.content, 0);
+  };
+
+  const discardDraft = () => {
+    if (!draftOffer) return;
+    clearDraft(currentUserId, draftOffer.docId);
+    setDraftOffer(null);
   };
 
   const handleTitleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const val = e.target.value;
-    setTitle(val);
-    setSaveStatus("unsaved");
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    saveTimeoutRef.current = setTimeout(() => {
-      handleSave(val, content);
-    }, 1200);
+    setTitle(e.target.value);
+    scheduleSave(e.target.value, content, 1200);
   };
 
   const handleContentChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    const val = e.target.value;
-    setContent(val);
-    setSaveStatus("unsaved");
-    if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
-    saveTimeoutRef.current = setTimeout(() => {
-      handleSave(title, val);
-    }, 1500);
+    setContent(e.target.value);
+    scheduleSave(title, e.target.value, 1500);
   };
 
   const handleDeleteDocument = () => {
     if (!selectedDoc) return;
+    const doc = selectedDoc;
     confirmDialog({
       title: "Delete Document",
-      message: `Are you sure you want to permanently delete "${selectedDoc.title}"?`,
+      message: `Are you sure you want to permanently delete "${doc.title}"?`,
       confirmText: "Delete",
       variant: "danger",
       onConfirm: async () => {
         try {
-          const headers = getAuthHeaders();
-          const res = await fetch(`${API_URL}/documents/${selectedDoc.id}`, {
+          const res = await fetch(`${API_URL}/documents/${doc.id}`, {
             method: "DELETE",
-            headers,
+            headers: getAuthHeaders(),
           });
-
-          if (res.ok) {
-            setDocuments(prev => prev.filter(d => d.id !== selectedDoc.id));
-            setSelectedDoc(prev => {
-              const remaining = documents.filter(d => d.id !== selectedDoc.id);
-              return remaining.length > 0 ? remaining[0] : null;
-            });
-            toast.info("Document deleted");
+          if (!res.ok) {
+            toast.error(await readApiError(res, "Failed to delete document"));
+            return;
           }
+          if (pendingSaveRef.current?.id === doc.id) {
+            if (saveTimeoutRef.current) clearTimeout(saveTimeoutRef.current);
+            pendingSaveRef.current = null;
+          }
+          clearDraft(currentUserId, doc.id);
+          const remaining = documents.filter(d => d.id !== doc.id);
+          setDocuments(remaining);
+          openDocument(remaining[0] ?? null);
+          setShowListOnMobile(true);
+          toast.info("Document deleted");
         } catch (err) {
           console.error("Failed to delete document:", err);
           toast.error("Failed to delete document");
@@ -228,18 +400,22 @@ export default function DocumentsView() {
     const replacement = `${prefix}${selected || "text"}${suffix}`;
     const next = previous.substring(0, start) + replacement + previous.substring(end);
     setContent(next);
-    setSaveStatus("unsaved");
+    scheduleSave(title, next, 1500);
     setTimeout(() => {
       textarea.focus();
       textarea.setSelectionRange(start + prefix.length, start + prefix.length + (selected ? selected.length : 4));
     }, 50);
   };
 
-  const handleCopyMarkdown = () => {
-    navigator.clipboard.writeText(content);
-    setCopied(true);
-    toast.success("Markdown copied to clipboard");
-    setTimeout(() => setCopied(false), 2000);
+  const handleCopyMarkdown = async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopied(true);
+      toast.success("Markdown copied to clipboard");
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast.error("Couldn't copy to the clipboard");
+    }
   };
 
   const filteredDocs = documents.filter(doc =>
@@ -253,7 +429,7 @@ export default function DocumentsView() {
   return (
     <div className="flex w-full h-full min-h-0 overflow-hidden bg-white">
       {/* Left Sidebar: Document List */}
-      <div className="w-[280px] shrink-0 border-r border-gray-200/80 bg-[#FAFBFC] flex flex-col h-full overflow-hidden">
+      <div className={`${selectedDoc && !showListOnMobile ? "hidden md:flex" : "flex"} w-full md:w-[280px] shrink-0 border-r border-gray-200/80 bg-[#FAFBFC] flex-col h-full overflow-hidden`}>
         {/* Header */}
         <div className="p-4 border-b border-gray-100 shrink-0">
           <div className="flex items-center justify-between mb-3">
@@ -263,7 +439,7 @@ export default function DocumentsView() {
               </div>
               <h2 className="text-[14px] font-black tracking-tight text-gray-900">Documents</h2>
             </div>
-            {canManage && (
+            {canCreate && (
               <button
                 onClick={handleCreateDocument}
                 className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[12px] font-bold shadow-2xs transition-all cursor-pointer"
@@ -290,22 +466,24 @@ export default function DocumentsView() {
         <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
           {isLoading ? (
             <div className="p-4 text-center text-xs text-gray-400">Loading documents...</div>
+          ) : loadError ? (
+            <ErrorState message={loadError} onRetry={() => { setIsLoading(true); void fetchDocuments(); }} className="p-4" />
           ) : filteredDocs.length === 0 ? (
             <div className="p-6 text-center">
               <FolderOpen size={28} className="mx-auto text-gray-300 mb-2" />
               <p className="text-xs font-semibold text-gray-500">No documents found</p>
-              <p className="text-[11px] text-gray-400 mt-1">Click "+ New" to start writing.</p>
+              {canCreate && <p className="text-[11px] text-gray-400 mt-1">Click &ldquo;+ New&rdquo; to start writing.</p>}
             </div>
           ) : (
             filteredDocs.map((doc) => {
               const isSelected = selectedDoc?.id === doc.id;
               const dateStr = doc.updatedAt
-                ? new Date(doc.updatedAt).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+                ? new Date(doc.updatedAt).toLocaleDateString(undefined, { month: "short", day: "numeric" })
                 : "Recently";
               return (
                 <button
                   key={doc.id}
-                  onClick={() => setSelectedDoc(doc)}
+                  onClick={() => selectDocument(doc)}
                   className={`w-full text-left px-3 py-2.5 rounded-xl transition-all border flex items-start justify-between cursor-pointer ${
                     isSelected
                       ? "bg-white border-indigo-200 text-indigo-900 shadow-xs ring-1 ring-indigo-500/10"
@@ -330,30 +508,41 @@ export default function DocumentsView() {
       </div>
 
       {/* Main Content: Document Editor */}
-      <div className="flex-1 min-w-0 flex flex-col h-full overflow-hidden bg-white">
+      <div className={`${!selectedDoc || showListOnMobile ? "hidden md:flex" : "flex"} flex-1 min-w-0 flex-col h-full overflow-hidden bg-white`}>
         {selectedDoc ? (
           <>
             {/* Top Toolbar */}
-            <div className="px-6 py-3 border-b border-gray-100 shrink-0 flex items-center justify-between bg-white">
+            <div className="px-4 sm:px-6 py-3 border-b border-gray-100 shrink-0 flex flex-wrap items-center justify-between gap-2 bg-white">
               {/* Document status info */}
-              <div className="flex items-center gap-3">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-gray-500">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  onClick={() => setShowListOnMobile(true)}
+                  className="md:hidden p-1 -ml-1 rounded-lg text-gray-500 hover:bg-gray-100"
+                  aria-label="Back to documents"
+                >
+                  <ArrowLeft size={16} />
+                </button>
+                <span className="hidden sm:flex items-center gap-1.5 text-xs font-semibold text-gray-500">
                   <Clock size={13} className="text-gray-400" />
                   <span>
-                    Updated {selectedDoc.updatedAt ? new Date(selectedDoc.updatedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Just now"}
+                    Updated{" "}
+                    {selectedDoc.updatedAt
+                      ? new Date(selectedDoc.updatedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
+                      : "just now"}
                   </span>
                 </span>
-                <span className="text-gray-200">•</span>
+                <span className="hidden sm:inline text-gray-200">•</span>
                 <span className="text-xs font-semibold text-gray-500">
                   {wordCount} words, {charCount} chars
                 </span>
                 <span className="text-gray-200">•</span>
                 <span className="text-xs font-semibold">
-                  {canManage ? (
+                  {canEdit ? (
                     <>
                       {saveStatus === "saving" && <span className="text-amber-500 flex items-center gap-1">Saving...</span>}
                       {saveStatus === "saved" && <span className="text-emerald-600 flex items-center gap-1"><Check size={12} /> Saved</span>}
                       {saveStatus === "unsaved" && <span className="text-gray-400">Unsaved changes</span>}
+                      {saveStatus === "error" && <span className="text-rose-600">Not saved — try again</span>}
                     </>
                   ) : (
                     <span className="inline-flex items-center px-2 py-0.5 rounded text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
@@ -387,10 +576,10 @@ export default function DocumentsView() {
                   <span>{copied ? "Copied" : "Copy"}</span>
                 </button>
 
-                {canManage && (
+                {canEdit && (
                   <>
                     <button
-                      onClick={() => handleSave()}
+                      onClick={handleSave}
                       disabled={isSaving}
                       className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold transition-colors shadow-2xs cursor-pointer disabled:opacity-50"
                     >
@@ -398,20 +587,64 @@ export default function DocumentsView() {
                       <span>{isSaving ? "Saving..." : "Save"}</span>
                     </button>
 
-                    <button
-                      onClick={handleDeleteDocument}
-                      className="p-1.5 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                      title="Delete Document"
-                    >
-                      <Trash2 size={16} />
-                    </button>
                   </>
+                )}
+                {canDelete && (
+                  <button
+                    onClick={handleDeleteDocument}
+                    className="p-1.5 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                    title="Delete Document"
+                    aria-label="Delete document"
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 )}
               </div>
             </div>
 
+            {conflict?.docId === selectedDoc.id && (
+              <div role="alert" className="px-4 sm:px-6 py-3 border-b border-amber-200 bg-amber-50 flex flex-wrap items-center gap-3 shrink-0">
+                <AlertTriangle size={16} className="text-amber-600 shrink-0" />
+                <p className="flex-1 min-w-[200px] text-xs font-semibold text-amber-900">
+                  Someone else saved this document while you were editing. Your changes aren&apos;t saved yet.
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button onClick={handleCopyMarkdown} className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100">
+                    Copy my text
+                  </button>
+                  {conflict.server && (
+                    <button onClick={loadTheirVersion} className="rounded-lg border border-amber-300 bg-white px-3 py-1.5 text-xs font-bold text-amber-800 hover:bg-amber-100">
+                      Load their version
+                    </button>
+                  )}
+                  <button onClick={keepMyVersion} className="rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-700">
+                    Save mine over it
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {draftOffer?.docId === selectedDoc.id && canEdit && (
+              <div className="px-4 sm:px-6 py-3 border-b border-indigo-200 bg-indigo-50 flex flex-wrap items-center gap-3 shrink-0">
+                <History size={16} className="text-indigo-600 shrink-0" />
+                <p className="flex-1 min-w-[200px] text-xs font-semibold text-indigo-900">
+                  You have unsaved changes from{" "}
+                  {new Date(draftOffer.savedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}{" "}
+                  in this browser.
+                </p>
+                <div className="flex gap-2">
+                  <button onClick={discardDraft} className="rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-xs font-bold text-indigo-700 hover:bg-indigo-100">
+                    Discard
+                  </button>
+                  <button onClick={restoreDraft} className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700">
+                    Restore my changes
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Markdown Formatting Bar (when not previewing) */}
-            {canManage && !isPreview && (
+            {canEdit && !isPreview && (
               <div className="px-6 py-2 border-b border-gray-100 flex items-center gap-1 bg-gray-50/50 shrink-0">
                 <button
                   onClick={() => handleInsertFormatting("**", "**")}
@@ -475,15 +708,17 @@ export default function DocumentsView() {
             )}
 
             {/* Document Body Area */}
-            <div className="flex-1 min-h-0 overflow-y-auto p-8 max-w-4xl mx-auto w-full">
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-8 max-w-4xl mx-auto w-full">
               {/* Document Title Input */}
               <input
                 type="text"
                 value={title}
                 onChange={handleTitleChange}
-                readOnly={!canManage}
+                readOnly={!canEdit}
+                maxLength={255}
                 placeholder="Untitled Document"
-                className={`w-full text-3xl font-black text-gray-900 border-none outline-none tracking-tight mb-6 bg-transparent placeholder-gray-300 ${!canManage ? 'cursor-default' : ''}`}
+                aria-label="Document title"
+                className={`w-full text-2xl sm:text-3xl font-black text-gray-900 border-none outline-none tracking-tight mb-6 bg-transparent placeholder-gray-300 ${!canEdit ? 'cursor-default' : ''}`}
               />
 
               {/* Editor or Preview */}
@@ -498,6 +733,13 @@ export default function DocumentsView() {
                     }
                     if (line.startsWith("### ")) {
                       return <h3 key={idx} className="text-lg font-bold text-gray-900 mt-4 mb-2">{line.replace(/^###\s*/, "")}</h3>;
+                    }
+                    if (/^\d+\.\s/.test(line)) {
+                      return (
+                        <li key={idx} className="ml-4 list-decimal text-gray-700">
+                          {line.replace(/^\d+\.\s*/, "")}
+                        </li>
+                      );
                     }
                     if (line.startsWith("- ") || line.startsWith("* ")) {
                       return (
@@ -524,10 +766,11 @@ export default function DocumentsView() {
                   ref={editorRef}
                   value={content}
                   onChange={handleContentChange}
-                  readOnly={!canManage}
+                  readOnly={!canEdit}
                   placeholder="Write your document content here in Markdown format..."
+                  aria-label="Document content"
                   rows={25}
-                  className={`w-full font-mono text-[14px] leading-relaxed text-gray-800 border-none outline-none resize-none bg-transparent placeholder-gray-300 ${!canManage ? 'cursor-default' : ''}`}
+                  className={`w-full font-mono text-[14px] leading-relaxed text-gray-800 border-none outline-none resize-none bg-transparent placeholder-gray-300 ${!canEdit ? 'cursor-default' : ''}`}
                 />
               )}
             </div>
@@ -541,7 +784,7 @@ export default function DocumentsView() {
             <p className="text-sm text-gray-500 max-w-sm mb-6">
               Create product specs, RFCs, architectural decisions, and notes for your workspace team.
             </p>
-            {canManage && (
+            {canCreate && (
               <button
                 onClick={handleCreateDocument}
                 className="inline-flex items-center gap-2 rounded-xl bg-indigo-600 px-5 py-2.5 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 transition-all cursor-pointer"

@@ -1,14 +1,12 @@
 "use client";
 
-import React, { useState, useMemo, useRef, useEffect } from "react";
+import React, { useState, useMemo, useRef, useEffect, useCallback } from "react";
 import {
   Search,
   Filter,
   ChevronDown,
   Grid,
   List as ListIcon,
-  MoreVertical,
-  Square,
   FileText,
   ArrowUpRight,
   Check,
@@ -19,9 +17,12 @@ import {
   HardDrive
 } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, NETWORK_ERROR_MESSAGE, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
+import { fetchPaginatedList } from "@/lib/paginatedList";
+import { FileRecord, formatFileSize, openFile, uploadFile } from "@/lib/files";
 import { toast, confirmDialog } from "@/lib/toast";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import ErrorState from "./ErrorState";
 
 // Custom Dropdown Component
 function Dropdown({
@@ -36,7 +37,7 @@ function Dropdown({
   options: { label: string, value: string }[],
   value: string,
   onChange: (v: string) => void,
-  icon?: any,
+  icon?: typeof FileText,
   align?: "left" | "right"
 }) {
   const [isOpen, setIsOpen] = useState(false);
@@ -100,7 +101,7 @@ function Dropdown({
 }
 
 // Helper to determine file category, extension label, and thumbnail color
-function getCategoryAndExt(name: string, mimeOrExt?: string) {
+function getCategoryAndExt(name: string, mimeOrExt?: string | null) {
   const nameExt = name?.includes('.') ? name.split('.').pop()?.toLowerCase() || '' : '';
   const typeLower = (mimeOrExt || '').toLowerCase();
 
@@ -130,9 +131,30 @@ function getCategoryAndExt(name: string, mimeOrExt?: string) {
   };
 }
 
+type DisplayFile = {
+  id: number;
+  name: string;
+  type: string;
+  category: string;
+  uploadedById?: number | null;
+  uploaderName?: string | null;
+  size: string;
+  sizeValue: number;
+  date: string;
+  timestamp: number;
+  thumbnail: string;
+  icon: React.ReactNode;
+};
+
 export default function FilesView() {
+  const { currentWorkspace } = useWorkspace();
+  return <WorkspaceFilesView key={currentWorkspace?.id} />;
+}
+
+function WorkspaceFilesView() {
   const { currentWorkspace, can } = useWorkspace();
-  const canManageFiles = Boolean(currentWorkspace?.isOwner) || can("files:manage");
+  const canManageFiles = can("files:manage");
+  const [currentUserId] = useState<number | null>(() => decodeToken(getAuthToken())?.sub ?? null);
 
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [searchQuery, setSearchQuery] = useState("");
@@ -140,62 +162,39 @@ export default function FilesView() {
   const [filterModified, setFilterModified] = useState("");
   const [sortBy, setSortBy] = useState("recent");
 
-  const [files, setFiles] = useState<any[]>([]);
+  const [files, setFiles] = useState<DisplayFile[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const fetchFiles = async () => {
-    try {
-      const activeWsId = currentWorkspace?.id || getActiveWorkspaceId();
-      const res = await fetch(`${API_URL}/files${activeWsId ? `?workspaceId=${activeWsId}` : ''}`, {
-        headers: getAuthHeaders(activeWsId ? { "x-workspace-id": String(activeWsId) } : {}),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const mappedFiles = data.map((f: any) => {
+  const fetchFiles = useCallback(async (signal?: AbortSignal) => {
+    if (!currentWorkspace?.id) return;
+    return fetchPaginatedList<FileRecord>("/files", "Files could not be loaded.", signal)
+      .then(async (data) => {
+        if (signal?.aborted) return;
+        const now = new Date();
+        const yesterday = new Date(now);
+        yesterday.setDate(now.getDate() - 1);
+        const mappedFiles = data.map((f) => {
           const { category, ext, bg, color } = getCategoryAndExt(f.name, f.type);
-          let sizeStr = "—";
-          let sizeValue = 0;
-
-          if (f.size) {
-            if (typeof f.size === 'string') {
-              sizeStr = f.size.includes('MB') || f.size.includes('KB') ? f.size : parseFloat(f.size) + " MB";
-              sizeValue = parseFloat(f.size) || 0;
-            } else if (typeof f.size === 'number') {
-              if (f.size < 1024 * 1024) {
-                sizeStr = (f.size / 1024).toFixed(1) + " KB";
-              } else {
-                sizeStr = (f.size / 1024 / 1024).toFixed(1) + " MB";
-              }
-              sizeValue = f.size / 1024 / 1024;
-            }
-          }
-
+          const created = new Date(f.createdAt);
           return {
             id: f.id,
             name: f.name,
             type: category,
-            category: category,
-            storageKey: f.storageKey,
-            size: sizeStr,
-            sizeValue: sizeValue,
-            date: (() => {
-              const d = new Date(f.createdAt);
-              const now = new Date();
-              const isToday = d.getDate() === now.getDate() && d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-              
-              const yesterday = new Date(now);
-              yesterday.setDate(now.getDate() - 1);
-              const isYesterday = d.getDate() === yesterday.getDate() && d.getMonth() === yesterday.getMonth() && d.getFullYear() === yesterday.getFullYear();
-
-              if (isToday) return "Today";
-              if (isYesterday) return "Yesterday";
-              
-              return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
-            })(),
-            timestamp: new Date(f.createdAt).getTime(),
+            category,
+            uploadedById: f.uploadedById,
+            uploaderName: f.uploaderName,
+            size: formatFileSize(f.size),
+            sizeValue: Number(f.size) || 0,
+            date:
+              created.toDateString() === now.toDateString()
+                ? "Today"
+                : created.toDateString() === yesterday.toDateString()
+                  ? "Yesterday"
+                  : created.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }),
+            timestamp: created.getTime(),
             thumbnail: bg,
-            url: f.url || '',
             icon: (
               <div className={`flex flex-col items-center ${color}`}>
                 <FileText size={44} strokeWidth={1.2} />
@@ -204,139 +203,65 @@ export default function FilesView() {
             ),
           };
         });
-        // Sort descending initially
-        mappedFiles.sort((a: any, b: any) => b.timestamp - a.timestamp);
         setFiles(mappedFiles);
-      }
-    } catch (err) {
-      console.error("Failed to fetch files", err);
-    }
-  };
-
-  useEffect(() => {
-    fetchFiles();
+        setLoadError(null);
+      })
+      .catch((err) => {
+        if (signal?.aborted) return;
+        setLoadError(err instanceof Error && !(err instanceof TypeError) ? err.message : NETWORK_ERROR_MESSAGE);
+      });
   }, [currentWorkspace?.id]);
 
-  // Upload handler for Cloudflare R2
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchFiles(controller.signal);
+    return () => controller.abort();
+  }, [fetchFiles]);
+
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
+    e.target.value = "";
     if (!selectedFile) return;
 
     setIsUploading(true);
     try {
-      const activeWsId = currentWorkspace?.id || getActiveWorkspaceId();
-      const wsHeader: Record<string, string> = activeWsId ? { "x-workspace-id": String(activeWsId) } : {};
-
-      // 1. Get presigned upload URL from backend (pointing to Cloudflare R2)
-      const urlRes = await fetch(
-        `${API_URL}/files/upload-url?filename=${encodeURIComponent(selectedFile.name)}&contentType=${encodeURIComponent(selectedFile.type || 'application/octet-stream')}`,
-        { headers: getAuthHeaders(wsHeader) }
-      );
-
-      if (!urlRes.ok) {
-        throw new Error("Failed to obtain Cloudflare R2 upload URL from server");
-      }
-
-      const { uploadUrl, storageKey } = await urlRes.json();
-
-      // 2. Upload file directly to Cloudflare R2 / S3 storage
-      const uploadRes = await fetch(uploadUrl, {
-        method: 'PUT',
-        body: selectedFile,
-        headers: { 'Content-Type': selectedFile.type || 'application/octet-stream' }
-      });
-      if (!uploadRes.ok) {
-        throw new Error(`Direct storage upload failed with status ${uploadRes.status}: ${uploadRes.statusText}`);
-      }
-
-      // 3. Register file metadata in backend
-      const createRes = await fetch(`${API_URL}/files`, {
-        method: 'POST',
-        headers: getAuthHeaders({
-          'Content-Type': 'application/json',
-          ...wsHeader
-        }),
-        body: JSON.stringify({
-          name: selectedFile.name,
-          size: selectedFile.size,
-          type: selectedFile.type || 'application/octet-stream',
-          storageKey: storageKey,
-          workspaceId: activeWsId ? Number(activeWsId) : undefined,
-        }),
-      });
-
-      if (!createRes.ok) {
-        const errText = await createRes.text();
-        throw new Error(`Failed to save file metadata: ${errText}`);
-      }
-
-      toast.success("File uploaded successfully!");
+      await uploadFile(selectedFile);
+      toast.success("File uploaded");
       await fetchFiles();
-    } catch (err: any) {
-      console.error("Upload failed:", err);
-      toast.error(`Upload failed: ${err.message || 'Unknown error'}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Upload failed");
     } finally {
       setIsUploading(false);
-      if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
 
-  // Open or download file using signed URL from Cloudflare R2
-  const handleFileClick = async (file: any) => {
-    try {
-      if (file.id) {
-        const res = await fetch(`${API_URL}/files/${file.id}/download-url`, {
-          headers: getAuthHeaders(),
-        });
-        if (res.ok) {
-          const { downloadUrl } = await res.json();
-          if (downloadUrl) {
-            window.open(downloadUrl, '_blank');
-            return;
-          }
-        }
-      }
-
-      // Direct URL fallback
-      if (file.url && file.url !== '#' && file.url !== '') {
-        if (file.url.startsWith('data:')) {
-          const res = await fetch(file.url);
-          const blob = await res.blob();
-          const url = URL.createObjectURL(blob);
-          window.open(url, '_blank');
-        } else {
-          window.open(file.url, '_blank');
-        }
-        return;
-      }
-
-      toast.info("No direct download link is available for this file yet.");
-    } catch (err) {
-      console.error("Failed to download file:", err);
-      toast.error("Failed to download file.");
-    }
+  const handleFileClick = async (file: { id: number }) => {
+    const failure = await openFile(file.id);
+    if (failure) toast.error(failure);
   };
 
-  // Delete file
+  // Uploaders delete their own files; files:delete_any (Admins, Managers) covers everyone's.
+  const canDeleteFile = (file: { uploadedById?: number | null }) =>
+    can("files:delete_any") || (currentUserId !== null && file.uploadedById === currentUserId);
+
   const handleDeleteFile = (e: React.MouseEvent, fileId: number) => {
     e.stopPropagation();
     confirmDialog({
-      title: "Are you sure you want to delete this file?",
-      message: "",
+      title: "Delete this file?",
+      message: "The file will be permanently removed from storage.",
       variant: "danger",
       confirmText: "Delete File",
       onConfirm: async () => {
         try {
-          const activeWsId = currentWorkspace?.id || getActiveWorkspaceId();
           const res = await fetch(`${API_URL}/files/${fileId}`, {
             method: "DELETE",
-            headers: getAuthHeaders(activeWsId ? { "x-workspace-id": String(activeWsId) } : {}),
+            headers: getAuthHeaders(),
           });
           if (res.ok) {
             setFiles(prev => prev.filter(f => f.id !== fileId));
-            toast.success("File deleted successfully.");
+            toast.success("File deleted");
           } else {
-            toast.error("Failed to delete file.");
+            toast.error(await readApiError(res, "Failed to delete file."));
           }
         } catch (err) {
           console.error("Delete error:", err);
@@ -421,25 +346,22 @@ export default function FilesView() {
   }, [files, searchQuery, filterType, filterModified, sortBy]);
 
   // Dynamic storage stats
-  const totalStorageMB = useMemo(() => {
-    return files.reduce((acc, f) => acc + (f.sizeValue || 0), 0);
-  }, [files]);
-  const totalStorageGB = (totalStorageMB / 1024).toFixed(2);
-  const storagePercent = Math.min(100, Math.max(0.5, (totalStorageMB / 1024 / 10) * 100)).toFixed(1);
+  const totalStorageBytes = useMemo(() => files.reduce((acc, f) => acc + (f.sizeValue || 0), 0), [files]);
   const mostRecentFile = files[0];
 
   return (
     <div className="flex w-full h-full min-h-0 flex-col bg-[#FAFAFA] overflow-y-auto">
-      <div className="p-8 max-w-[1400px] w-full">
+      <div className="p-4 sm:p-8 max-w-[1400px] w-full">
         {/* Header */}
-        <div className="flex items-center justify-between mb-8">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
           <div>
-            <div className="flex items-baseline gap-3">
+            <div className="flex flex-wrap items-baseline gap-3">
               <h1 className="text-[22px] font-extrabold text-gray-900 tracking-tight">File Manager</h1>
-              <div className="text-[13px] text-gray-400 font-semibold flex items-center gap-2">
-                Project Alpha <span className="text-gray-300 font-normal">/</span> Marketing <span className="text-gray-300 font-normal">/</span> <span className="font-bold text-gray-900">Cloud Storage</span>
-              </div>
+              {currentWorkspace?.name && (
+                <span className="text-[13px] text-gray-400 font-semibold">{currentWorkspace.name}</span>
+              )}
             </div>
+            <p className="text-[12.5px] text-gray-500 mt-1">Workspace files. Files shared in chats stay with their conversation.</p>
           </div>
 
           {/* Upload Button */}
@@ -489,7 +411,8 @@ export default function FilesView() {
                 placeholder="Search files..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                className="pl-10 pr-4 py-2.5 bg-white border border-gray-200/80 rounded-xl text-[13px] font-medium w-[280px] focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 shadow-sm placeholder:text-gray-400 transition-all"
+                aria-label="Search files"
+                className="pl-10 pr-4 py-2.5 bg-white border border-gray-200/80 rounded-xl text-[13px] font-medium w-full sm:w-[280px] focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-500 shadow-sm placeholder:text-gray-400 transition-all"
               />
             </div>
 
@@ -559,10 +482,7 @@ export default function FilesView() {
                 <div className={`${viewMode === "grid" ? "relative h-44 w-full" : "h-full w-24 shrink-0"} flex items-center justify-center ${file.thumbnail}`}>
                   {viewMode === "grid" && (
                     <>
-                      <div className="absolute top-3.5 left-3.5 text-gray-400/60 hover:text-gray-600 transition-colors cursor-pointer drop-shadow-sm">
-                        <Square size={18} strokeWidth={2} />
-                      </div>
-                      {canManageFiles && (
+                      {canDeleteFile(file) && (
                         <button
                           onClick={(e) => handleDeleteFile(e, file.id)}
                           title="Delete file"
@@ -611,7 +531,7 @@ export default function FilesView() {
                       >
                         <Download size={15} />
                       </button>
-                      {canManageFiles && (
+                      {canDeleteFile(file) && (
                         <button
                           onClick={(e) => handleDeleteFile(e, file.id)}
                           title="Delete file"
@@ -624,8 +544,26 @@ export default function FilesView() {
                   </div>
                 </div>
               </motion.div>
-            )) : (
+            )) : loadError ? (
+              <div key="error" className="col-span-full">
+                <ErrorState message={loadError} onRetry={fetchFiles} className="py-16" />
+              </div>
+            ) : files.length === 0 ? (
               <motion.div
+                key="empty"
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                className="col-span-full py-20 flex flex-col items-center justify-center text-gray-400"
+              >
+                <FileText size={48} className="mb-4 text-gray-300" strokeWidth={1} />
+                <p className="text-[14px] font-semibold">No files yet</p>
+                <p className="mt-1 text-[12px]">
+                  {canManageFiles ? "Upload a file to share it with your workspace." : "Files your team uploads will appear here."}
+                </p>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="no-match"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
                 className="col-span-full py-20 flex flex-col items-center justify-center text-gray-400"
@@ -689,22 +627,14 @@ export default function FilesView() {
               className="bg-white border border-gray-200/80 rounded-[18px] p-6 shadow-sm transition-transform cursor-default"
             >
               <div className="flex items-center justify-between mb-2">
-                <div className="text-[13px] font-bold text-gray-900">Cloud Storage</div>
+                <div className="text-[13px] font-bold text-gray-900">Storage used</div>
                 <HardDrive size={16} className="text-purple-600" />
               </div>
-              <div className="flex items-baseline gap-1.5 mb-4">
-                <span className="text-[22px] font-extrabold text-gray-900 tracking-tight">
-                  {totalStorageMB > 1024 ? `${totalStorageGB} GB` : `${totalStorageMB.toFixed(1)} MB`}
+              <div className="flex items-baseline gap-1.5">
+                <span className="text-[22px] font-extrabold text-gray-900 tracking-tight">{formatFileSize(totalStorageBytes)}</span>
+                <span className="text-[12px] font-semibold text-gray-400">
+                  in {files.length} {files.length === 1 ? "file" : "files"}
                 </span>
-                <span className="text-[12px] font-semibold text-gray-400">/ 10 GB (free tier)</span>
-              </div>
-              <div className="w-full h-2.5 bg-gray-100 rounded-full overflow-hidden">
-                <motion.div
-                  initial={{ width: 0 }}
-                  animate={{ width: `${storagePercent}%` }}
-                  transition={{ duration: 1, ease: "easeOut" }}
-                  className="h-full bg-purple-600 rounded-full"
-                ></motion.div>
               </div>
             </motion.div>
           </div>

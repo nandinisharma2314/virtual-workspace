@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import { toast, ToastMessage, ConfirmOptions } from '@/lib/toast';
+import { getAuthToken, getSessionRevision } from '@/lib/apis';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';
 
 export default function ToastContainer() {
@@ -20,12 +21,14 @@ export default function ToastContainer() {
 
   const handleConfirmAction = async () => {
     if (!confirmState) return;
+    const token = getAuthToken();
+    const revision = getSessionRevision();
     try {
       setConfirmLoading(true);
       await confirmState.onConfirm();
     } finally {
       setConfirmLoading(false);
-      toast.closeConfirm();
+      if (token === getAuthToken() && revision === getSessionRevision()) toast.closeConfirm();
     }
   };
 
@@ -68,6 +71,7 @@ export default function ToastContainer() {
                 {t.message}
               </div>
               <button
+                aria-label="Dismiss notification"
                 onClick={() => toast.dismiss(t.id)}
                 className="shrink-0 text-white/50 hover:text-white transition-colors p-0.5 rounded-md"
               >

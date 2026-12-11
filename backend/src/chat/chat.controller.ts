@@ -1,15 +1,40 @@
-import { Controller, Get, Patch, Post, Delete, Body, Param, UseGuards, Req, Headers, Query, ForbiddenException } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
+import {
+  Controller,
+  Get,
+  Patch,
+  Post,
+  Delete,
+  Body,
+  Param,
+  UseGuards,
+  Req,
+  Query,
+} from '@nestjs/common';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
+import { Throttle } from '@nestjs/throttler';
 import { ChatService } from './chat.service.js';
+import { UserThrottlerGuard } from '../common/user-throttler.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { getRequestWorkspaceId } from '../workspaces/workspace-access.js';
+import { isValidId } from '../common/validation.js';
+import {
+  AddChannelMemberDto,
+  CreateChannelDto,
+  EditMessageDto,
+  ReactionDto,
+  UpdateChannelDto,
+} from './dto/chat.dto.js';
+
+function optionalInt(value?: string) {
+  const parsed = Number(value);
+  return value && isValidId(parsed) ? parsed : undefined;
+}
 
 @UseGuards(AuthGuard)
 @Controller('chat')
 export class ChatController {
-  constructor(
-    private readonly chatService: ChatService,
-    private readonly workspacesService: WorkspacesService,
-  ) {}
+  constructor(private readonly chatService: ChatService) {}
 
   @Get('ice-servers')
   getIceServers() {
@@ -17,132 +42,167 @@ export class ChatController {
   }
 
   @Get('messages/:channelId')
-  getMessages(@Param('channelId') channelId: string, @Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.getMessagesByChannel(channelId, userId);
+  getMessages(
+    @Param('channelId') channelId: string,
+    @Req() req: AuthenticatedRequest,
+    @Query('before') before?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.chatService.getMessagesByChannel(channelId, req.user.sub, {
+      before: optionalInt(before),
+      limit: optionalInt(limit),
+    });
   }
 
   @Get('info/:channelId')
-  getInfo(@Param('channelId') channelId: string, @Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.getChannelInfo(channelId, userId);
+  getInfo(
+    @Param('channelId') channelId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.chatService.getChannelInfo(channelId, req.user.sub);
   }
 
   @Patch('info/:channelId')
   updateInfo(
     @Param('channelId') channelId: string,
-    @Body() body: { name: string; description: string; bgGradient?: string },
-    @Req() req: any
+    @Body() body: UpdateChannelDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user?.sub;
-    return this.chatService.updateChannelInfo(channelId, body.name, body.description, userId, body.bgGradient);
+    return this.chatService.updateChannelInfo(channelId, req.user.sub, body);
   }
 
+  // Adding someone outside the workspace emails them an invitation.
+  @UseGuards(UserThrottlerGuard)
+  @Throttle({ default: { limit: 30, ttl: 3_600_000 } })
   @Post('members/:channelId')
   addMember(
     @Param('channelId') channelId: string,
-    @Body() body: { email: string },
-    @Req() req: any
+    @Body() body: AddChannelMemberDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const inviterId = req.user?.sub;
-    const inviterName = req.user?.name || 'A team member';
-    return this.chatService.addMemberByEmail(channelId, body.email, inviterId, inviterName);
+    return this.chatService.addMemberByEmail(
+      channelId,
+      body.email,
+      req.user.sub,
+    );
   }
 
   @Get('direct-message-users')
-  getDirectMessageUsers(
-    @Headers('x-workspace-id') wsIdHeader?: string,
-    @Query('workspaceId') wsIdQuery?: string,
-  ) {
-    const rawWsId = wsIdHeader || wsIdQuery;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    return this.chatService.getDirectMessageUsers(workspaceId);
+  getDirectMessageUsers(@Req() req: AuthenticatedRequest) {
+    return this.chatService.getDirectMessageUsers(
+      req.user.sub,
+      getRequestWorkspaceId(req),
+    );
   }
 
   @Get('channels')
-  getChannels(
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
-    @Query('workspaceId') wsIdQuery?: string,
+  getChannels(@Req() req: AuthenticatedRequest) {
+    return this.chatService.getChannelsForUser(
+      req.user.sub,
+      getRequestWorkspaceId(req),
+    );
+  }
+
+  /** Marks a channel or DM as read up to now (clears its unread count). */
+  @Post('channels/:channelId/read')
+  markRead(
+    @Param('channelId') channelId: string,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user?.sub;
-    const rawWsId = wsIdHeader || wsIdQuery;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    return this.chatService.getChannelsForUser(userId, workspaceId);
+    return this.chatService.markRead(channelId, req.user.sub);
   }
 
   @Post('channels')
-  async createChannel(
-    @Body() body: { name: string; description: string; bgGradient?: string; memberEmails?: string[]; workspaceId?: number }, 
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
+  createChannel(
+    @Body() body: CreateChannelDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user?.sub;
-    const rawWsId = body.workspaceId || wsIdHeader;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    if (workspaceId && userId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('channels:create')) {
-        throw new ForbiddenException('You do not have permission to create channels in this workspace');
-      }
-    }
-    return this.chatService.createChannel(body.name, body.description, userId, body.bgGradient, body.memberEmails, workspaceId);
+    return this.chatService.createChannel(
+      req.user.sub,
+      getRequestWorkspaceId(req),
+      body,
+    );
   }
 
   @Patch('messages/:id')
-  editMessage(@Param('id') id: string, @Body() body: { content: string }, @Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.editMessage(parseInt(id), userId, body.content);
+  editMessage(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() body: EditMessageDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.chatService.editMessage(id, req.user.sub, body.content);
   }
 
   @Delete('messages/:id')
-  deleteMessage(@Param('id') id: string, @Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.deleteMessage(parseInt(id), userId);
+  deleteMessage(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.chatService.deleteMessage(id, req.user.sub);
   }
 
   @Get('invitations')
-  getInvitations(@Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.getPendingInvitations(userId);
+  getInvitations(@Req() req: AuthenticatedRequest) {
+    return this.chatService.getPendingInvitations(req.user.sub);
   }
 
   @Post('invitations/:channelId/accept')
-  acceptInvitation(@Param('channelId') channelId: string, @Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.acceptInvitation(channelId, userId);
+  acceptInvitation(
+    @Param('channelId') channelId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.chatService.acceptInvitation(channelId, req.user.sub);
   }
 
   @Post('invitations/:channelId/decline')
-  declineInvitation(@Param('channelId') channelId: string, @Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.declineInvitation(channelId, userId);
+  declineInvitation(
+    @Param('channelId') channelId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.chatService.declineInvitation(channelId, req.user.sub);
+  }
+
+  @Post('channels/:channelId/leave')
+  leaveChannel(
+    @Param('channelId') channelId: string,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.chatService.leaveChannel(channelId, req.user.sub);
   }
 
   @Delete('channels/:channelId/members/:userId')
   removeMember(
     @Param('channelId') channelId: string,
-    @Param('userId') targetUserId: string,
-    @Req() req: any
+    @Param('userId', ParseIdPipe) targetUserId: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const requesterId = req.user?.sub;
-    return this.chatService.removeMember(channelId, parseInt(targetUserId), requesterId);
+    return this.chatService.removeMember(channelId, targetUserId, req.user.sub);
   }
 
   @Delete('channels/:channelId/invitations/:userId')
   revokeInvitation(
     @Param('channelId') channelId: string,
-    @Param('userId') targetUserId: string,
-    @Req() req: any
+    @Param('userId', ParseIdPipe) targetUserId: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const requesterId = req.user?.sub;
-    return this.chatService.revokeInvitation(channelId, parseInt(targetUserId), requesterId);
+    return this.chatService.revokeInvitation(
+      channelId,
+      targetUserId,
+      req.user.sub,
+    );
   }
 
   @Post('messages/:id/reactions')
-  addReaction(@Param('id') id: string, @Body() body: { emoji: string }, @Req() req: any) {
-    const userId = req.user?.sub;
-    return this.chatService.addReaction(parseInt(id), userId, body.emoji);
+  async addReaction(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() body: ReactionDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const { reactions } = await this.chatService.addReaction(
+      id,
+      req.user.sub,
+      body.emoji,
+    );
+    return reactions;
   }
 }
-

@@ -1,23 +1,59 @@
-import { IsString, IsOptional, IsNotEmpty, IsNumber, IsDateString } from 'class-validator';
+import { Transform } from 'class-transformer';
+import {
+  IsBoolean,
+  IsString,
+  IsOptional,
+  IsNotEmpty,
+  IsNumber,
+  IsInt,
+  IsDateString,
+  IsIn,
+  Max,
+  MaxLength,
+  Min,
+  ValidateIf,
+} from 'class-validator';
+import { Trim } from '../../common/validation.js';
+import {
+  TASK_PRIORITIES,
+  TASK_STATUSES,
+  normalizeTaskPriority,
+  normalizeTaskStatus,
+} from '../task-status.js';
+
+export const ISSUE_TYPES = ['task', 'story', 'bug', 'epic'] as const;
+
+/** Accepts legacy spellings ("completed", "in-progress") and stores the canonical status. */
+const ToTaskStatus = () =>
+  Transform(({ value }: { value: unknown }) =>
+    value === undefined || value === null
+      ? value
+      : (normalizeTaskStatus(value) ?? value),
+  );
 
 export class CreateTaskDto {
+  @Trim()
   @IsString()
   @IsNotEmpty()
+  @MaxLength(255)
   title: string;
 
   @IsString()
   @IsOptional()
+  @MaxLength(20000)
   description?: string;
 
-  @IsString()
+  @ToTaskStatus()
+  @IsIn(TASK_STATUSES)
   @IsOptional()
   status?: string;
 
-  @IsString()
+  @Transform(({ value }: { value: unknown }) => normalizeTaskPriority(value))
+  @IsIn(TASK_PRIORITIES)
   @IsOptional()
   priority?: string;
 
-  @IsNumber()
+  @IsInt()
   @IsOptional()
   projectId?: number;
 
@@ -25,47 +61,91 @@ export class CreateTaskDto {
   @IsOptional()
   channelId?: string;
 
-  @IsNumber()
+  @IsInt()
   @IsOptional()
   sprintId?: number;
 
-  @IsNumber()
+  // null clears the assignee
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
   @IsOptional()
-  assigneeId?: number;
+  assigneeId?: number | null;
 
-  @IsNumber()
-  @IsOptional()
-  workspaceId?: number;
-
-  @IsNumber()
+  @IsInt()
   @IsOptional()
   boardId?: number;
 
-  @IsNumber()
+  @IsInt()
   @IsOptional()
   boardListId?: number;
 
   @IsNumber()
+  @Min(-1e12)
+  @Max(1e12)
   @IsOptional()
   order?: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(10_000)
   @IsOptional()
   estimatedHours?: number;
 
   @IsNumber()
+  @Min(0)
+  @Max(1_000)
   @IsOptional()
   storyPoints?: number;
 
-  @IsString()
+  @IsIn(ISSUE_TYPES)
   @IsOptional()
   issueType?: string;
 
   @IsString()
+  @MaxLength(100)
   @IsOptional()
   coverColor?: string;
 
+  // null clears the due date
+  @ValidateIf((_, value) => value !== null)
   @IsDateString()
   @IsOptional()
-  dueDate?: string;
+  dueDate?: string | null;
+}
+
+export class ChecklistDto {
+  @Trim()
+  @IsString()
+  @IsOptional()
+  @MaxLength(255)
+  title?: string;
+}
+
+export class ChecklistItemDto {
+  @Trim()
+  @IsString()
+  @IsOptional()
+  @MaxLength(500)
+  title?: string;
+
+  @IsString()
+  @IsOptional()
+  @MaxLength(500)
+  content?: string;
+}
+
+export class ToggleChecklistItemDto {
+  @Transform(
+    ({ value }: { value: unknown }) => value === true || value === 'true',
+  )
+  @IsBoolean()
+  isCompleted: boolean;
+}
+
+export class TaskCommentDto {
+  @Trim()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(5000)
+  content: string;
 }

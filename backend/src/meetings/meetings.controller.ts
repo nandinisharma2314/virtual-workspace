@@ -1,62 +1,100 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, Request, Headers, Query, ParseIntPipe, HttpCode, HttpStatus } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Patch,
+  Param,
+  Delete,
+  UseGuards,
+  Request,
+  Query,
+  HttpCode,
+  HttpStatus,
+} from '@nestjs/common';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
 import { MeetingsService } from './meetings.service.js';
-import { CreateMeetingDto } from './dto/create-meeting.dto.js';
+import { CreateMeetingDto, RsvpDto } from './dto/create-meeting.dto.js';
 import { UpdateMeetingDto } from './dto/update-meeting.dto.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
+import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
+import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
+import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
+
+function optionalDate(value?: string) {
+  if (!value) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
 
 @Controller('meetings')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, WorkspaceGuard)
 export class MeetingsController {
   constructor(private readonly meetingsService: MeetingsService) {}
 
   @Post()
+  @RequireWorkspace()
   create(
-    @Body() createMeetingDto: CreateMeetingDto,
-    @Request() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
+    @Body() dto: CreateMeetingDto,
+    @Request() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
   ) {
-    const rawWsId = (createMeetingDto as any).workspaceId || wsIdHeader;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    return this.meetingsService.create(createMeetingDto, req.user.sub, workspaceId);
+    return this.meetingsService.create(dto, req.user.sub, workspace);
   }
 
+  /** Optional ?from= / ?to= (ISO dates) limit the list to meetings overlapping that range. */
   @Get()
+  @RequireWorkspace()
   findAll(
-    @Request() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
-    @Query('workspaceId') wsIdQuery?: string,
+    @Request() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
   ) {
-    const rawWsId = wsIdHeader || wsIdQuery;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    return this.meetingsService.findAll(req.user.sub, workspaceId);
+    return this.meetingsService.findAll(req.user.sub, workspace, {
+      from: optionalDate(from),
+      to: optionalDate(to),
+    });
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
-    return this.meetingsService.findOne(id);
+  findOne(
+    @Param('id', ParseIdPipe) id: number,
+    @Request() req: AuthenticatedRequest,
+  ) {
+    return this.meetingsService.getMeeting(id, req.user.sub);
   }
 
   @HttpCode(HttpStatus.OK)
   @Post(':id/rsvp')
   respondRSVP(
-    @Param('id', ParseIntPipe) id: number,
-    @Body('status') status: string,
-    @Request() req: any,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: RsvpDto,
+    @Request() req: AuthenticatedRequest,
   ) {
-    return this.meetingsService.respondRSVP(id, req.user.sub, status || 'accepted');
+    return this.meetingsService.respondRSVP(
+      id,
+      req.user.sub,
+      dto.status || 'accepted',
+    );
   }
 
   @Patch(':id')
   update(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() updateMeetingDto: UpdateMeetingDto,
-    @Request() req: any,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateMeetingDto,
+    @Request() req: AuthenticatedRequest,
   ) {
-    return this.meetingsService.update(id, updateMeetingDto, req.user.sub);
+    return this.meetingsService.update(id, dto, req.user.sub);
   }
 
   @Delete(':id')
-  remove(@Param('id', ParseIntPipe) id: number, @Request() req: any) {
+  remove(
+    @Param('id', ParseIdPipe) id: number,
+    @Request() req: AuthenticatedRequest,
+  ) {
     return this.meetingsService.remove(id, req.user.sub);
   }
 }

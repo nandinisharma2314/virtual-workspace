@@ -1,14 +1,38 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, UseGuards } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
+import {
+  Controller,
+  Get,
+  Post,
+  Patch,
+  Delete,
+  Body,
+  Param,
+  UseGuards,
+  Req,
+  Query,
+} from '@nestjs/common';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
 import { AdminService } from './admin.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
 import { RolesGuard } from '../auth/guards/roles.guard.js';
 import { Roles } from '../auth/decorators/roles.decorator.js';
+import {
+  AddTemplateDto,
+  AddThemeDto,
+  AddWallpaperDto,
+  AdminUpdateUserDto,
+  SystemSettingsDto,
+} from './dto/admin.dto.js';
 
+/**
+ * Platform administration. Catalog reads (themes, wallpapers, templates, categories)
+ * are public because the apps load them before sign-in; everything else requires a
+ * platform admin.
+ */
 @Controller('admin')
 export class AdminController {
   constructor(private readonly adminService: AdminService) {}
 
-  // System Stats Overview
   @Get('stats')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
@@ -16,25 +40,33 @@ export class AdminController {
     return this.adminService.getOverviewStats();
   }
 
-  // Users Directory & Role Management
+  /** ?search=&page=&pageSize= (pages start at 1, at most 200 per page). */
   @Get('users')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
-  getUsers() {
-    return this.adminService.getUsers();
+  getUsers(
+    @Query('search') search?: string,
+    @Query('page') page?: string,
+    @Query('pageSize') pageSize?: string,
+  ) {
+    return this.adminService.getUsers({
+      search,
+      page: Number(page) || undefined,
+      pageSize: Number(pageSize) || undefined,
+    });
   }
 
   @Patch('users/:id')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
   updateUser(
-    @Param('id') id: string,
-    @Body() body: { role?: string; status?: string; department?: string },
+    @Param('id', ParseIdPipe) id: number,
+    @Body() body: AdminUpdateUserDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    return this.adminService.updateUser(+id, body);
+    return this.adminService.updateUser(id, req.user.sub, body);
   }
 
-  // Chat Gradient Themes
   @Get('themes')
   getThemes() {
     return this.adminService.getThemes();
@@ -43,7 +75,7 @@ export class AdminController {
   @Post('themes')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
-  addTheme(@Body() body: any) {
+  addTheme(@Body() body: AddThemeDto) {
     return this.adminService.addTheme(body);
   }
 
@@ -54,7 +86,6 @@ export class AdminController {
     return this.adminService.deleteTheme(id);
   }
 
-  // Wallpapers & Backgrounds
   @Get('wallpapers')
   getWallpapers() {
     return this.adminService.getWallpapers();
@@ -63,7 +94,7 @@ export class AdminController {
   @Post('wallpapers')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
-  addWallpaper(@Body() body: any) {
+  addWallpaper(@Body() body: AddWallpaperDto) {
     return this.adminService.addWallpaper(body);
   }
 
@@ -74,7 +105,6 @@ export class AdminController {
     return this.adminService.deleteWallpaper(id);
   }
 
-  // Starter Templates
   @Get('templates')
   getTemplates() {
     return this.adminService.getTemplates();
@@ -83,7 +113,7 @@ export class AdminController {
   @Post('templates')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
-  addTemplate(@Body() body: any) {
+  addTemplate(@Body() body: AddTemplateDto) {
     return this.adminService.addTemplate(body);
   }
 
@@ -94,26 +124,11 @@ export class AdminController {
     return this.adminService.deleteTemplate(id);
   }
 
-  // Template Categories
   @Get('categories')
   getCategories() {
     return this.adminService.getTemplateCategories();
   }
 
-  // AI Suggestions
-  @Get('ai-suggestions')
-  getAiSuggestions() {
-    return this.adminService.getAiSuggestions();
-  }
-
-  @Post('ai-suggestions')
-  @UseGuards(AuthGuard, RolesGuard)
-  @Roles('Admin')
-  updateAiSuggestions(@Body() body: { suggestions: string[] }) {
-    return this.adminService.updateAiSuggestions(body.suggestions);
-  }
-
-  // Workspace Settings
   @Get('settings')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
@@ -124,8 +139,7 @@ export class AdminController {
   @Post('settings')
   @UseGuards(AuthGuard, RolesGuard)
   @Roles('Admin')
-  updateSettings(@Body() body: any) {
+  updateSettings(@Body() body: SystemSettingsDto) {
     return this.adminService.updateSystemSettings(body);
   }
 }
-

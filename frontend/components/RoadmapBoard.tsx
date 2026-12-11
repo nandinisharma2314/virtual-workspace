@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useId, useRef } from "react";
 import {
   MessageSquare,
   Plus,
@@ -12,15 +12,19 @@ import {
   X,
   Trash2,
   CheckSquare,
-  Sparkles,
-  MoreHorizontal,
 } from "lucide-react";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
-import Avatar from "./Avatar";
+import { toast, confirmDialog } from "@/lib/toast";
+import { useDashboardRoadmap } from "@/lib/useDashboardRoadmap";
+import type { DashboardRoadmapColumn } from "@/lib/dashboardTypes";
+import type { BoardList, BoardRecord } from "@/lib/boardTypes";
+import { statusForListTitle } from "@/lib/tasks";
 import { motion, AnimatePresence } from "framer-motion";
-import GanttChartView from "./boards/GanttChartView";
+import dynamic from "next/dynamic";
 import CardDetailModal from "./boards/CardDetailModal";
+
+const GanttChartView = dynamic(() => import("./boards/GanttChartView"));
 
 const tabs = [
   { key: "board", label: "Board", icon: LayoutGrid },
@@ -32,34 +36,38 @@ const tabs = [
 export default function RoadmapBoard({
   board,
   roadmap,
+  roadmapWorkspaceId,
   boardTitle = "Kanban Board",
   bgGradient,
   onBoardUpdated,
 }: {
-  board?: any;
-  roadmap?: any;
+  board?: BoardRecord | null;
+  roadmap?: DashboardRoadmapColumn[];
+  roadmapWorkspaceId?: string;
   boardTitle?: string;
   bgGradient?: string;
   onBoardUpdated?: () => void;
 }) {
   const { currentWorkspace, can } = useWorkspace();
-  const canEditBoard = Boolean(currentWorkspace?.isOwner) || can("boards:edit");
-  const canCreateTask = Boolean(currentWorkspace?.isOwner) || can("tasks:create");
-  const canMoveCards =
-    Boolean(currentWorkspace?.isOwner) ||
-    can("boards:edit") ||
-    can("tasks:edit_all") ||
-    can("tasks:edit_assigned") ||
-    can("tasks:edit");
+  // Without a real board (e.g. the dashboard's roadmap preview) the board is read-only.
+  const isInteractive = Boolean(board?.id);
+  const canEditBoard = isInteractive && can("boards:edit");
+  const canCreateTask = isInteractive && can("tasks:create");
+  const canMoveCards = isInteractive && (can("boards:edit") || can("tasks:edit_all") || can("tasks:edit_assigned"));
 
+  const filterButtonId = useId();
+  const searchInput = useRef<HTMLInputElement>(null);
   const [tab, setTab] = useState("board");
   const [filterQuery, setFilterQuery] = useState("");
   const [isFilterOpen, setIsFilterOpen] = useState(false);
+  const closeFilter = () => {
+    setIsFilterOpen(false);
+    document.getElementById(filterButtonId)?.focus();
+  };
 
   // New list creation
   const [isAddingList, setIsAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState("");
-  const [newListAccent, setNewListAccent] = useState("bg-indigo-500");
 
   // New task creation inside column
   const [addingTaskColId, setAddingTaskColId] = useState<number | null>(null);
@@ -74,18 +82,18 @@ export default function RoadmapBoard({
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
 
   // Workspace members for assignee dropdown
-  const [workspaceMembers, setWorkspaceMembers] = useState<any[]>([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState<{ id: number; name: string; email: string; avatar?: string | null }[]>([]);
 
   useEffect(() => {
-    const wsId = currentWorkspace?.id || getActiveWorkspaceId();
-    if (wsId) {
+    const wsId = currentWorkspace?.id;
+    if (wsId && isInteractive) {
       fetch(`${API_URL}/workspaces/${wsId}/members`, {
-        headers: getAuthHeaders({ "x-workspace-id": String(wsId) }),
+        headers: getAuthHeaders(),
       })
         .then((res) => (res.ok ? res.json() : []))
         .then((data) => {
           if (Array.isArray(data)) {
-            setWorkspaceMembers(data.map((m: any) => ({
+            setWorkspaceMembers(data.map((m: { userId?: number; id: number; name: string; email: string; avatar?: string | null }) => ({
               id: m.userId || m.id,
               name: m.name,
               avatar: m.avatar,
@@ -95,28 +103,23 @@ export default function RoadmapBoard({
         })
         .catch(console.error);
     }
-  }, [currentWorkspace?.id]);
+  }, [currentWorkspace?.id, isInteractive]);
 
-  // Lists from backend board normalized so every column and task has a unique id
-  const rawLists: any[] = board?.lists || (Array.isArray(roadmap) ? roadmap : null) || [
+  const switchingWorkspace = Boolean(roadmapWorkspaceId && currentWorkspace && String(currentWorkspace.id) !== roadmapWorkspaceId);
+  const paging = useDashboardRoadmap(switchingWorkspace ? undefined : roadmap, roadmapWorkspaceId, filterQuery);
+  const rawLists: BoardList[] = board?.lists ?? (switchingWorkspace ? [] : paging.columns) ?? [
     { id: 1, title: "To Do", accent: "bg-gray-400", tasks: [] },
     { id: 2, title: "In Progress", accent: "bg-blue-500", tasks: [] },
     { id: 3, title: "In Review", accent: "bg-amber-500", tasks: [] },
     { id: 4, title: "Done", accent: "bg-emerald-500", tasks: [] },
   ];
-
-  const lists: any[] = rawLists.map((list: any, listIdx: number) => {
-    const listId = list.id ?? list.key ?? listIdx + 1;
-    const normalizedTasks = (list.tasks || []).map((task: any, taskIdx: number) => ({
+  const lists = rawLists.map((list) => ({
+    ...list,
+    tasks: (list.tasks ?? []).map((task) => ({
       ...task,
-      id: task.id ?? `task-${listId}-${taskIdx}-${task.title || ""}`,
-    }));
-    return {
-      ...list,
-      id: listId,
-      tasks: normalizedTasks,
-    };
-  });
+      status: task.status ?? statusForListTitle(list.title),
+    })),
+  }));
 
   const handleAddList = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -127,7 +130,7 @@ export default function RoadmapBoard({
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           title: newListTitle.trim(),
-          accent: newListAccent,
+          accent: "bg-indigo-500",
         }),
       });
       if (res.ok) {
@@ -140,20 +143,38 @@ export default function RoadmapBoard({
     }
   };
 
-  const handleDeleteList = async (listId: number) => {
+  const handleDeleteList = (list: (typeof lists)[number]) => {
     if (!board?.id) return;
-    try {
-      await fetch(`${API_URL}/boards/${board.id}/lists/${listId}`, {
-        method: "DELETE",
-        headers: getAuthHeaders(),
-      });
-      onBoardUpdated?.();
-    } catch (e) {
-      console.error(e);
-    }
+    const fallback = lists.find((l) => l.id !== list.id);
+    confirmDialog({
+      title: "Delete column",
+      message:
+        list.tasks?.length > 0
+          ? fallback
+            ? `"${list.title}" will be deleted and its ${list.tasks.length} card(s) moved to "${fallback.title}".`
+            : `"${list.title}" will be deleted and its cards removed from this board (the tasks are kept).`
+          : `"${list.title}" will be deleted.`,
+      variant: "danger",
+      confirmText: "Delete column",
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`${API_URL}/boards/${board.id}/lists/${list.id}`, {
+            method: "DELETE",
+            headers: getAuthHeaders(),
+          });
+          if (!res.ok) {
+            toast.error(await readApiError(res, "The column could not be deleted"));
+            return;
+          }
+          onBoardUpdated?.();
+        } catch {
+          toast.error("The column could not be deleted");
+        }
+      },
+    });
   };
 
-  const handleCreateTask = async (list: any) => {
+  const handleCreateTask = async (list: BoardList) => {
     if (!newTaskTitle.trim() || !board?.id) {
       setAddingTaskColId(null);
       return;
@@ -161,30 +182,26 @@ export default function RoadmapBoard({
 
     setIsSubmitting(true);
     try {
-      const wsId = currentWorkspace?.id || getActiveWorkspaceId();
-      let status = "todo";
-      const titleLower = list.title.toLowerCase();
-      if (titleLower.includes("done") || titleLower.includes("complete")) status = "completed";
-      else if (titleLower.includes("progress")) status = "in_progress";
-      else if (titleLower.includes("review")) status = "review";
-
-      await fetch(`${API_URL}/tasks`, {
+      const res = await fetch(`${API_URL}/tasks`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           title: newTaskTitle.trim(),
-          status,
+          status: statusForListTitle(list.title),
           boardId: board.id,
           boardListId: list.id,
-          workspaceId: wsId ? Number(wsId) : undefined,
         }),
       });
-
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The card could not be created"));
+        return;
+      }
       setNewTaskTitle("");
       setAddingTaskColId(null);
       onBoardUpdated?.();
     } catch (e) {
       console.error(e);
+      toast.error("The card could not be created");
     } finally {
       setIsSubmitting(false);
     }
@@ -192,18 +209,22 @@ export default function RoadmapBoard({
 
   const handleMoveCard = async (taskId: number, targetListId: number) => {
     if (!board?.id) return;
+    const targetList = lists.find((l) => l.id === targetListId);
+    const sourceList = lists.find((l) => l.tasks.some((t) => t.id === taskId));
+    if (!targetList || sourceList?.id === targetListId) return;
+    // Dropped cards go to the end of the target column.
+    const lastOrder = Math.max(-1, ...targetList.tasks.map((t) => Number(t.order) || 0));
     try {
-      await fetch(`${API_URL}/boards/${board.id}/cards/move`, {
+      const res = await fetch(`${API_URL}/boards/${board.id}/cards/move`, {
         method: "PATCH",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          taskId,
-          targetListId,
-        }),
+        body: JSON.stringify({ taskId, targetListId, newOrder: lastOrder + 1 }),
       });
+      if (!res.ok) toast.error(await readApiError(res, "The card could not be moved"));
       onBoardUpdated?.();
     } catch (e) {
       console.error("Failed to move card:", e);
+      toast.error("The card could not be moved");
     }
   };
 
@@ -229,8 +250,8 @@ export default function RoadmapBoard({
 
   // Filter tasks
   const filteredLists = lists.map((list) => {
-    const tasks = (list.tasks || []).filter((t: any) => {
-      if (!filterQuery) return true;
+    const tasks = (list.tasks || []).filter((t) => {
+      if (roadmap || !filterQuery) return true;
       const q = filterQuery.toLowerCase();
       return (
         t.title?.toLowerCase().includes(q) ||
@@ -244,27 +265,59 @@ export default function RoadmapBoard({
     };
   });
 
+  const roadmapTotal = (list: BoardList) =>
+    paging.columns?.find(({ id }) => id === list.id)?.count ?? list.tasks?.length ?? 0;
+
+  const loadMore = (column: DashboardRoadmapColumn | undefined) => {
+    if (!column?.hasMore) return null;
+    const loading = paging.active?.busy.includes(column.id);
+    const error = paging.active?.errors[column.id];
+    return (
+      <div key={column.id} className="shrink-0">
+        {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
+        <button type="button" disabled={loading}
+          onClick={() => void paging.requestPage(column)}
+          aria-label={`Load more cards in ${column.title}`}
+          className="w-full rounded-lg px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 focus-visible:outline-indigo-600 disabled:opacity-50">
+          {loading ? "Loading…" : "Load more"}
+        </button>
+      </div>
+    );
+  };
+
+  const searchError = paging.active?.errors[0];
+  const retrySearch = async (event: React.MouseEvent<HTMLButtonElement>) => {
+    const trigger = event.currentTarget;
+    await paging.requestPage();
+    if (document.activeElement !== trigger && document.activeElement !== document.body) return;
+    (searchInput.current ?? document.getElementById(filterButtonId))?.focus();
+  };
+
   return (
     <div className="w-full h-full flex-1 flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm overflow-hidden min-h-0">
       {/* Top Bar Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0 mb-3">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
+          <div className="flex min-w-0 items-center gap-2">
             {bgGradient && (
               <div className={`w-4 h-4 rounded-md bg-gradient-to-tr ${bgGradient} shrink-0 shadow-xs`} />
             )}
-            <h3 className="text-sm font-black text-gray-900 tracking-tight">{boardTitle}</h3>
+            <h3 className="max-w-[45vw] truncate text-sm font-black text-gray-900 tracking-tight sm:max-w-xs" title={boardTitle}>
+              {boardTitle}
+            </h3>
           </div>
 
-          <div className="flex items-center gap-0.5 rounded-xl bg-gray-100/80 p-0.5">
+          <div role="group" aria-label="Roadmap view" className="flex shrink-0 items-center gap-0.5 rounded-xl bg-gray-100/80 p-0.5">
             {tabs.map((t) => {
               const Icon = t.icon;
               const isActive = tab === t.key;
               return (
                 <button
                   key={t.key}
+                  type="button"
+                  aria-pressed={isActive}
                   onClick={() => setTab(t.key)}
-                  className={`flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-semibold transition-all ${
+                  className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs font-semibold transition-all focus-visible:outline-2 focus-visible:outline-indigo-600 sm:gap-1.5 sm:px-2.5 ${
                     isActive ? "bg-white text-gray-900 shadow-xs" : "text-gray-500 hover:text-gray-800"
                   }`}
                 >
@@ -281,6 +334,8 @@ export default function RoadmapBoard({
           <div className="relative">
             <button
               onClick={() => setIsFilterOpen(!isFilterOpen)}
+              aria-expanded={isFilterOpen}
+              id={filterButtonId}
               className="flex items-center gap-1.5 rounded-xl border border-gray-200/80 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition"
             >
               <Filter size={13} className={filterQuery ? "text-indigo-600" : "text-gray-400"} />
@@ -291,9 +346,14 @@ export default function RoadmapBoard({
                 <div className="fixed inset-0 z-40" onClick={() => setIsFilterOpen(false)} />
                 <div className="absolute right-0 top-full mt-2 w-56 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 p-3 flex flex-col gap-2">
                   <input
+                    ref={searchInput}
                     type="text"
                     autoFocus
                     placeholder="Search cards..."
+                    aria-label="Search cards"
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") closeFilter();
+                    }}
                     value={filterQuery}
                     onChange={(e) => setFilterQuery(e.target.value)}
                     className="w-full text-xs font-medium text-gray-800 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500"
@@ -302,12 +362,15 @@ export default function RoadmapBoard({
                     <button
                       onClick={() => {
                         setFilterQuery("");
-                        setIsFilterOpen(false);
+                        closeFilter();
                       }}
                       className="text-xs font-bold text-gray-500 hover:text-rose-500 text-left px-1 transition"
                     >
                       Clear filter
                     </button>
+                  )}
+                  {searchError && (
+                    <button type="button" onClick={retrySearch} className="self-start text-xs text-indigo-700 underline">Retry</button>
                   )}
                 </div>
               </>
@@ -364,23 +427,26 @@ export default function RoadmapBoard({
           {filteredLists.map((list, listIdx) => (
             <div
               key={list.id || `col-${listIdx}`}
+              role="group"
+              aria-label={list.title}
               onDragOver={handleDragOver}
               onDrop={(e) => handleDrop(e, list.id)}
               className="w-80 shrink-0 bg-gray-50/80 rounded-2xl p-3 border border-gray-100 flex flex-col justify-between min-h-0 max-h-full"
             >
               {/* Column Header */}
               <div className="flex items-center justify-between px-1 mb-2.5 shrink-0">
-                <div className="flex items-center gap-2">
-                  <span className={`h-2.5 w-2.5 rounded-full ${list.accent || "bg-gray-400"}`} />
-                  <span className="text-xs font-bold text-gray-900">{list.title}</span>
-                  <span className="text-[10px] font-bold text-gray-400 bg-white px-2 py-0.5 rounded-full border border-gray-100">
-                    {list.tasks?.length || 0}
+                <div className="flex min-w-0 items-center gap-2">
+                  <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${list.accent || "bg-gray-400"}`} />
+                  <span className="truncate text-xs font-bold text-gray-900" title={list.title}>{list.title}</span>
+                  <span className="shrink-0 text-[10px] font-bold text-gray-400 bg-white px-2 py-0.5 rounded-full border border-gray-100">
+                    {roadmapTotal(list)}
                   </span>
                 </div>
 
                 {canEditBoard && (
                   <button
-                    onClick={() => handleDeleteList(list.id)}
+                    onClick={() => handleDeleteList(list)}
+                    aria-label={`Delete column ${list.title}`}
                     className="p-1 text-gray-400 hover:text-rose-500 rounded transition"
                     title="Delete column"
                   >
@@ -392,16 +458,17 @@ export default function RoadmapBoard({
               {/* Cards Container */}
               <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1">
                 <AnimatePresence mode="popLayout">
-                  {list.tasks?.map((task: any, taskIdx: number) => (
+                  {list.tasks?.map((task, taskIdx: number) => (
                     <motion.div
                       layout
                       key={task.id || `card-${list.id}-${taskIdx}`}
                       draggable={canMoveCards}
-                      onDragStart={(e: any) => {
+                      onDragStartCapture={(e) => {
                         if (!canMoveCards) return;
                         handleDragStart(e, task.id);
                       }}
                       onClick={() => {
+                        if (!isInteractive) return;
                         setSelectedTaskId(task.id);
                         setIsCardModalOpen(true);
                       }}
@@ -434,21 +501,21 @@ export default function RoadmapBoard({
                       </div>
 
                       {/* Title */}
-                      <p className="text-xs font-bold text-gray-800 leading-snug group-hover:text-indigo-600 transition-colors">
+                      <p className="text-xs font-bold text-gray-800 leading-snug break-words line-clamp-3 group-hover:text-indigo-600 transition-colors" title={task.title}>
                         {task.title}
                       </p>
 
                       {/* Card Footer: Checklists, Comments, Assignee */}
                       <div className="flex items-center justify-between pt-1 border-t border-gray-50 text-[11px] text-gray-400">
                         <div className="flex items-center gap-2.5">
-                          {task.checklistTotal > 0 && (
+                          {(task.checklistTotal ?? 0) > 0 && (
                             <span className="flex items-center gap-1 text-[10px] font-semibold text-gray-500">
                               <CheckSquare size={12} className={task.checklistCompleted === task.checklistTotal ? "text-emerald-500" : ""} />
                               {task.checklistCompleted}/{task.checklistTotal}
                             </span>
                           )}
 
-                          {task.commentsCount > 0 && (
+                          {(task.commentsCount ?? 0) > 0 && (
                             <span className="flex items-center gap-1 text-[10px] font-semibold text-gray-500">
                               <MessageSquare size={12} />
                               {task.commentsCount}
@@ -513,10 +580,23 @@ export default function RoadmapBoard({
                 >
                   <Plus size={13} /> Add Card
                 </button>
-              ) : null}
+              ) : loadMore(paging.columns?.find(({ id }) => id === list.id))}
             </div>
           ))}
         </div>
+      )}
+
+      {roadmap && filterQuery && (!paging.active || paging.active.busy.includes(0)) && (
+        <p role="status" className="text-xs text-gray-600">Filtering roadmap…</p>
+      )}
+      {searchError && (
+        <div className="flex gap-2 text-xs">
+          <p role="alert" className="text-red-700">{searchError}</p>
+          {!isFilterOpen && <button type="button" onClick={retrySearch} className="text-indigo-700 underline">Retry</button>}
+        </div>
+      )}
+      {(tab === "timeline" || tab === "gantt") && (
+        <div className="flex shrink-0 gap-2">{paging.columns?.map(loadMore)}</div>
       )}
 
       {/* List, Timeline, and Gantt alternative tabs */}
@@ -526,13 +606,14 @@ export default function RoadmapBoard({
             <div key={list.id || `list-col-${listIdx}`} className="space-y-2">
               <h4 className="text-xs font-bold text-gray-800 flex items-center gap-2">
                 <span className={`w-2 h-2 rounded-full ${list.accent}`} /> {list.title} (
-                {list.tasks?.length || 0})
+                {roadmapTotal(list)})
               </h4>
               <div className="space-y-1.5">
-                {list.tasks?.map((task: any, taskIdx: number) => (
+                {list.tasks?.map((task, taskIdx: number) => (
                   <div
                     key={task.id || `task-row-${list.id}-${taskIdx}`}
                     onClick={() => {
+                      if (!isInteractive) return;
                       setSelectedTaskId(task.id);
                       setIsCardModalOpen(true);
                     }}
@@ -544,6 +625,7 @@ export default function RoadmapBoard({
                     </span>
                   </div>
                 ))}
+                {loadMore(paging.columns?.find(({ id }) => id === list.id))}
               </div>
             </div>
           ))}
@@ -555,11 +637,12 @@ export default function RoadmapBoard({
           <div className="relative border-l-2 border-indigo-200 ml-4 space-y-4">
             {filteredLists
               .flatMap((l) => l.tasks || [])
-              .map((task: any, idx: number) => (
+              .map((task, idx: number) => (
                 <div key={task.id || idx} className="relative pl-6">
                   <div className="absolute w-3 h-3 bg-indigo-600 rounded-full border-2 border-white -left-[7px] top-1.5" />
                   <div
                     onClick={() => {
+                      if (!isInteractive) return;
                       setSelectedTaskId(task.id);
                       setIsCardModalOpen(true);
                     }}
@@ -576,13 +659,11 @@ export default function RoadmapBoard({
       {tab === "gantt" && (
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
           <GanttChartView
-            columns={filteredLists}
-            boardTitle={boardTitle}
-            onStatusChange={(task, cur, target) => {
-              const targetList = lists.find((l) => l.title.toLowerCase().includes(target));
-              if (targetList) handleMoveCard(task.id, targetList.id);
-            }}
-            onAddTask={(status, title) => {}}
+            columns={filteredLists.map((list) => ({ ...list, total: roadmapTotal(list) }))}
+            onOpenTask={isInteractive ? (taskId) => {
+              setSelectedTaskId(taskId);
+              setIsCardModalOpen(true);
+            } : undefined}
           />
         </div>
       )}

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import {
@@ -14,7 +14,6 @@ import {
   ChevronUp,
   Reply,
   X,
-  Sparkles,
   Send,
   Hash,
   Activity,
@@ -22,7 +21,6 @@ import {
   FolderKanban,
   MoreHorizontal,
   Check,
-  Zap,
   Eye,
   List,
   Compass,
@@ -30,9 +28,9 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { io, Socket } from "socket.io-client";
-import CreateBoardModal, { CustomBoard } from "@/components/boards/CreateBoardModal";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
+import { openSocket } from "@/lib/socket";
+import CreateBoardModal from "@/components/boards/CreateBoardModal";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { toast } from "@/lib/toast";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 
@@ -48,9 +46,18 @@ interface ChannelItem {
   latestMessage?: {
     text: string;
     senderName: string;
-    time: string;
-    date: string;
+    /** ISO time; shown in the viewer's time zone. */
+    createdAt: string;
   } | null;
+}
+
+/** "3:05 PM" today, otherwise "12 Oct · 3:05 PM". */
+function formatMessageWhen(iso: string) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  const time = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  if (date.toDateString() === new Date().toDateString()) return time;
+  return `${date.toLocaleDateString([], { day: "numeric", month: "short" })} · ${time}`;
 }
 
 interface CoverTheme {
@@ -172,6 +179,9 @@ export default function WorkspacesPage() {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [channels, setChannels] = useState<ChannelItem[]>([]);
   const [loading, setLoading] = useState(true);
+  const [overviewError, setOverviewError] = useState(false);
+  const [overviewAttempt, setOverviewAttempt] = useState(0);
+  const [loadedWorkspaceId, setLoadedWorkspaceId] = useState<number | null>(null);
   const [dismissedUpNextBanner, setDismissedUpNextBanner] = useState(false);
   const [dismissedCards, setDismissedCards] = useState<Record<string, boolean>>({});
   const [isWorkspaceAccordionOpen, setIsWorkspaceAccordionOpen] = useState(true);
@@ -193,67 +203,145 @@ export default function WorkspacesPage() {
   const [inviteEmail, setInviteEmail] = useState("");
   const [inviteChannelId, setInviteChannelId] = useState("");
   const [inviteMessage, setInviteMessage] = useState<{ text: string; success: boolean } | null>(null);
+  const [isInvitingMember, setIsInvitingMember] = useState(false);
 
   // Create Board modal state
   const [isCreateBoardModalOpen, setIsCreateBoardModalOpen] = useState(false);
-  const [customBoards, setCustomBoards] = useState<CustomBoard[]>([]);
+  const createChannelDialogRef = useRef<HTMLDivElement>(null);
+  const inviteDialogRef = useRef<HTMLDivElement>(null);
+  const quickReplyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const inviteMessageTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // The workspace's boards (most recent first), from the API.
+  const [customBoards, setCustomBoards] = useState<{ id: number; title: string; bgGradient?: string | null }[]>([]);
 
-  const loadCustomBoards = () => {
-    if (typeof window !== "undefined") {
-      const stored = localStorage.getItem("custom_workspace_boards");
-      if (stored) {
-        try {
-          setCustomBoards(JSON.parse(stored));
-        } catch {}
-      }
-    }
-  };
-
-  const handleBoardCreated = (board: CustomBoard) => {
-    setCustomBoards((prev) => [board, ...prev]);
-  };
-
-  const fetchUserDataAndChannels = async () => {
-    const token = document.cookie.split("; ").find((row) => row.startsWith("token="))?.split("=")[1];
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-
-    try {
-      // 1. Fetch current user
-      const userRes = await fetch(`${API_URL}/auth/me`, {
-        headers: getAuthHeaders(),
-      });
-      if (userRes.ok) {
-        const user = await userRes.json();
-        setCurrentUser(user);
-      }
-
-      // 2. Fetch role-based channels
-      const channelsRes = await fetch(`${API_URL}/chat/channels`, {
-        headers: getAuthHeaders(),
-      });
-      if (channelsRes.ok) {
-        const data = await channelsRes.json();
-        if (Array.isArray(data)) {
-          setChannels(data);
-          if (data.length > 0 && !inviteChannelId) {
-            setInviteChannelId(data[0].id);
-          }
-        }
-      }
-    } catch (err) {
-      console.error("Error fetching workspaces data:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
+  useEffect(() => () => {
+    if (quickReplyTimeoutRef.current) clearTimeout(quickReplyTimeoutRef.current);
+    if (inviteMessageTimeoutRef.current) clearTimeout(inviteMessageTimeoutRef.current);
+  }, []);
 
   useEffect(() => {
-    fetchUserDataAndChannels();
-    loadCustomBoards();
-  }, []);
+    if (!isCreateModalOpen) return;
+    const dialog = createChannelDialogRef.current;
+    const opener = document.activeElement;
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ) ?? []).filter((element) => !element.hasAttribute("aria-hidden"));
+    const initialFocus = dialog?.querySelector<HTMLElement>(
+      "input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
+    ) ?? focusable()[0];
+    initialFocus?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setIsCreateModalOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const elements = focusable();
+      const first = elements[0];
+      const last = elements.at(-1);
+      if (!first || !last) {
+        event.preventDefault();
+        dialog?.focus();
+      } else if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialog?.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [isCreateModalOpen]);
+
+  useEffect(() => {
+    if (!isInviteModalOpen) return;
+    const dialog = inviteDialogRef.current;
+    const opener = document.activeElement;
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    ) ?? []).filter((element) => !element.hasAttribute("aria-hidden"));
+    const initialFocus = dialog?.querySelector<HTMLElement>(
+      "input:not([disabled]), select:not([disabled]), textarea:not([disabled])",
+    ) ?? focusable()[0];
+    initialFocus?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setIsInviteModalOpen(false);
+        if (inviteMessageTimeoutRef.current) clearTimeout(inviteMessageTimeoutRef.current);
+        inviteMessageTimeoutRef.current = null;
+        setInviteMessage(null);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const elements = focusable();
+      const first = elements[0];
+      const last = elements.at(-1);
+      if (!first || !last) {
+        event.preventDefault();
+        dialog?.focus();
+      } else if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialog?.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [isInviteModalOpen]);
+
+  const workspaceId = currentWorkspace?.id;
+  useEffect(() => {
+    if (!workspaceId) {
+      return;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const headers = getAuthHeaders();
+    const load = async (path: string) => {
+      const response = await fetch(`${API_URL}${path}`, { headers, signal });
+      if (!response.ok) throw new Error("Workspace overview request failed");
+      return response.json();
+    };
+
+    Promise.allSettled([load("/auth/me"), load("/boards"), load("/chat/channels")])
+      .then(([user, boards, channels]) => {
+        if (signal.aborted) return;
+        let hasError = false;
+        if (user.status === "fulfilled" && user.value) setCurrentUser(user.value);
+        else hasError = true;
+        if (boards.status === "fulfilled" && Array.isArray(boards.value)) {
+          setCustomBoards(boards.value.slice(0, 6));
+        } else hasError = true;
+        if (channels.status === "fulfilled" && Array.isArray(channels.value)) {
+          const visible: ChannelItem[] = channels.value;
+          setChannels(visible);
+          setInviteChannelId((previous) =>
+            visible.find((channel) => channel.id === previous)?.id ?? visible[0]?.id ?? "",
+          );
+        } else hasError = true;
+        setOverviewError(hasError);
+        setLoadedWorkspaceId(workspaceId);
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [workspaceId, overviewAttempt]);
+
+  const workspaceDataCurrent = Boolean(workspaceId) && loadedWorkspaceId === workspaceId;
+  const isOverviewLoading = Boolean(workspaceId) && (loading || !workspaceDataCurrent);
+  const scopedChannels = workspaceDataCurrent ? channels : [];
+  const scopedBoards = workspaceDataCurrent ? customBoards : [];
+  const hasOverviewError = workspaceDataCurrent && overviewError;
 
   const getInitials = (name?: string) => {
     if (!name) return "US";
@@ -263,55 +351,55 @@ export default function WorkspacesPage() {
   };
 
   const userInitials = getInitials(currentUser?.name);
-  const workspaceName = currentUser?.name ? `${currentUser.name.split(' ')[0]}'s Workspace` : "Workspace";
+  const workspaceName = currentWorkspace?.name || "Workspace";
 
-  // Send quick reply via socket or fallback
+  // Sends a quick reply: connects, waits for the server to confirm the message, then disconnects.
   const handleSendQuickReply = async (channelId: string) => {
     if (!replyText.trim() || sendingReply) return;
-
-    const token = document.cookie.split("; ").find((row) => row.startsWith("token="))?.split("=")[1];
-    if (!token || !currentUser) {
-      router.push(`/chat?channel=${channelId}`);
-      return;
-    }
-
     setSendingReply(true);
-
+    let socket: ReturnType<typeof openSocket> | null = null;
     try {
-      const socket: Socket = io(API_URL, {
-        auth: { token },
-        transports: ["websocket", "polling"],
-      });
-
-      socket.emit("send_message", {
+      const activeSocket = openSocket();
+      socket = activeSocket;
+      if (!activeSocket.connected) {
+        await new Promise<void>((resolve, reject) => {
+          activeSocket.once("connect", () => resolve());
+          activeSocket.once("connect_error", (err) => reject(err));
+        });
+      }
+      const result = await activeSocket.timeout(10_000).emitWithAck("send_message", {
         text: replyText.trim(),
-        userId: currentUser.id || currentUser.sub,
-        channelId: channelId,
+        channelId,
       });
-
-      const newMsg = {
-        text: replyText.trim(),
-        senderName: currentUser.name || "You",
-        time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        date: new Date().toLocaleDateString(),
-      };
+      if (result && result.ok === false) throw new Error(result.error || "The reply could not be sent");
 
       setChannels((prev) =>
-        prev.map((ch) => (ch.id === channelId ? { ...ch, latestMessage: newMsg } : ch))
+        prev.map((ch) =>
+          ch.id === channelId
+            ? {
+                ...ch,
+                latestMessage: {
+                  text: replyText.trim(),
+                  senderName: currentUser?.name || "You",
+                  createdAt: new Date().toISOString(),
+                },
+              }
+            : ch,
+        ),
       );
-
       setReplySuccessMsg(channelId);
       setReplyText("");
-      setTimeout(() => {
+      if (quickReplyTimeoutRef.current) clearTimeout(quickReplyTimeoutRef.current);
+      quickReplyTimeoutRef.current = setTimeout(() => {
         setReplySuccessMsg(null);
         setOpenReplyChannelId(null);
+        quickReplyTimeoutRef.current = null;
       }, 1500);
-
-      socket.disconnect();
     } catch (e) {
       console.error("Quick reply error:", e);
-      router.push(`/chat?channel=${channelId}`);
+      toast.error(e instanceof Error && e.message ? e.message : "The reply could not be sent");
     } finally {
+      socket?.disconnect();
       setSendingReply(false);
     }
   };
@@ -320,32 +408,29 @@ export default function WorkspacesPage() {
     e.preventDefault();
     if (!newChannelName.trim()) return;
 
-    const token = document.cookie.split("; ").find((row) => row.startsWith("token="))?.split("=")[1];
-    if (!token) return;
-
     setIsSubmittingChannel(true);
     try {
       const res = await fetch(`${API_URL}/chat/channels`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           name: newChannelName.trim(),
           description: newChannelDesc.trim(),
         }),
       });
 
-      if (res.ok) {
-        const created = await res.json();
-        setChannels((prev) => [created, ...prev]);
-        setIsCreateModalOpen(false);
-        setNewChannelName("");
-        setNewChannelDesc("");
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The channel could not be created"));
+        return;
       }
+      const created = await res.json();
+      setChannels((prev) => [created, ...prev]);
+      setIsCreateModalOpen(false);
+      setNewChannelName("");
+      setNewChannelDesc("");
     } catch (err) {
       console.error("Failed to create channel:", err);
+      toast.error("The channel could not be created");
     } finally {
       setIsSubmittingChannel(false);
     }
@@ -353,35 +438,36 @@ export default function WorkspacesPage() {
 
   const handleSendInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteEmail.trim() || !inviteChannelId) return;
+    if (isInvitingMember || !inviteEmail.trim() || !inviteChannelId) return;
 
-    const token = document.cookie.split("; ").find((row) => row.startsWith("token="))?.split("=")[1];
-    if (!token) return;
-
+    setIsInvitingMember(true);
     try {
-      const res = await fetch(`${API_URL}/chat/members/${inviteChannelId}`, {
+      const res = await fetch(`${API_URL}/chat/members/${encodeURIComponent(inviteChannelId)}`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ email: inviteEmail.trim() }),
       });
 
-      const data = await res.json();
       if (res.ok) {
+        const data = await res.json();
         setInviteMessage({ text: data.message || "Invitation sent successfully!", success: true });
         setInviteEmail("");
-        setTimeout(() => setInviteMessage(null), 4000);
+        if (inviteMessageTimeoutRef.current) clearTimeout(inviteMessageTimeoutRef.current);
+        inviteMessageTimeoutRef.current = setTimeout(() => {
+          setInviteMessage(null);
+          inviteMessageTimeoutRef.current = null;
+        }, 4000);
       } else {
-        setInviteMessage({ text: data.message || "Failed to invite user.", success: false });
+        setInviteMessage({ text: await readApiError(res, "Failed to invite user."), success: false });
       }
-    } catch (err) {
+    } catch {
       setInviteMessage({ text: "Error sending invite.", success: false });
+    } finally {
+      setIsInvitingMember(false);
     }
   };
 
-  const activeChannels = channels.filter((c) => !dismissedCards[c.id]);
+  const activeChannels = scopedChannels.filter((c) => !dismissedCards[c.id]);
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#FAFBFC]">
@@ -392,12 +478,13 @@ export default function WorkspacesPage() {
         <Topbar />
 
         {/* Clean Workspaces Main Frame */}
-        <main className="flex-1 w-full h-full min-h-0 overflow-hidden flex bg-[#FAFBFC]">
+        <main className="flex-1 w-full h-full min-h-0 overflow-y-auto md:overflow-hidden flex flex-col md:flex-row bg-[#FAFBFC]">
           
           {/* ========================================================= */}
           {/* 1. LEFT SUB-SIDEBAR (Trello Method in WorkFlow Light UI)  */}
           {/* ========================================================= */}
-          <div className="w-[245px] sm:w-[255px] bg-white border-r border-gray-200/80 flex flex-col h-full shrink-0 select-none overflow-y-auto custom-scrollbar p-3.5">
+          {/* Below lg the same links are in the navigation drawer. */}
+          <div className="hidden lg:flex w-[255px] bg-white border-r border-gray-200/80 flex-col h-full shrink-0 select-none overflow-y-auto custom-scrollbar p-3.5">
             <div className="space-y-4">
               
               {/* Primary Navigation items */}
@@ -439,6 +526,9 @@ export default function WorkspacesPage() {
                 {/* Workspace Header Item */}
                 <div className="space-y-1">
                   <button
+                    aria-expanded={isWorkspaceAccordionOpen}
+                    aria-controls="workspace-navigation-content"
+                    aria-label={`${isWorkspaceAccordionOpen ? "Collapse" : "Expand"} ${workspaceName} workspace navigation`}
                     onClick={() => setIsWorkspaceAccordionOpen((prev) => !prev)}
                     className="w-full px-2.5 py-2 text-sm text-gray-900 rounded-xl flex items-center justify-between hover:bg-gray-50 transition-colors cursor-pointer"
                   >
@@ -460,6 +550,7 @@ export default function WorkspacesPage() {
                   <AnimatePresence>
                     {isWorkspaceAccordionOpen && (
                       <motion.div
+                        id="workspace-navigation-content"
                         initial={{ opacity: 0, height: 0 }}
                         animate={{ opacity: 1, height: "auto" }}
                         exit={{ opacity: 0, height: 0 }}
@@ -531,7 +622,7 @@ export default function WorkspacesPage() {
           {/* ========================================================= */}
           {/* 2. CENTER FEED: "UP NEXT" (Trello Method in WorkFlow UI)  */}
           {/* ========================================================= */}
-          <div className="flex-1 min-w-0 overflow-y-auto px-6 sm:px-8 py-6 custom-scrollbar flex justify-center">
+          <div className="flex-none md:flex-1 min-w-0 md:overflow-y-auto px-4 sm:px-8 py-6 custom-scrollbar flex justify-center">
             <div className="w-full max-w-[620px] space-y-5">
               
               {/* Up Next Header */}
@@ -565,6 +656,8 @@ export default function WorkspacesPage() {
                   </div>
 
                   <button
+                    type="button"
+                    aria-label="Dismiss Up next banner"
                     onClick={() => setDismissedUpNextBanner(true)}
                     className="text-gray-400 hover:text-gray-700 p-1 rounded-lg hover:bg-gray-100 transition-colors absolute top-3 right-3 cursor-pointer"
                     title="Dismiss banner"
@@ -575,14 +668,14 @@ export default function WorkspacesPage() {
               )}
 
               {/* Loading State */}
-              {loading && (
+              {isOverviewLoading && (
                 <div className="w-full p-8 text-center bg-white rounded-2xl border border-gray-200 text-gray-500 text-xs shadow-xs">
                   Loading channel overview...
                 </div>
               )}
 
               {/* Empty State */}
-              {!loading && activeChannels.length === 0 && (
+              {!isOverviewLoading && !hasOverviewError && activeChannels.length === 0 && (
                 <div className="w-full p-10 text-center bg-white rounded-2xl border border-gray-200 shadow-xs space-y-3">
                   <div className="w-12 h-12 rounded-full bg-indigo-50 text-indigo-600 flex items-center justify-center mx-auto">
                     <Hash size={24} />
@@ -602,10 +695,23 @@ export default function WorkspacesPage() {
                 </div>
               )}
 
+              {!isOverviewLoading && hasOverviewError && (
+                <div role="alert" className="w-full rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-800">
+                  <p>Some workspace overview data could not be loaded.</p>
+                  <button
+                    type="button"
+                    onClick={() => setOverviewAttempt((attempt) => attempt + 1)}
+                    className="mt-2 rounded-lg font-semibold text-indigo-700 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
+                  >
+                    Retry overview
+                  </button>
+                </div>
+              )}
+
               {/* ========================================================= */}
               {/* TRELLO-STYLE FEED CARDS (Light WorkFlow Theme)            */}
               {/* ========================================================= */}
-              {!loading &&
+              {!isOverviewLoading &&
                 activeChannels.map((channel) => {
                   const theme = getCoverTheme(channel.id);
                   const isReplying = openReplyChannelId === channel.id;
@@ -617,7 +723,12 @@ export default function WorkspacesPage() {
                       className="w-full rounded-2xl overflow-hidden border border-gray-200/90 bg-white shadow-xs hover:shadow-md hover:border-indigo-200/90 transition-all group"
                     >
                       {/* 1. Scenic Graphic Cover Header */}
-                      <div className="relative overflow-hidden cursor-pointer" onClick={() => router.push(`/chat?channel=${channel.id}`)}>
+                      <button
+                        type="button"
+                        aria-label={`Open #${channel.name} channel`}
+                        onClick={() => router.push(`/chat?channel=${encodeURIComponent(channel.id)}`)}
+                        className="relative block w-full overflow-hidden cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-600"
+                      >
                         {/* Background Cover with Nebula / Geometric Star Texture */}
                         <div className={`h-[105px] w-full bg-gradient-to-r ${theme.bannerGradient} relative p-4 flex flex-col justify-between overflow-hidden select-none`}>
                           
@@ -654,7 +765,7 @@ export default function WorkspacesPage() {
                             </span>
                           </div>
                         </div>
-                      </div>
+                      </button>
 
                       {/* 2. Card Body: Activity & Latest Message */}
                       <div className="p-4 bg-white">
@@ -670,15 +781,15 @@ export default function WorkspacesPage() {
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-2 flex-wrap text-xs">
                                 <span className="font-extrabold text-gray-900">
-                                  {channel.latestMessage?.senderName
-                                    ? channel.latestMessage.senderName
-                                    : "You added yourself"}
+                                  {channel.latestMessage?.senderName || "No messages yet"}
                                 </span>
                               </div>
-                              
-                              <span className="text-gray-400 text-[11px] block mt-0.5">
-                                {channel.latestMessage?.time || "3 hours ago"}
-                              </span>
+
+                              {channel.latestMessage && (
+                                <span className="text-gray-400 text-[11px] block mt-0.5">
+                                  {formatMessageWhen(channel.latestMessage.createdAt)}
+                                </span>
+                              )}
 
                               {channel.latestMessage?.text && (
                                 <p className="text-xs text-gray-700 font-medium mt-2 bg-gray-50 border border-gray-100 p-2.5 rounded-xl line-clamp-2">
@@ -690,9 +801,10 @@ export default function WorkspacesPage() {
 
                           {/* Three dots menu */}
                           <button
-                            onClick={() => router.push(`/chat?channel=${channel.id}`)}
+                            type="button"
+                            aria-label={`Open #${channel.name} channel`}
+                            onClick={() => router.push(`/chat?channel=${encodeURIComponent(channel.id)}`)}
                             className="text-gray-400 hover:text-gray-600 p-1 rounded-lg hover:bg-gray-50 transition-colors cursor-pointer shrink-0"
-                            title="Channel options"
                           >
                             <MoreHorizontal size={16} />
                           </button>
@@ -707,9 +819,14 @@ export default function WorkspacesPage() {
                                 Replying in #{channel.name}
                               </span>
                               <button
+                                type="button"
+                                aria-label={`Cancel quick reply in #${channel.name}`}
                                 onClick={() => {
+                                  if (quickReplyTimeoutRef.current) clearTimeout(quickReplyTimeoutRef.current);
+                                  quickReplyTimeoutRef.current = null;
                                   setOpenReplyChannelId(null);
                                   setReplyText("");
+                                  setReplySuccessMsg(null);
                                 }}
                                 className="text-gray-400 hover:text-gray-600 p-0.5 rounded cursor-pointer"
                               >
@@ -720,14 +837,16 @@ export default function WorkspacesPage() {
                             <div className="flex items-center gap-2">
                               <input
                                 type="text"
+                                aria-label={`Quick reply in #${channel.name}`}
                                 placeholder="Type a quick reply..."
+                                autoComplete="off"
                                 value={replyText}
                                 onChange={(e) => setReplyText(e.target.value)}
                                 onKeyDown={(e) => {
                                   if (e.key === "Enter") handleSendQuickReply(channel.id);
                                 }}
                                 autoFocus
-                                className="flex-1 bg-white border border-gray-200 focus:border-indigo-500 rounded-lg px-3 py-1.5 text-xs text-gray-800 outline-none transition-all"
+                                className="min-w-0 flex-1 bg-white border border-gray-200 focus:border-indigo-500 rounded-lg px-3 py-1.5 text-xs text-gray-800 outline-none transition-all"
                               />
                               <button
                                 onClick={() => handleSendQuickReply(channel.id)}
@@ -742,7 +861,7 @@ export default function WorkspacesPage() {
                         )}
 
                         {isSuccess && (
-                          <div className="mt-2 text-xs font-bold text-emerald-600 flex items-center gap-1">
+                          <div role="status" aria-live="polite" className="mt-2 text-xs font-bold text-emerald-600 flex items-center gap-1">
                             <CheckCircle2 size={13} />
                             <span>Reply sent!</span>
                           </div>
@@ -752,6 +871,8 @@ export default function WorkspacesPage() {
                       {/* 3. Trello-Style Split Bottom Actions ([ ↩ Reply ] | [ ✕ Dismiss ]) */}
                       <div className="grid grid-cols-2 border-t border-gray-100 bg-gray-50/50 divide-x divide-gray-100">
                         <button
+                            type="button"
+                            aria-label={isReplying ? `Close quick reply in #${channel.name}` : `Reply in #${channel.name}`}
                           onClick={() => {
                             if (openReplyChannelId === channel.id) {
                               setOpenReplyChannelId(null);
@@ -767,6 +888,8 @@ export default function WorkspacesPage() {
                         </button>
 
                         <button
+                          type="button"
+                          aria-label={`Dismiss #${channel.name} preview`}
                           onClick={() =>
                             setDismissedCards((prev) => ({ ...prev, [channel.id]: true }))
                           }
@@ -785,7 +908,7 @@ export default function WorkspacesPage() {
           {/* ========================================================= */}
           {/* 3. RIGHT SIDEBAR (Trello Method in WorkFlow Light UI)     */}
           {/* ========================================================= */}
-          <div className="w-[280px] lg:w-[305px] shrink-0 p-5 border-l border-gray-200/80 bg-white overflow-y-auto custom-scrollbar space-y-6">
+          <div className="w-full md:w-[280px] lg:w-[305px] shrink-0 p-5 border-t md:border-t-0 md:border-l border-gray-200/80 bg-white md:overflow-y-auto custom-scrollbar space-y-6">
             
             {/* Recently Viewed Header */}
             <div>
@@ -799,28 +922,17 @@ export default function WorkspacesPage() {
               {/* Trello-Style Thumbnail Cards List */}
               <div className="space-y-1.5">
                 {/* Custom Created Boards */}
-                {customBoards.map((b) => (
-                  <div
+                {scopedBoards.map((b) => (
+                  <button
+                    type="button"
                     key={`board-${b.id}`}
-                    onClick={() => {
-                      if (typeof window !== "undefined") {
-                        localStorage.setItem("active_board_id", b.id);
-                        localStorage.setItem("active_board_title", b.title);
-                        localStorage.setItem("active_board_bg", b.bgGradient);
-                        if (b.templateId) {
-                          localStorage.setItem("active_board_template", b.templateId);
-                          router.push(`/boards?template=${b.templateId}`);
-                        } else {
-                          localStorage.removeItem("active_board_template");
-                          router.push(`/boards?id=${b.id}`);
-                        }
-                      }
-                    }}
-                    className="flex items-center justify-between p-2 rounded-xl hover:bg-gray-50 cursor-pointer group transition-all border border-transparent hover:border-gray-100"
+                    aria-label={`Open board ${b.title}`}
+                    onClick={() => router.push(`/boards?id=${b.id}`)}
+                    className="w-full text-left flex items-center justify-between p-2 rounded-xl hover:bg-gray-50 cursor-pointer group transition-all border border-transparent hover:border-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       <div
-                        className={`w-9 h-7 rounded-md bg-gradient-to-r ${b.bgGradient} shrink-0 shadow-2xs flex items-center justify-center text-white text-[10px] font-black border border-black/10 transition-transform group-hover:scale-105`}
+                        className={`w-9 h-7 rounded-md bg-gradient-to-r ${b.bgGradient || "from-indigo-600 to-purple-600"} shrink-0 shadow-2xs flex items-center justify-center text-white text-[10px] font-black border border-black/10 transition-transform group-hover:scale-105`}
                       >
                         <Layout size={12} strokeWidth={2.5} />
                       </div>
@@ -836,26 +948,19 @@ export default function WorkspacesPage() {
                     <span className="text-[9px] uppercase font-black tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200/80 px-1.5 py-0.5 rounded-md shrink-0">
                       BOARD
                     </span>
-                  </div>
+                  </button>
                 ))}
 
                 {/* Channels */}
-                {channels.map((ch) => {
+                {scopedChannels.map((ch) => {
                   const theme = getCoverTheme(ch.id);
                   return (
-                    <div
+                    <button
+                      type="button"
                       key={`recent-${ch.id}`}
-                      onClick={() => {
-                        if (ch.isTemplate) {
-                          if (typeof window !== "undefined") {
-                            localStorage.setItem("active_board_template", "my-tasks");
-                          }
-                          router.push("/boards?template=my-tasks");
-                        } else {
-                          router.push(`/chat?channel=${ch.id}`);
-                        }
-                      }}
-                      className="flex items-center justify-between p-2 rounded-xl hover:bg-gray-50 cursor-pointer group transition-all border border-transparent hover:border-gray-100"
+                      aria-label={`Open #${ch.name} channel`}
+                      onClick={() => router.push(`/chat?channel=${encodeURIComponent(ch.id)}`)}
+                      className="w-full text-left flex items-center justify-between p-2 rounded-xl hover:bg-gray-50 cursor-pointer group transition-all border border-transparent hover:border-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         {/* Visual Thumbnail Cover matching Trello */}
@@ -870,7 +975,7 @@ export default function WorkspacesPage() {
                             {ch.name}
                           </h4>
                           <p className="text-[11px] text-gray-400 truncate">
-                            {ch.isTemplate ? "WorkFlow Templates" : workspaceName}
+                            {workspaceName}
                           </p>
                         </div>
                       </div>
@@ -881,11 +986,11 @@ export default function WorkspacesPage() {
                           TEMPLATE
                         </span>
                       )}
-                    </div>
+                    </button>
                   );
                 })}
 
-                {channels.length === 0 && customBoards.length === 0 && !loading && (
+                {scopedChannels.length === 0 && scopedBoards.length === 0 && !isOverviewLoading && (
                   <p className="text-xs text-gray-400 italic p-2">No items to display.</p>
                 )}
               </div>
@@ -933,14 +1038,21 @@ export default function WorkspacesPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="create-channel-title"
+              ref={createChannelDialogRef}
+              tabIndex={-1}
               className="w-full max-w-md bg-white border border-gray-200 rounded-2xl p-6 shadow-2xl space-y-4"
             >
               <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-                <h3 className="text-base font-extrabold text-gray-900 flex items-center gap-2">
+                <h3 id="create-channel-title" className="text-base font-extrabold text-gray-900 flex items-center gap-2">
                   <Hash size={18} className="text-indigo-600" />
                   Create New Channel
                 </h3>
                 <button
+                  type="button"
+                  aria-label="Close create channel dialog"
                   onClick={() => setIsCreateModalOpen(false)}
                   className="text-gray-400 hover:text-gray-700 p-1 rounded-lg transition-colors cursor-pointer"
                 >
@@ -950,10 +1062,11 @@ export default function WorkspacesPage() {
 
               <form onSubmit={handleCreateChannel} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
+                  <label htmlFor="workspace-channel-name" className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
                     Channel Name
                   </label>
                   <input
+                    id="workspace-channel-name"
                     type="text"
                     placeholder="e.g. project-apollo, announcements"
                     value={newChannelName}
@@ -964,10 +1077,11 @@ export default function WorkspacesPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
+                  <label htmlFor="workspace-channel-description" className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
                     Description
                   </label>
                   <textarea
+                    id="workspace-channel-description"
                     placeholder="What is this channel about?"
                     value={newChannelDesc}
                     onChange={(e) => setNewChannelDesc(e.target.value)}
@@ -1008,14 +1122,21 @@ export default function WorkspacesPage() {
               initial={{ opacity: 0, scale: 0.95 }}
               animate={{ opacity: 1, scale: 1 }}
               exit={{ opacity: 0, scale: 0.95 }}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="invite-channel-member-title"
+              ref={inviteDialogRef}
+              tabIndex={-1}
               className="w-full max-w-md bg-white border border-gray-200 rounded-2xl p-6 shadow-2xl space-y-4"
             >
               <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-                <h3 className="text-base font-extrabold text-gray-900 flex items-center gap-2">
+                <h3 id="invite-channel-member-title" className="text-base font-extrabold text-gray-900 flex items-center gap-2">
                   <Users size={18} className="text-indigo-600" />
                   Add Member to Channel
                 </h3>
                 <button
+                  type="button"
+                  aria-label="Close invite member dialog"
                   onClick={() => {
                     setIsInviteModalOpen(false);
                     setInviteMessage(null);
@@ -1028,6 +1149,8 @@ export default function WorkspacesPage() {
 
               {inviteMessage && (
                 <div
+                  role={inviteMessage.success ? "status" : "alert"}
+                  aria-live={inviteMessage.success ? "polite" : "assertive"}
                   className={`p-3 rounded-xl text-xs font-semibold flex items-center gap-2 ${
                     inviteMessage.success
                       ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
@@ -1041,15 +1164,16 @@ export default function WorkspacesPage() {
 
               <form onSubmit={handleSendInvite} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
+                  <label htmlFor="workspace-invite-channel" className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
                     Select Channel
                   </label>
                   <select
+                    id="workspace-invite-channel"
                     value={inviteChannelId}
                     onChange={(e) => setInviteChannelId(e.target.value)}
                     className="w-full px-3.5 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-sm text-gray-900 focus:outline-none focus:border-indigo-500 focus:bg-white transition-all font-medium"
                   >
-                    {channels.map((ch) => (
+                    {scopedChannels.map((ch) => (
                       <option key={ch.id} value={ch.id}>
                         #{ch.name}
                       </option>
@@ -1058,10 +1182,11 @@ export default function WorkspacesPage() {
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
+                  <label htmlFor="workspace-invite-email" className="block text-xs font-bold text-gray-700 uppercase mb-1.5">
                     User Email
                   </label>
                   <input
+                    id="workspace-invite-email"
                     type="email"
                     placeholder="name@company.com"
                     value={inviteEmail}
@@ -1078,17 +1203,22 @@ export default function WorkspacesPage() {
                 <div className="flex items-center justify-end gap-3 pt-3 border-t border-gray-100">
                   <button
                     type="button"
-                    onClick={() => setIsInviteModalOpen(false)}
+                    onClick={() => {
+                      if (inviteMessageTimeoutRef.current) clearTimeout(inviteMessageTimeoutRef.current);
+                      inviteMessageTimeoutRef.current = null;
+                      setIsInviteModalOpen(false);
+                      setInviteMessage(null);
+                    }}
                     className="px-4 py-2 text-xs font-semibold text-gray-500 hover:text-gray-800 transition-colors cursor-pointer"
                   >
                     Close
                   </button>
                   <button
                     type="submit"
-                    disabled={!inviteEmail.trim()}
+                    disabled={isInvitingMember || !inviteEmail.trim()}
                     className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-colors shadow-xs cursor-pointer"
                   >
-                    Add Member
+                    {isInvitingMember ? "Adding..." : "Add Member"}
                   </button>
                 </div>
               </form>
@@ -1100,7 +1230,6 @@ export default function WorkspacesPage() {
       <CreateBoardModal
         isOpen={isCreateBoardModalOpen}
         onClose={() => setIsCreateBoardModalOpen(false)}
-        onBoardCreated={handleBoardCreated}
         defaultWorkspace={workspaceName}
       />
     </div>

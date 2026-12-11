@@ -1,7 +1,7 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { useBoardGradients, DEFAULT_BOARD_GRADIENTS } from "@/lib/useAdminData";
+import React, { useEffect, useRef, useState } from "react";
+import { useBoardGradients } from "@/lib/useAdminData";
 import {
   X,
   Layout,
@@ -9,14 +9,16 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { templateBoardLists } from "@/lib/templateConfig";
+import { useTemplates } from "@/lib/useTemplates";
 
 export interface CustomBoard {
   id: string;
   title: string;
   workspace: string;
-  visibility: "workspace" | "private" | "public";
+  visibility: "workspace" | "private";
   bgGradient: string;
   templateId?: string;
   createdAt: string;
@@ -68,28 +70,64 @@ interface CreateBoardModalProps {
   defaultWorkspace?: string;
 }
 
-export default function CreateBoardModal({
-  isOpen,
+export default function CreateBoardModal(props: CreateBoardModalProps) {
+  if (!props.isOpen) return null;
+  // Mounted per opening so the form always starts empty.
+  return <CreateBoardForm {...props} />;
+}
+
+function CreateBoardForm({
   onClose,
   onBoardCreated,
   defaultWorkspace = "Workspace",
 }: CreateBoardModalProps) {
   const router = useRouter();
+  const { currentWorkspace } = useWorkspace();
   const dynamicGradients = useBoardGradients();
+  const templates = useTemplates();
   const [boardTitle, setBoardTitle] = useState("");
-  const [selectedBg, setSelectedBg] = useState(boardGradients[0]);
-
-  useEffect(() => {
-    if (dynamicGradients.length > 0) setSelectedBg(dynamicGradients[0]);
-  }, [dynamicGradients]);
-  const [visibility, setVisibility] = useState<"workspace" | "private" | "public">("workspace");
+  const [selectedBgId, setSelectedBgId] = useState<string | null>(null);
+  const selectedBg = dynamicGradients.find((g) => g.id === selectedBgId) ?? dynamicGradients[0] ?? boardGradients[0];
+  const [visibility, setVisibility] = useState<"workspace" | "private">("workspace");
   const [selectedTemplate, setSelectedTemplate] = useState<string>("blank");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [showValidation, setShowValidation] = useState(false);
-
-  if (!isOpen) return null;
-
-  const { currentWorkspace } = useWorkspace();
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    const opener = document.activeElement;
+    titleInputRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const focusable = Array.from(dialog?.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ) ?? []);
+      const first = focusable[0];
+      const last = focusable.at(-1);
+      if (!first || !last) {
+        event.preventDefault();
+        dialog?.focus();
+      } else if (event.shiftKey && (document.activeElement === first || !dialog?.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialog?.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [onClose]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,44 +137,39 @@ export default function CreateBoardModal({
     }
 
     setIsSubmitting(true);
-
+    setError(null);
     try {
-      const wsId = currentWorkspace?.id || getActiveWorkspaceId();
+      const template = templates.find((t) => t.id === selectedTemplate);
+      const lists = template ? templateBoardLists(template) : [];
       const res = await fetch(`${API_URL}/boards`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           title: boardTitle.trim(),
-          workspaceId: wsId ? Number(wsId) : undefined,
           bgGradient: selectedBg.gradient,
           isPrivate: visibility === "private",
-          templateId: selectedTemplate === "blank" ? undefined : selectedTemplate,
+          ...(lists.length > 0 ? { lists } : {}),
         }),
       });
 
-      if (res.ok) {
-        const board = await res.json();
-        const customBoard: CustomBoard = {
-          id: String(board.id),
-          title: board.title,
-          workspace: currentWorkspace?.name || defaultWorkspace,
-          visibility,
-          bgGradient: board.bgGradient || selectedBg.gradient,
-          createdAt: board.createdAt,
-        };
-
-        if (onBoardCreated) {
-          onBoardCreated(customBoard);
-        }
-
-        onClose();
-        router.push(`/boards?id=${board.id}`);
-      } else {
-        const err = await res.json();
-        console.error("Failed to create board:", err);
+      if (!res.ok) {
+        setError(await readApiError(res, "The board could not be created."));
+        return;
       }
+      const board = await res.json();
+      onBoardCreated?.({
+        id: String(board.id),
+        title: board.title,
+        workspace: currentWorkspace?.name || defaultWorkspace,
+        visibility,
+        bgGradient: board.bgGradient || selectedBg.gradient,
+        createdAt: board.createdAt,
+      });
+      onClose();
+      router.push(`/boards?id=${board.id}`);
     } catch (err) {
       console.error("Failed to create board:", err);
+      setError("The board could not be created. Check your connection and try again.");
     } finally {
       setIsSubmitting(false);
     }
@@ -149,24 +182,36 @@ export default function CreateBoardModal({
           initial={{ opacity: 0, scale: 0.95, y: 10 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.95, y: 10 }}
+          ref={dialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="create-board-title"
+          tabIndex={-1}
           className="w-full max-w-[440px] bg-white border border-gray-200/90 rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4"
         >
           {/* Header */}
           <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-            <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
+            <h3 id="create-board-title" className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
               <Layout size={17} className="text-indigo-600" />
               <span>Create board</span>
             </h3>
             <button
+              type="button"
+              aria-label="Close create board dialog"
               onClick={onClose}
-              className="text-gray-400 hover:text-gray-700 p-1 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
+              className="text-gray-400 hover:text-gray-700 p-1 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-600"
             >
               <X size={16} />
             </button>
           </div>
 
           <form onSubmit={handleCreate} className="space-y-4">
-            {/* Live Board Preview (WorkFlow Method) */}
+            {error && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700" role="alert">
+                {error}
+              </div>
+            )}
+            {/* Live Board Preview */}
             <div className="flex justify-center pt-1">
               <div
                 className={`w-full h-32 rounded-xl bg-gradient-to-r ${selectedBg.gradient} p-3.5 flex flex-col justify-between relative overflow-hidden shadow-sm border border-white/20 select-none transition-all duration-300`}
@@ -214,7 +259,9 @@ export default function CreateBoardModal({
                     <button
                       key={bg.id}
                       type="button"
-                      onClick={() => setSelectedBg(bg)}
+                      aria-label={`Choose ${bg.name} background`}
+                      aria-pressed={isSelected}
+                      onClick={() => setSelectedBgId(bg.id)}
                       className={`h-9 rounded-lg bg-gradient-to-r ${bg.gradient} transition-all cursor-pointer flex items-center justify-center relative overflow-hidden ${
                         isSelected
                           ? "ring-2 ring-indigo-600 ring-offset-2 scale-105 shadow-xs"
@@ -231,10 +278,12 @@ export default function CreateBoardModal({
 
             {/* Board Title Input */}
             <div>
-              <label className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
+              <label htmlFor="create-board-title-input" className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
                 Board title <span className="text-rose-500">*</span>
               </label>
               <input
+                id="create-board-title-input"
+                ref={titleInputRef}
                 type="text"
                 placeholder="e.g. Q4 Sprint, Launch Planning"
                 value={boardTitle}
@@ -242,7 +291,6 @@ export default function CreateBoardModal({
                   setBoardTitle(e.target.value);
                   if (showValidation && e.target.value.trim()) setShowValidation(false);
                 }}
-                autoFocus
                 className={`w-full px-3 py-2 bg-gray-50 border rounded-xl text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:bg-white transition-all font-medium ${
                   showValidation && !boardTitle.trim()
                     ? "border-rose-400 focus:border-rose-500 bg-rose-50/20"
@@ -259,49 +307,50 @@ export default function CreateBoardModal({
             {/* Workspace & Visibility Row */}
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
+                <span className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
                   Workspace
-                </label>
+                </span>
                 <div className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 font-bold flex items-center justify-between">
                   <span className="truncate">{defaultWorkspace}</span>
                 </div>
               </div>
 
               <div>
-                <label className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
+                <label htmlFor="create-board-visibility" className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
                   Visibility
                 </label>
                 <select
+                  id="create-board-visibility"
                   value={visibility}
-                  onChange={(e) => setVisibility(e.target.value as "workspace" | "private" | "public")}
+                  onChange={(e) => setVisibility(e.target.value as "workspace" | "private")}
                   className="w-full px-2.5 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 font-semibold focus:outline-none focus:border-indigo-500 focus:bg-white transition-all cursor-pointer"
                 >
-                  <option value="workspace">Workspace ({defaultWorkspace})</option>
-                  <option value="private">Private (Only members)</option>
-                  <option value="public">Public (Anyone)</option>
+                  <option value="workspace">Workspace members</option>
+                  <option value="private">Private (board members)</option>
                 </select>
               </div>
             </div>
 
             {/* Template Selector (Optional) */}
             <div>
-              <label className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1 flex items-center justify-between">
+              <label htmlFor="create-board-template" className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1 flex items-center justify-between">
                 <span>Starter Template (Optional)</span>
                 <span className="text-[10px] text-gray-400 font-normal">Preloaded columns</span>
               </label>
               <select
+                id="create-board-template"
                 value={selectedTemplate}
                 onChange={(e) => setSelectedTemplate(e.target.value)}
                 className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-800 font-medium focus:outline-none focus:border-indigo-500 focus:bg-white transition-all cursor-pointer"
               >
-                <option value="blank">Blank Kanban Board (Standard)</option>
-                <option value="my-tasks">My Tasks Board (Personal Kanban & Town Halls)</option>
-                <option value="new-hire">New Hire Onboarding (30-Day Portal & Team)</option>
-                <option value="tier-list">Tech Stack Tier List (Ranking Board)</option>
-                <option value="feedback-intake">Feedback Intake & Bug Triage</option>
-                <option value="sales-deal">Enterprise Sales Deal Pipeline</option>
-                <option value="remote-standup">Async Daily Standup & Sync</option>
-                <option value="team-learning">Team Academy & Training Hub</option>
+                <option value="blank">Blank board (To Do, In Progress, In Review, Done)</option>
+                {templates
+                  .filter((t) => templateBoardLists(t).length > 0)
+                  .map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({templateBoardLists(t).map((l) => l.title).join(", ")})
+                    </option>
+                  ))}
               </select>
             </div>
 

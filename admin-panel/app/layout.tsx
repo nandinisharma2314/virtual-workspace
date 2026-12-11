@@ -24,8 +24,8 @@ export default function RootLayout({
               {children}
             </main>
           </div>
+          <ToastContainer />
         </AdminAuthGuard>
-        <ToastContainer />
       </body>
     </html>
   );

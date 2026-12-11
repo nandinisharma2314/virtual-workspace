@@ -16,7 +16,6 @@ import {
   X,
   ChevronRight,
   Compass,
-  Zap,
   Kanban,
   Building2,
   Code2,
@@ -26,8 +25,9 @@ import {
   GraduationCap,
   Layout,
 } from 'lucide-react';
-import { channelTemplates, templateCategories, ChannelTemplate } from '@/lib/templateConfig';
+import { templateCategories, templateBoardLists, ChannelTemplate } from '@/lib/templateConfig';
 import { API_URL } from '@/lib/apis';
+import { createBoardFromTemplate, useTemplates } from '@/lib/useTemplates';
 import TemplateModal from "@/components/chat/TemplateModal";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { toast } from "@/lib/toast";
@@ -35,19 +35,16 @@ import { toast } from "@/lib/toast";
 export default function TemplatesPage() {
   const router = useRouter();
   const { currentWorkspace, can } = useWorkspace();
-  const canCreateBoard = Boolean(currentWorkspace?.isOwner) || can("boards:create");
+  const canCreateBoard = Boolean(currentWorkspace) && can("boards:create");
+  const [isApplying, setIsApplying] = useState(false);
   const [activeCategory, setActiveCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<ChannelTemplate | null>(null);
-  const [dynamicTemplates, setDynamicTemplates] = useState<ChannelTemplate[]>(channelTemplates);
+  const dynamicTemplates = useTemplates();
   const [dynamicCategories, setDynamicCategories] = useState(templateCategories);
 
   useEffect(() => {
-    fetch(`${API_URL}/admin/templates`)
-      .then(res => res.ok ? res.json() : null)
-      .then(data => { if (Array.isArray(data) && data.length > 0) setDynamicTemplates(data); })
-      .catch(() => {});
     fetch(`${API_URL}/admin/categories`)
       .then(res => res.ok ? res.json() : null)
       .then(data => { if (Array.isArray(data) && data.length > 0) setDynamicCategories(data); })
@@ -92,26 +89,24 @@ export default function TemplatesPage() {
 
   const activeCategoryObj = dynamicCategories.find(c => c.id === activeCategory);
 
-  const handleApplyTemplate = (template: ChannelTemplate) => {
+  // Applying a template creates a real workspace board laid out like it.
+  const handleApplyTemplate = async (template: ChannelTemplate) => {
     if (!canCreateBoard) {
       toast.error("You do not have permission to create boards in this workspace.");
       return;
     }
-    if (typeof window !== 'undefined') {
-      localStorage.setItem('active_board_template', template.id);
-      localStorage.setItem('active_board_title', template.templateConfig?.boardName || template.name);
-      if (template.templateConfig?.columns) {
-        localStorage.setItem(`template_${template.id}_columns`, JSON.stringify(template.templateConfig.columns));
-      }
-      if (template.templateConfig?.boardName) {
-        localStorage.setItem(`template_${template.id}_title`, template.templateConfig.boardName);
-      }
-      if (template.templateConfig?.milestones) {
-        localStorage.setItem(`template_${template.id}_milestones`, JSON.stringify(template.templateConfig.milestones));
-      }
+    if (isApplying) return;
+    setIsApplying(true);
+    try {
+      const boardId = await createBoardFromTemplate(template);
+      setIsModalOpen(false);
+      toast.success(`Board created from "${template.name}"`);
+      router.push(`/boards?id=${boardId}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "The board could not be created");
+    } finally {
+      setIsApplying(false);
     }
-    setIsModalOpen(false);
-    router.push(`/boards?template=${template.id}`);
   };
 
   return (
@@ -121,13 +116,13 @@ export default function TemplatesPage() {
       <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden">
         <Topbar />
         
-        {/* WorkFlow Modern Light Workspace Layout */}
+        {/* Templates layout */}
         <main className="flex-1 w-full h-full min-h-0 overflow-hidden flex bg-[#FAFBFC]">
           
           {/* ========================================================= */}
-          {/* LEFT SUB-SIDEBAR (Clean WorkFlow Light Navigation) */}
+          {/* LEFT SUB-SIDEBAR */}
           {/* ========================================================= */}
-          <div className="w-[240px] sm:w-[250px] bg-white border-r border-gray-200/80 flex flex-col h-full shrink-0 select-none overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden justify-between p-3.5">
+          <div className="hidden md:flex w-[250px] bg-white border-r border-gray-200/80 flex-col h-full shrink-0 select-none overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden justify-between p-3.5">
             <div className="space-y-4">
               
               {/* Primary Navigation */}
@@ -140,7 +135,7 @@ export default function TemplatesPage() {
                   <span>Boards</span>
                 </button>
 
-                {/* Templates Active Pill (WorkFlow Purple Theme #EEE8FF with text-indigo-600) */}
+                {/* Templates Active Pill */}
                 <button
                   onClick={() => setActiveCategory(null)}
                   className="w-full px-3 py-2 bg-[#EEE8FF] text-indigo-600 rounded-xl cursor-pointer flex items-center gap-3 font-extrabold text-[13px] shadow-2xs transition-colors text-left"
@@ -222,15 +217,6 @@ export default function TemplatesPage() {
               </div>
             </div>
 
-            {/* Bottom info footer */}
-            <div className="pt-3 border-t border-gray-100 px-2 flex items-center justify-between text-[11px] text-gray-400">
-              <span className="font-semibold text-gray-600 flex items-center gap-1.5">
-                <Zap size={13} className="text-indigo-600" /> WorkFlow Pro
-              </span>
-              <span className="bg-emerald-50 text-emerald-700 font-bold px-2 py-0.5 rounded-full border border-emerald-200 text-[10px]">
-                Active
-              </span>
-            </div>
           </div>
 
           {/* ========================================================= */}
@@ -391,7 +377,7 @@ export default function TemplatesPage() {
                     </div>
                     <h2 className="text-base font-extrabold text-gray-900">
                       {searchQuery
-                        ? `Matches for "${searchQuery}"`
+                        ? `Matches for “${searchQuery}”`
                         : activeCategoryObj
                           ? `${activeCategoryObj.name} Templates`
                           : "New & Notable Templates"}
@@ -482,16 +468,13 @@ export default function TemplatesPage() {
 
                             {/* Tagline */}
                             <p className="text-xs text-gray-500 mt-1 mb-3 line-clamp-2 leading-relaxed flex-1">
-                              {template.tagline || `Customizable board template by ${template.author}`}
+                              {template.tagline || `Board template by ${template.author}`}
                             </p>
 
                             {/* Feature Chips */}
                             <div className="flex flex-wrap items-center gap-1.5 mb-3">
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-100/80">
-                                +{template.customTabs?.length || 1} Tabs
-                              </span>
-                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-100/80">
-                                {template.starterTasks?.length || 4} Tasks
+                                {templateBoardLists(template).length || 4} columns
                               </span>
                               {template.templateConfig?.milestones && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-100/80">
@@ -503,8 +486,12 @@ export default function TemplatesPage() {
                             {/* Footer */}
                             <div className="flex items-center justify-between pt-3 border-t border-gray-100 mt-auto">
                               <div className="flex items-center text-xs text-gray-400 font-medium">
-                                <Users size={13} className="mr-1 text-gray-400" />
-                                <span>{template.uses} uses</span>
+                                {template.uses && (
+                                  <>
+                                    <Users size={13} className="mr-1 text-gray-400" />
+                                    <span>{template.uses} uses</span>
+                                  </>
+                                )}
                               </div>
 
                               <div className="flex items-center gap-1.5">

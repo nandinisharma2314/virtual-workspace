@@ -1,22 +1,25 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import {
   BarChart3,
   TrendingUp,
   Download,
   Calendar as CalendarIcon,
-  Filter,
   ChevronDown,
   Clock,
   CheckCircle2,
   AlertCircle,
   Users,
-  MoreVertical,
   Lock,
+  Percent,
 } from "lucide-react";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
+import Link from "next/link";
+import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
+import { toast } from "@/lib/toast";
+import { useWorkspaceTaskChanges } from "@/lib/workspaceTaskChanges";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import ErrorState from "@/components/ErrorState";
 import {
   BarChart,
   Bar,
@@ -30,46 +33,146 @@ import {
   Legend
 } from "recharts";
 
+type Kpis = {
+  tasksCompleted: number;
+  tasksCompletedTrend?: string;
+  overdueTasks: number;
+  overdueTasksTrend?: string;
+  completionRate: number;
+  avgCompletionDays: string | null;
+  avgCompletionTrend?: string;
+  previous?: { tasksCompleted: number; overdueTasks: number; avgCompletionDays: string | null };
+};
+
+type SprintVelocity = { name: string; completed: number; planned: number };
+type MemberWorkload = { name: string; tasks: number };
+type ProjectPerformance = {
+  id: number;
+  name: string;
+  status: string;
+  progress: number;
+  tasksCount: string;
+  overdue: number;
+};
+type MemberPerformance = MemberWorkload & { id: number; role: string; completed: number };
+type TimeLog = { id: number; date: string; member: string; task: string; project: string; hours: number };
+
+const EMPTY_KPIS: Kpis = { tasksCompleted: 0, overdueTasks: 0, completionRate: 0, avgCompletionDays: null };
+
+/** Trend line under a KPI: green when better than the previous period, red when worse. */
+function TrendLine({ text, better }: { text?: string; better: boolean | null }) {
+  if (!text) return null;
+  const tone = better === null ? "text-gray-500" : better ? "text-emerald-600" : "text-rose-600";
+  return (
+    <div className={`mt-1 flex items-center gap-1 text-[10px] font-bold ${tone}`}>
+      {better !== null && <TrendingUp size={12} className={better ? "" : "rotate-180"} />}
+      <span>{text}</span>
+    </div>
+  );
+}
+
+/** Placeholder for a chart or table with nothing to show for the period. */
+function EmptyChart({ text }: { text: string }) {
+  return <div className="flex h-full min-h-[120px] items-center justify-center px-4 text-center text-[12px] font-medium text-gray-400">{text}</div>;
+}
+
 export default function ReportsView() {
   const { currentWorkspace, can, isLoading: wsLoading } = useWorkspace();
-  const canViewReports = Boolean(currentWorkspace?.isOwner) || can("reports:view");
+  const canViewReports = can("reports:view");
 
   const [dateRange, setDateRange] = useState("Last 30 Days");
   const [isDateDropdownOpen, setIsDateDropdownOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
 
-  const [velocityData, setVelocityData] = useState<any[]>([]);
-  const [workloadData, setWorkloadData] = useState<any[]>([]);
-  const [projectPerformance, setProjectPerformance] = useState<any[]>([]);
-  const [teamPerformanceData, setTeamPerformanceData] = useState<any[]>([]);
-  const [timeTrackingLogs, setTimeTrackingLogs] = useState<any[]>([]);
-  const [kpis, setKpis] = useState<any>({ tasksCompleted: 0, overdueTasks: 0, teamUtilization: 0 });
+  const [velocityData, setVelocityData] = useState<SprintVelocity[]>([]);
+  const [workloadData, setWorkloadData] = useState<MemberWorkload[]>([]);
+  const [projectPerformance, setProjectPerformance] = useState<ProjectPerformance[]>([]);
+  const [teamPerformanceData, setTeamPerformanceData] = useState<MemberPerformance[]>([]);
+  const [timeTrackingLogs, setTimeTrackingLogs] = useState<TimeLog[]>([]);
+  const [kpis, setKpis] = useState<Kpis>(EMPTY_KPIS);
 
-  const [isLoading, setIsLoading] = useState(true);
+  const [attempt, setAttempt] = useState(0);
+  const [settled, setSettled] = useState<{ key: string; error: string | null }>();
+  const requestKey = JSON.stringify([currentWorkspace?.id, dateRange, attempt]);
+  const isLoading = settled?.key !== requestKey;
+  const loadError = isLoading ? null : settled.error;
 
   useEffect(() => {
-    if (!canViewReports) {
-      setIsLoading(false);
+    if (!canViewReports || !currentWorkspace?.id) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    // "Today" and "overdue" follow the viewer's calendar.
+    const tzOffset = -new Date().getTimezoneOffset();
+    fetch(`${API_URL}/reports/dashboard?range=${encodeURIComponent(dateRange)}&tzOffset=${tzOffset}`, {
+      headers: getAuthHeaders(),
+      signal,
+    })
+      .then(async (res) => {
+        if (signal.aborted) return;
+        if (!res.ok) {
+          const message = await readApiError(res, "Reports could not be loaded.");
+          if (!signal.aborted) setSettled({ key: requestKey, error: message });
+          return;
+        }
+        const data = await res.json();
+        if (signal.aborted) return;
+        setVelocityData(data.velocityData ?? []);
+        setWorkloadData(data.workloadData ?? []);
+        setProjectPerformance(data.projectPerformance ?? []);
+        setTeamPerformanceData(data.teamPerformanceData ?? []);
+        setKpis(data.kpis ?? EMPTY_KPIS);
+        setTimeTrackingLogs(data.timeTrackingLogs ?? []);
+        setSettled({ key: requestKey, error: null });
+      })
+      .catch(() => {
+        if (!signal.aborted) setSettled({ key: requestKey, error: NETWORK_ERROR_MESSAGE });
+      });
+    return () => controller.abort();
+  }, [dateRange, canViewReports, currentWorkspace?.id, requestKey]);
+
+  const changeRange = (range: string) => {
+    if (range === dateRange) return;
+    setDateRange(range);
+    setAttempt((n) => n + 1);
+  };
+
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  useWorkspaceTaskChanges(canViewReports ? currentWorkspace?.id : undefined, retry);
+
+  const previous = kpis.previous;
+  // No change shows no arrow.
+  const completedBetter = previous && kpis.tasksCompleted !== previous.tasksCompleted ? kpis.tasksCompleted > previous.tasksCompleted : null;
+  const overdueBetter = previous && kpis.overdueTasks !== previous.overdueTasks ? kpis.overdueTasks < previous.overdueTasks : null;
+  const avgBetter =
+    previous?.avgCompletionDays != null &&
+    kpis.avgCompletionDays != null &&
+    kpis.avgCompletionDays !== previous.avgCompletionDays
+      ? Number(kpis.avgCompletionDays) < Number(previous.avgCompletionDays)
+      : null;
+
+  /** Downloads the data behind the open tab as CSV. */
+  const exportCsv = () => {
+    const rows: Record<string, unknown>[] =
+      activeTab === "team" ? teamPerformanceData : activeTab === "time" ? timeTrackingLogs : projectPerformance;
+    if (!rows.length) {
+      toast.info("There is no data to export for this view.");
       return;
     }
-    setIsLoading(true);
-    fetch(`${API_URL}/reports/dashboard?range=${encodeURIComponent(dateRange)}`, {
-      headers: getAuthHeaders(),
-    })
-      .then(res => res.json())
-      .then(data => {
-        if (data) {
-          if (data.velocityData) setVelocityData(data.velocityData);
-          if (data.workloadData) setWorkloadData(data.workloadData);
-          if (data.projectPerformance) setProjectPerformance(data.projectPerformance);
-          if (data.teamPerformanceData) setTeamPerformanceData(data.teamPerformanceData);
-          if (data.kpis) setKpis(data.kpis);
-          if (data.timeTrackingLogs) setTimeTrackingLogs(data.timeTrackingLogs);
-        }
-      })
-      .catch(console.error)
-      .finally(() => setIsLoading(false));
-  }, [dateRange, canViewReports]);
+    const headers = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+    const cell = (value: unknown) => {
+      const raw = value == null ? "" : String(value);
+      // Spreadsheet apps can interpret user-entered text as a formula.
+      const text = typeof value === "string" && /^[\s]*[=+@-]|^[\t\r\n]/.test(raw) ? "'" + raw : raw;
+      return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+    };
+    const csv = [headers.join(","), ...rows.map((r) => headers.map((h) => cell(r[h])).join(","))].join("\n");
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `report-${activeTab}-${dateRange.toLowerCase().replace(/\s+/g, "-")}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
 
   if (!wsLoading && !canViewReports) {
     return (
@@ -90,8 +193,8 @@ export default function ReportsView() {
   return (
     <div className="flex w-full h-full min-h-0 flex-col bg-transparent overflow-hidden">
       {/* Header */}
-      <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-gray-200/80 bg-white px-6 z-10">
-        <div className="flex items-center gap-4">
+      <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200/80 bg-white px-4 py-2 sm:px-6 z-10">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-4">
           <h1 className="text-[17px] font-black tracking-tight text-gray-900">
             Analytics & Reports
           </h1>
@@ -139,7 +242,7 @@ export default function ReportsView() {
                     <button
                       key={range}
                       onClick={() => {
-                        setDateRange(range);
+                        changeRange(range);
                         setIsDateDropdownOpen(false);
                       }}
                       className={`text-left px-4 py-2 text-[12px] font-semibold transition-colors hover:bg-gray-50 ${
@@ -153,11 +256,12 @@ export default function ReportsView() {
               </>
             )}
           </div>
-          <button className="flex h-9 items-center justify-center gap-2 rounded-xl border border-gray-200 bg-white px-4 text-[13px] font-bold text-gray-700 transition-all hover:bg-gray-50 shadow-sm">
-            <Filter size={15} />
-            <span>Filter</span>
-          </button>
-          <button className="flex h-9 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-bold text-white transition-all hover:bg-indigo-700 shadow-sm">
+          <button
+            onClick={exportCsv}
+            disabled={isLoading || Boolean(loadError)}
+            aria-disabled={isLoading || Boolean(loadError)}
+            className="flex h-9 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-bold text-white transition-all hover:bg-indigo-700 shadow-sm"
+          >
             <Download size={15} strokeWidth={2.5} />
             <span>Export CSV</span>
           </button>
@@ -166,9 +270,13 @@ export default function ReportsView() {
 
       {/* Main Content */}
       <main className={`flex-1 overflow-y-auto bg-[#FAFBFC] transition-opacity duration-200 ${isLoading ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
-        <div className="py-4 px-6 space-y-4 w-full">
+        <div className="py-4 px-4 sm:px-6 space-y-4 w-full">
+          {isLoading && <p role="status" className="text-sm text-gray-500">Loading reports…</p>}
+          {loadError && (
+            <ErrorState message={loadError} onRetry={retry} className="rounded-2xl border border-gray-200/80 bg-white" />
+          )}
           
-          {activeTab === "overview" && (
+          {!isLoading && !loadError && activeTab === "overview" && (
             <div className="flex flex-col 2xl:flex-row gap-6">
               <div className="flex-1 space-y-4 min-w-0">
                 {/* KPI Cards */}
@@ -186,10 +294,7 @@ export default function ReportsView() {
               <div className="text-xl font-black text-gray-900 tracking-tight">
                 {kpis.tasksCompleted}
               </div>
-              <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-emerald-600">
-                <TrendingUp size={12} className={kpis.tasksCompletedTrend?.startsWith('-') ? "rotate-180 text-rose-500" : "text-emerald-500"} />
-                <span className={kpis.tasksCompletedTrend?.startsWith('-') ? "text-rose-600" : "text-emerald-600"}>{kpis.tasksCompletedTrend || '+0% from previous period'}</span>
-              </div>
+              <TrendLine text={kpis.tasksCompletedTrend} better={completedBetter} />
             </div>
 
             <div className="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-xs relative overflow-hidden">
@@ -203,12 +308,13 @@ export default function ReportsView() {
                 Avg. Completion Time
               </div>
               <div className="text-xl font-black text-gray-900 tracking-tight">
-                {kpis.avgCompletionDays || '0.0'} <span className="text-[13px] text-gray-500 font-semibold">days</span>
+                {kpis.avgCompletionDays ?? "—"}{" "}
+                {kpis.avgCompletionDays != null && <span className="text-[13px] text-gray-500 font-semibold">days</span>}
               </div>
-              <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-emerald-600">
-                <TrendingUp size={12} className={kpis.avgCompletionTrend?.startsWith('+') ? "rotate-180 text-rose-500" : "text-emerald-500"} />
-                <span className={kpis.avgCompletionTrend?.startsWith('+') ? "text-rose-600" : "text-emerald-600"}>{kpis.avgCompletionTrend || '-0.0 days'}</span>
-              </div>
+              <TrendLine
+                text={kpis.avgCompletionDays == null ? "Nothing completed in this period" : kpis.avgCompletionTrend}
+                better={avgBetter}
+              />
             </div>
 
             <div className="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-xs relative overflow-hidden">
@@ -224,31 +330,23 @@ export default function ReportsView() {
               <div className="text-xl font-black text-gray-900 tracking-tight">
                 {kpis.overdueTasks}
               </div>
-              <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-emerald-600">
-                <TrendingUp size={12} className={kpis.overdueTasksTrend?.startsWith('+') ? "rotate-180 text-rose-500" : "text-emerald-500"} />
-                <span className={kpis.overdueTasksTrend?.startsWith('+') ? "text-rose-600" : "text-emerald-600"}>{kpis.overdueTasksTrend || '-0% from previous period'}</span>
-              </div>
+              <TrendLine text={kpis.overdueTasksTrend} better={overdueBetter} />
             </div>
 
             <div className="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-xs relative overflow-hidden">
               <div className="absolute top-0 right-0 p-4 opacity-10">
-                <Users size={32} className="text-indigo-500" />
+                <Percent size={32} className="text-indigo-500" />
               </div>
               <div className="flex items-center gap-1.5 text-[11px] font-bold text-gray-500 mb-1">
                 <div className="flex h-5 w-5 items-center justify-center rounded-md bg-indigo-50 text-indigo-600">
-                  <Users size={12} />
+                  <Percent size={12} />
                 </div>
-                Team Utilization
+                Completion Rate
               </div>
               <div className="text-xl font-black text-gray-900 tracking-tight">
-                {kpis.teamUtilization || 0}<span className="text-[13px] text-gray-500 font-semibold">%</span>
+                {kpis.completionRate ?? 0}<span className="text-[13px] text-gray-500 font-semibold">%</span>
               </div>
-              <div className="mt-1 flex items-center gap-1 text-[10px] font-bold text-emerald-600">
-                <span className={`h-1.5 w-1.5 rounded-full ${(kpis.teamUtilization || 0) > 90 ? "bg-rose-500" : (kpis.teamUtilization || 0) < 50 ? "bg-amber-500" : "bg-emerald-500"}`}></span>
-                <span className={(kpis.teamUtilization || 0) > 90 ? "text-rose-600" : (kpis.teamUtilization || 0) < 50 ? "text-amber-600" : "text-emerald-600"}>
-                  {(kpis.teamUtilization || 0) > 90 ? "Overloaded" : (kpis.teamUtilization || 0) < 50 ? "Underutilized" : "Optimal range"}
-                </span>
-              </div>
+              <TrendLine text="of this period's tasks are done" better={null} />
             </div>
           </div>
 
@@ -260,18 +358,18 @@ export default function ReportsView() {
               <div className="mb-4 flex items-center justify-between">
                 <div>
                   <h3 className="text-[14px] font-extrabold text-gray-900">Sprint Velocity</h3>
-                  <p className="text-[12px] font-medium text-gray-500 mt-0.5">Completed vs Planned story points</p>
+                  <p className="text-[12px] font-medium text-gray-500 mt-0.5">Completed vs planned tasks per sprint</p>
                 </div>
-                <button className="p-1.5 text-gray-400 hover:text-gray-600 rounded-md hover:bg-gray-50">
-                  <MoreVertical size={14} />
-                </button>
               </div>
               <div className="h-[180px] w-full">
+                {velocityData.length === 0 ? (
+                  <EmptyChart text="No sprints in this period. Velocity appears once sprints have tasks." />
+                ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={velocityData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
                     <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} dy={10} />
-                    <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} />
+                    <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} allowDecimals={false} />
                     <Tooltip 
                       contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
                       itemStyle={{ fontSize: '13px', fontWeight: 600 }}
@@ -281,6 +379,7 @@ export default function ReportsView() {
                     <Line type="monotone" dataKey="planned" name="Planned" stroke="#94A3B8" strokeWidth={3} strokeDasharray="5 5" />
                   </LineChart>
                 </ResponsiveContainer>
+                )}
               </div>
             </div>
 
@@ -291,16 +390,16 @@ export default function ReportsView() {
                   <h3 className="text-[14px] font-extrabold text-gray-900">Team Workload</h3>
                   <p className="text-[12px] font-medium text-gray-500 mt-0.5">Active tasks per member</p>
                 </div>
-                <button className="p-1.5 text-gray-400 hover:text-gray-600 rounded-md hover:bg-gray-50">
-                  <MoreVertical size={14} />
-                </button>
               </div>
               <div className="h-[180px] w-full">
+                {workloadData.length === 0 ? (
+                  <EmptyChart text="Nobody has open tasks assigned right now." />
+                ) : (
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={workloadData} margin={{ top: 5, right: 10, left: -20, bottom: 0 }}>
                     <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#E5E7EB" />
                     <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} dy={10} />
-                    <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} />
+                    <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: '#6B7280' }} allowDecimals={false} />
                     <Tooltip 
                       cursor={{ fill: '#F3F4F6' }}
                       contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }}
@@ -308,6 +407,7 @@ export default function ReportsView() {
                     <Bar dataKey="tasks" name="Active Tasks" fill="#0EA5E9" radius={[4, 4, 0, 0]} barSize={40} />
                   </BarChart>
                 </ResponsiveContainer>
+                )}
               </div>
             </div>
 
@@ -320,9 +420,9 @@ export default function ReportsView() {
                 <BarChart3 size={16} className="text-gray-400" />
                 Project Performance
               </h3>
-              <button className="text-[12px] font-bold text-indigo-600 hover:text-indigo-700">
-                View Details
-              </button>
+              <Link href="/projects" className="text-[12px] font-bold text-indigo-600 hover:text-indigo-700">
+                Open projects
+              </Link>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
@@ -332,20 +432,28 @@ export default function ReportsView() {
                     <th className="px-5 py-2 font-extrabold">Status</th>
                     <th className="px-5 py-2 font-extrabold w-1/3">Progress</th>
                     <th className="px-5 py-2 font-extrabold">Tasks Completed</th>
-                    <th className="px-5 py-2 font-extrabold text-right">Health</th>
+                    <th className="px-5 py-2 font-extrabold text-right">Overdue</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
+                  {projectPerformance.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-5 py-6 text-center text-[12px] font-medium text-gray-400">
+                        No projects in this workspace yet.
+                      </td>
+                    </tr>
+                  )}
                   {projectPerformance.map((project) => (
                     <tr key={project.id} className="hover:bg-gray-50 transition-colors">
                       <td className="px-5 py-2.5">
-                        <span className="text-[13px] font-bold text-gray-900">{project.name}</span>
+                        <span className="block max-w-[260px] truncate text-[13px] font-bold text-gray-900" title={project.name}>{project.name}</span>
                       </td>
                       <td className="px-5 py-2.5">
-                        <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold ${
+                        <span className={`inline-flex items-center whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-bold ${
                           project.status === "On Track" ? "bg-emerald-100 text-emerald-700" :
                           project.status === "At Risk" ? "bg-rose-100 text-rose-700" :
-                          "bg-indigo-100 text-indigo-700"
+                          project.status === "Completed" ? "bg-indigo-100 text-indigo-700" :
+                          "bg-gray-100 text-gray-600"
                         }`}>
                           {project.status}
                         </span>
@@ -361,16 +469,12 @@ export default function ReportsView() {
                           <span className="text-[11px] font-bold text-gray-500 w-8">{project.progress}%</span>
                         </div>
                       </td>
-                      <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-700">
-                        {project.tasksCount || project.budget}
+                      <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-700 whitespace-nowrap">
+                        {project.tasksCount}
                       </td>
                       <td className="px-5 py-2.5 text-right">
-                        <span className={`text-[12px] font-bold ${
-                          project.health === "Excellent" ? "text-indigo-600" :
-                          project.health === "Good" ? "text-emerald-600" :
-                          "text-rose-600"
-                        }`}>
-                          {project.health}
+                        <span className={`text-[12px] font-bold ${project.overdue > 0 ? "text-rose-600" : "text-gray-400"}`}>
+                          {project.overdue > 0 ? `${project.overdue} overdue` : "None"}
                         </span>
                       </td>
                     </tr>
@@ -384,52 +488,23 @@ export default function ReportsView() {
               {/* Right Sidebar Widgets */}
               <div className="w-full 2xl:w-[320px] shrink-0 space-y-4">
                 
-                {/* Actions Widget */}
+                {/* Summary from this period's numbers */}
                 <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-xs">
-                  <h3 className="text-[14px] font-extrabold text-gray-900 mb-4">Quick Actions</h3>
-                  <div className="space-y-2">
-                    <button className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-gray-50 text-[13px] font-bold text-gray-700 transition-colors">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-50 text-indigo-600">
-                        <Download size={14} />
-                      </div>
-                      Export PDF Report
-                    </button>
-                    <button className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-gray-50 text-[13px] font-bold text-gray-700 transition-colors">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-emerald-50 text-emerald-600">
-                        <CalendarIcon size={14} />
-                      </div>
-                      Schedule Weekly Delivery
-                    </button>
-                    <button className="w-full flex items-center gap-3 px-3 py-2 rounded-xl hover:bg-gray-50 text-[13px] font-bold text-gray-700 transition-colors">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-50 text-amber-600">
-                        <Filter size={14} />
-                      </div>
-                      Create Custom View
-                    </button>
-                  </div>
-                </div>
-
-                {/* Insights Widget */}
-                <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-xs">
-                  <h3 className="text-[14px] font-extrabold text-gray-900 mb-4">AI Insights</h3>
+                  <h3 className="text-[14px] font-extrabold text-gray-900 mb-4">Summary ({dateRange})</h3>
                   <div className="space-y-4">
-                    <div className="rounded-xl bg-indigo-50/50 border border-indigo-100/50 p-4 relative overflow-hidden">
-                      <div className="absolute top-0 right-0 p-3 opacity-20">
-                        <TrendingUp size={32} className="text-indigo-600" />
-                      </div>
-                      <h4 className="text-[12px] font-black text-indigo-900 mb-1 relative z-10">Consistent Delivery</h4>
-                      <p className="text-[11px] font-medium text-indigo-700/80 leading-relaxed relative z-10">
-                        Sprint 8 maintained high velocity. Team is stabilizing around 75 story points per sprint.
+                    <div className="rounded-xl bg-indigo-50/50 border border-indigo-100/50 p-4">
+                      <h4 className="text-[12px] font-black text-indigo-900 mb-1">Delivery</h4>
+                      <p className="text-[11px] font-medium text-indigo-700/80 leading-relaxed">
+                        {kpis.tasksCompleted} task{kpis.tasksCompleted === 1 ? "" : "s"} completed
+                        {kpis.tasksCompletedTrend ? ` (${kpis.tasksCompletedTrend})` : ""}.
                       </p>
                     </div>
-                    
-                    <div className="rounded-xl bg-emerald-50/50 border border-emerald-100/50 p-4 relative overflow-hidden">
-                      <div className="absolute top-0 right-0 p-3 opacity-20">
-                        <CheckCircle2 size={32} className="text-emerald-600" />
-                      </div>
-                      <h4 className="text-[12px] font-black text-emerald-900 mb-1 relative z-10">Balanced Workload</h4>
-                      <p className="text-[11px] font-medium text-emerald-700/80 leading-relaxed relative z-10">
-                        Workload distribution has improved. Neha has taken on additional QA tasks, relieving bottlenecks.
+                    <div className={`rounded-xl p-4 border ${kpis.overdueTasks > 0 ? "bg-rose-50/50 border-rose-100/50" : "bg-emerald-50/50 border-emerald-100/50"}`}>
+                      <h4 className={`text-[12px] font-black mb-1 ${kpis.overdueTasks > 0 ? "text-rose-900" : "text-emerald-900"}`}>Deadlines</h4>
+                      <p className={`text-[11px] font-medium leading-relaxed ${kpis.overdueTasks > 0 ? "text-rose-700/80" : "text-emerald-700/80"}`}>
+                        {kpis.overdueTasks > 0
+                          ? `${kpis.overdueTasks} open task${kpis.overdueTasks === 1 ? " is" : "s are"} past due.`
+                          : "No open tasks are past their due date."}
                       </p>
                     </div>
                   </div>
@@ -439,7 +514,7 @@ export default function ReportsView() {
             </div>
           )}
 
-          {activeTab === "team" && (
+          {!isLoading && !loadError && activeTab === "team" && (
             <div className="rounded-2xl border border-gray-200/80 bg-white shadow-xs overflow-hidden">
               <div className="px-5 py-3 border-b border-gray-200/80 flex items-center justify-between">
                 <h3 className="text-[14px] font-extrabold text-gray-900 flex items-center gap-2">
@@ -453,37 +528,24 @@ export default function ReportsView() {
                     <tr className="bg-gray-50 border-b border-gray-200/80 text-[10px] font-extrabold text-gray-500 uppercase tracking-wider">
                       <th className="px-5 py-2 font-extrabold">Team Member</th>
                       <th className="px-5 py-2 font-extrabold">Role</th>
-                      <th className="px-5 py-2 font-extrabold">Active Tasks</th>
-                      <th className="px-5 py-2 font-extrabold w-1/3">Capacity</th>
-                      <th className="px-5 py-2 font-extrabold text-right">Status</th>
+                      <th className="px-5 py-2 font-extrabold">Open Tasks</th>
+                      <th className="px-5 py-2 font-extrabold text-right">Completed</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
+                    {teamPerformanceData.length === 0 && (
+                      <tr>
+                        <td colSpan={4} className="px-5 py-6 text-center text-[12px] font-medium text-gray-400">
+                          No assigned tasks in this period.
+                        </td>
+                      </tr>
+                    )}
                     {teamPerformanceData.map((member) => (
                       <tr key={member.id} className="hover:bg-gray-50 transition-colors">
                         <td className="px-5 py-2.5 text-[13px] font-bold text-gray-900">{member.name}</td>
                         <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-500">{member.role}</td>
                         <td className="px-5 py-2.5 text-[12px] font-bold text-gray-900">{member.tasks}</td>
-                        <td className="px-5 py-2.5">
-                          <div className="flex items-center gap-3">
-                            <div className="h-1.5 w-full rounded-full bg-gray-100 overflow-hidden flex-1">
-                              <div 
-                                className={`h-full rounded-full ${member.capacity > 100 ? "bg-rose-500" : member.capacity < 70 ? "bg-emerald-500" : "bg-indigo-500"}`} 
-                                style={{ width: `${Math.min(member.capacity, 100)}%` }}
-                              ></div>
-                            </div>
-                            <span className="text-[11px] font-bold text-gray-500 w-8">{member.capacity}%</span>
-                          </div>
-                        </td>
-                        <td className="px-5 py-2.5 text-right">
-                          <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-bold ${
-                            member.status === "Optimal" ? "bg-indigo-100 text-indigo-700" :
-                            member.status === "Overloaded" ? "bg-rose-100 text-rose-700" :
-                            "bg-emerald-100 text-emerald-700"
-                          }`}>
-                            {member.status}
-                          </span>
-                        </td>
+                        <td className="px-5 py-2.5 text-right text-[12px] font-bold text-emerald-700">{member.completed}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -492,7 +554,7 @@ export default function ReportsView() {
             </div>
           )}
 
-          {activeTab === "time" && (
+          {!isLoading && !loadError && activeTab === "time" && (
             <div className="rounded-2xl border border-gray-200/80 bg-white shadow-xs overflow-hidden">
               <div className="px-5 py-3 border-b border-gray-200/80 flex items-center justify-between">
                 <h3 className="text-[14px] font-extrabold text-gray-900 flex items-center gap-2">
@@ -512,9 +574,18 @@ export default function ReportsView() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-gray-100">
+                    {timeTrackingLogs.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-5 py-6 text-center text-[12px] font-medium text-gray-400">
+                          No time was logged in this period.
+                        </td>
+                      </tr>
+                    )}
                     {timeTrackingLogs.map((log) => (
                       <tr key={log.id} className="hover:bg-gray-50 transition-colors">
-                        <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-500">{log.date}</td>
+                        <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-500 whitespace-nowrap">
+                          {new Date(log.date).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}
+                        </td>
                         <td className="px-5 py-2.5 text-[13px] font-bold text-gray-900">{log.project}</td>
                         <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-700">{log.task}</td>
                         <td className="px-5 py-2.5 text-[12px] font-bold text-gray-900">{log.member}</td>

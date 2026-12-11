@@ -1,21 +1,76 @@
-import { Controller, Get, Req, UseGuards, Headers, Query } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
+import { Controller, Get, Req, UseGuards, Query } from '@nestjs/common';
 import { DashboardService } from './dashboard.service.js';
+import { Throttle } from '@nestjs/throttler';
+import { UserThrottlerGuard } from '../common/user-throttler.guard.js';
 import { AuthGuard } from '../auth/auth.guard.js';
+import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
+import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
+import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
+import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
 
 @Controller('dashboard')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, WorkspaceGuard)
 export class DashboardController {
   constructor(private readonly dashboardService: DashboardService) {}
 
+  /** `tzOffset`: viewer's minutes ahead of UTC (-new Date().getTimezoneOffset()). */
   @Get()
-  async getDashboardData(
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
-    @Query('workspaceId') wsIdQuery?: string,
+  @UseGuards(UserThrottlerGuard)
+  @Throttle({ default: { limit: 180, ttl: 60_000 } })
+  @RequireWorkspace()
+  getDashboardData(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Query('tzOffset') tzOffset?: string,
+    @Query('roadmap') roadmap?: string,
+    @Query('calendar') calendar?: string,
   ) {
-    const userId = req.user.sub;
-    const rawWsId = wsIdHeader || wsIdQuery;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    return this.dashboardService.getDashboardData(userId, workspaceId);
+    return this.dashboardService.getDashboardData(
+      req.user.sub,
+      workspace,
+      Number(tzOffset) || 0,
+      roadmap === 'paged',
+      calendar === 'day',
+    );
+  }
+
+  @Get('roadmap')
+  @RequireWorkspace()
+  getRoadmap(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Query('q') query?: string,
+    @Query('column') column?: string,
+    @Query('cursor') cursor?: string,
+    @Query('limit') limit?: string,
+  ) {
+    return this.dashboardService.getRoadmap(
+      req.user.sub,
+      workspace.id,
+      query,
+      column,
+      cursor,
+      limit === undefined ? undefined : Number(limit),
+    );
+  }
+  @Get('calendar')
+  @RequireWorkspace()
+  getCalendarDay(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Query('day') day: string,
+    @Query('tzOffset') tzOffset?: string,
+    @Query('endOffset') endOffset?: string,
+    @Query('cursor') cursor?: string,
+  ) {
+    return this.dashboardService.getCalendarDay(
+      req.user.sub,
+      workspace,
+      day,
+      Number(tzOffset ?? 0),
+      Number(endOffset ?? tzOffset ?? 0),
+      cursor,
+    );
   }
 }

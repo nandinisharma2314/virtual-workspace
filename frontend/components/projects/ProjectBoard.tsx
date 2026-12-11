@@ -1,72 +1,34 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import Avatar from "@/components/Avatar";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { toast } from "@/lib/toast";
 import {
-  Plus,
-  MoreVertical,
-  Calendar,
-  CheckCircle2,
-  X,
-  CheckSquare
-} from "lucide-react";
-
-interface Task {
-  id: number;
-  title: string;
-  description?: string;
-  status: string;
-  priority?: string;
-  projectId?: number;
-  assigneeName?: string;
-  createdAt?: string;
-}
-
-const COLUMN_DEFS = [
-  { id: "todo", title: "To Do", dotClass: "bg-gray-400" },
-  { id: "in-progress", title: "In Progress", dotClass: "bg-blue-600" },
-  { id: "review", title: "In Review", dotClass: "bg-amber-500" },
-  { id: "done", title: "Done", dotClass: "bg-emerald-500" },
-];
+  TASK_STATUSES,
+  TaskStatus,
+  formatDueDate,
+  normalizeTaskStatus,
+  updateTaskStatus,
+  useProjectTasks,
+} from "@/lib/tasks";
+import CardDetailModal from "@/components/boards/CardDetailModal";
+import { Plus, Calendar, CheckCircle2, X, CheckSquare } from "lucide-react";
 
 export default function ProjectBoard({ projectId }: { projectId?: string }) {
-  const { currentWorkspace, can } = useWorkspace();
-  const canCreateTask = Boolean(currentWorkspace?.isOwner) || can("tasks:create");
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { can } = useWorkspace();
+  const canCreateTask = can("tasks:create");
+  const canMoveTasks = can("tasks:edit_all") || can("tasks:edit_assigned");
+  const { tasks, setTasks, loading, error, reload } = useProjectTasks(projectId);
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
-  const [targetStatus, setTargetStatus] = useState("todo");
+  const [targetStatus, setTargetStatus] = useState<TaskStatus>("todo");
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newPriority, setNewPriority] = useState("medium");
   const [submitting, setSubmitting] = useState(false);
-
-  const fetchTasks = async () => {
-    try {
-      const res = await fetch(`${API_URL}/tasks`, {
-        headers: getAuthHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        if (Array.isArray(data)) {
-          const filtered = projectId
-            ? data.filter((t) => String(t.projectId) === String(projectId))
-            : data;
-          setTasks(filtered);
-        }
-      }
-    } catch (err) {
-      console.error("Failed to fetch tasks:", err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchTasks();
-  }, [projectId]);
+  const [openTaskId, setOpenTaskId] = useState<number | null>(null);
+  const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
 
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -74,7 +36,6 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
 
     setSubmitting(true);
     try {
-      const wsId = getActiveWorkspaceId();
       const res = await fetch(`${API_URL}/tasks`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
@@ -84,24 +45,37 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
           status: targetStatus,
           priority: newPriority,
           projectId: projectId ? parseInt(projectId, 10) : undefined,
-          workspaceId: wsId || undefined,
         }),
       });
-
-      if (res.ok) {
-        setNewTitle("");
-        setNewDescription("");
-        setIsAddModalOpen(false);
-        fetchTasks();
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The task could not be created"));
+        return;
       }
+      setNewTitle("");
+      setNewDescription("");
+      setIsAddModalOpen(false);
+      reload();
     } catch (err) {
       console.error("Failed to create task:", err);
+      toast.error("The task could not be created");
     } finally {
       setSubmitting(false);
     }
   };
 
-  const openAddTask = (status: string) => {
+  const moveTask = async (taskId: number, status: TaskStatus) => {
+    const task = tasks.find((t) => t.id === taskId);
+    if (!task || normalizeTaskStatus(task.status) === status) return;
+    const previous = task.status;
+    setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status } : t)));
+    const failure = await updateTaskStatus(taskId, status);
+    if (failure) {
+      setTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: previous } : t)));
+      toast.error(failure);
+    }
+  };
+
+  const openAddTask = (status: TaskStatus) => {
     if (!canCreateTask) return;
     setTargetStatus(status);
     setIsAddModalOpen(true);
@@ -111,7 +85,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
     <div className="flex-1 min-h-0 flex flex-col bg-[#FAFBFC] overflow-hidden select-none w-full">
       {/* Board Toolbar */}
       <div className="h-12 border-b border-gray-100 px-5 bg-white flex items-center justify-between shrink-0">
-        {canCreateTask && (
+        {canCreateTask ? (
           <button
             onClick={() => openAddTask("todo")}
             className="flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-white px-3 py-1.5 text-[11.5px] font-bold text-indigo-600 shadow-sm hover:bg-indigo-50 transition-colors"
@@ -119,80 +93,92 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
             <Plus size={14} strokeWidth={2.5} />
             Add Task
           </button>
+        ) : (
+          <span />
         )}
+        {canMoveTasks && <span className="hidden sm:inline text-[11.5px] font-medium text-gray-400">Drag cards between columns to change their status</span>}
       </div>
 
       {loading ? (
         <div className="flex-1 flex justify-center items-center">
           <div className="h-7 w-7 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
         </div>
+      ) : error ? (
+        <div className="flex-1 flex items-center justify-center p-6 text-center text-sm font-semibold text-gray-500">{error}</div>
       ) : (
-        <div className="flex-1 min-h-0 p-3.5 sm:p-5 grid grid-cols-4 gap-4 overflow-hidden">
-          {COLUMN_DEFS.map((col) => {
-            const colTasks = tasks.filter((t) => t.status === col.id);
+        <div className="flex-1 min-h-0 p-3.5 sm:p-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 overflow-y-auto xl:overflow-hidden">
+          {TASK_STATUSES.map((col) => {
+            const colTasks = tasks.filter((t) => normalizeTaskStatus(t.status) === col.id);
             return (
               <div
                 key={col.id}
-                className="flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-[#F4F6F8]/60 p-2.5 sm:p-3 shadow-2xs overflow-hidden h-full min-h-0"
+                onDragOver={(e) => {
+                  if (draggedTaskId !== null) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (draggedTaskId !== null) moveTask(draggedTaskId, col.id);
+                  setDraggedTaskId(null);
+                }}
+                className="flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-[#F4F6F8]/60 p-2.5 sm:p-3 shadow-2xs overflow-hidden min-h-[240px] xl:h-full xl:min-h-0"
               >
                 {/* Column Header */}
                 <div className="flex items-center justify-between shrink-0 mb-2 px-1">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${col.dotClass}`} />
-                    <h3 className="text-[13.5px] font-black text-gray-900 truncate">
-                      {col.title}
-                    </h3>
-                    <span className="text-[12px] font-bold text-gray-400 ml-0.5">
-                      {colTasks.length}
-                    </span>
+                    <h3 className="text-[13.5px] font-black text-gray-900 truncate">{col.label}</h3>
+                    <span className="text-[12px] font-bold text-gray-400 ml-0.5">{colTasks.length}</span>
                   </div>
                   {canCreateTask && (
-                    <div className="flex items-center gap-1 text-gray-400">
-                      <button
-                        onClick={() => openAddTask(col.id)}
-                        className="p-1 hover:text-gray-700 rounded-lg hover:bg-gray-200/50 transition-colors"
-                        title="Add task to column"
-                      >
-                        <Plus size={15} strokeWidth={2.4} />
-                      </button>
-                    </div>
+                    <button
+                      onClick={() => openAddTask(col.id)}
+                      className="p-1 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-200/50 transition-colors"
+                      title="Add task to column"
+                      aria-label={`Add task to ${col.label}`}
+                    >
+                      <Plus size={15} strokeWidth={2.4} />
+                    </button>
                   )}
                 </div>
 
                 {/* Column Tasks Container */}
-                <div className="flex-1 min-h-0 overflow-y-auto space-y-2 p-0.5 [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
+                <div className="flex-1 min-h-0 overflow-y-auto space-y-2 p-0.5">
                   {colTasks.length > 0 ? (
                     colTasks.map((task) => (
                       <div
                         key={task.id}
-                        className="group relative rounded-xl border border-gray-200/90 bg-white p-2.5 shadow-2xs hover:shadow-sm hover:border-gray-300 transition-all shrink-0 flex flex-col justify-between gap-2 cursor-pointer"
+                        role="button"
+                        tabIndex={0}
+                        draggable={canMoveTasks}
+                        onDragStart={() => setDraggedTaskId(task.id)}
+                        onDragEnd={() => setDraggedTaskId(null)}
+                        onClick={() => setOpenTaskId(task.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            setOpenTaskId(task.id);
+                          }
+                        }}
+                        className={`group relative rounded-xl border border-gray-200/90 bg-white p-2.5 shadow-2xs hover:shadow-sm hover:border-gray-300 transition-all shrink-0 flex flex-col justify-between gap-2 cursor-pointer ${draggedTaskId === task.id ? "opacity-50" : ""}`}
                       >
-                        {/* Title Row */}
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex items-start gap-1.5 min-w-0 flex-1">
-                            {col.id === "done" && (
-                              <CheckCircle2 size={16} className="text-emerald-500 shrink-0 mt-0.5" strokeWidth={2.5} />
-                            )}
-                            <h4 className="text-[12.5px] font-bold text-[#111827] leading-snug line-clamp-2">
-                              {task.title}
-                            </h4>
-                          </div>
+                        <div className="flex items-start gap-1.5 min-w-0">
+                          {col.id === "done" && (
+                            <CheckCircle2 size={16} className="text-emerald-500 shrink-0 mt-0.5" strokeWidth={2.5} />
+                          )}
+                          <h4 className="text-[12.5px] font-bold text-[#111827] leading-snug line-clamp-2">{task.title}</h4>
                         </div>
 
-                        {task.description && (
-                          <p className="text-[11.5px] text-gray-500 line-clamp-2">
-                            {task.description}
-                          </p>
-                        )}
+                        {task.description && <p className="text-[11.5px] text-gray-500 line-clamp-2">{task.description}</p>}
 
-                        {/* Priority Badge */}
                         {task.priority && (
                           <div className="flex items-center">
                             <span
                               className={`px-2 py-0.5 rounded-md text-[10.5px] font-extrabold tracking-wide uppercase ${
-                                task.priority === "urgent" ? "bg-rose-50 text-rose-700" :
-                                task.priority === "high" ? "bg-amber-50 text-amber-700" :
-                                "bg-blue-50 text-blue-700"
+                                task.priority === "urgent"
+                                  ? "bg-rose-50 text-rose-700"
+                                  : task.priority === "high"
+                                    ? "bg-amber-50 text-amber-700"
+                                    : "bg-blue-50 text-blue-700"
                               }`}
                             >
                               {task.priority}
@@ -200,18 +186,23 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                           </div>
                         )}
 
-                        {/* Card Footer */}
                         <div className="flex items-center justify-between pt-1 border-t border-gray-100 text-gray-400 text-[11px] font-semibold">
                           <div className="flex items-center gap-1.5 text-gray-700 font-bold truncate">
-                            <Avatar name={task.assigneeName || "User"} size={20} />
-                            <span className="truncate">{task.assigneeName || "Assigned"}</span>
+                            {task.assigneeName ? (
+                              <>
+                                <Avatar name={task.assigneeName} avatar={task.assigneeAvatar ?? undefined} size={20} />
+                                <span className="truncate">{task.assigneeName}</span>
+                              </>
+                            ) : (
+                              <span className="text-gray-400 font-semibold">Unassigned</span>
+                            )}
                           </div>
-                          <div className="flex items-center gap-1">
-                            <Calendar size={12} strokeWidth={2.2} />
-                            <span>
-                              {task.createdAt ? new Date(task.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ""}
-                            </span>
-                          </div>
+                          {task.dueDate && (
+                            <div className="flex items-center gap-1" title="Due date">
+                              <Calendar size={12} strokeWidth={2.2} />
+                              <span>{formatDueDate(task.dueDate)}</span>
+                            </div>
+                          )}
                         </div>
                       </div>
                     ))
@@ -223,7 +214,6 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                   )}
                 </div>
 
-                {/* Add Task Button at Bottom */}
                 {canCreateTask && (
                   <div className="shrink-0 pt-1">
                     <button
@@ -241,6 +231,13 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
         </div>
       )}
 
+      <CardDetailModal
+        taskId={openTaskId}
+        isOpen={openTaskId !== null}
+        onClose={() => setOpenTaskId(null)}
+        onTaskUpdated={reload}
+      />
+
       {/* Add Task Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
@@ -250,18 +247,19 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
               <button
                 onClick={() => setIsAddModalOpen(false)}
                 className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
+                aria-label="Close"
               >
                 <X size={18} />
               </button>
             </div>
             <form onSubmit={handleCreateTask} className="p-5 space-y-4">
               <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
-                  Task Title
-                </label>
+                <label htmlFor="project-task-title" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Task Title</label>
                 <input
+                  id="project-task-title"
                   type="text"
                   required
+                  maxLength={255}
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="e.g. Implement user authentication"
@@ -270,10 +268,9 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
-                  Description
-                </label>
+                <label htmlFor="project-task-description" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Description</label>
                 <textarea
+                  id="project-task-description"
                   value={newDescription}
                   onChange={(e) => setNewDescription(e.target.value)}
                   placeholder="Task description or acceptance criteria..."
@@ -284,25 +281,22 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
-                    Column / Status
-                  </label>
+                  <label htmlFor="project-task-status" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Status</label>
                   <select
+                    id="project-task-status"
                     value={targetStatus}
-                    onChange={(e) => setTargetStatus(e.target.value)}
+                    onChange={(e) => setTargetStatus(e.target.value as TaskStatus)}
                     className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
                   >
-                    <option value="todo">To Do</option>
-                    <option value="in-progress">In Progress</option>
-                    <option value="review">In Review</option>
-                    <option value="done">Done</option>
+                    {TASK_STATUSES.map((s) => (
+                      <option key={s.id} value={s.id}>{s.label}</option>
+                    ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
-                    Priority
-                  </label>
+                  <label htmlFor="project-task-priority" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Priority</label>
                   <select
+                    id="project-task-priority"
                     value={newPriority}
                     onChange={(e) => setNewPriority(e.target.value)}
                     className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"

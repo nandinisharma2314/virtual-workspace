@@ -1,0 +1,17 @@
+# Only the source goes into the build: dependencies are installed and the API is built in the image.
+node_modules
+dist
+coverage
+uploads
+*.tsbuildinfo
+npm-debug.log*
+.DS_Store
+.git
+.vscode
+# Local secrets (database, storage and mail credentials) never belong in an image;
+# the container gets its settings from the environment at run time.
+.env
+.env.*
+!.env.example
+Dockerfile
+.dockerignore

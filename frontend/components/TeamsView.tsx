@@ -1,107 +1,138 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import Link from "next/link";
-import { Search, Plus, Filter, MoreVertical, Mail, Phone, Calendar, User, Edit2, Trash2, X, Copy, Check } from "lucide-react";
+import { Search, Plus, MoreVertical, Mail, User, Edit2, Trash2, X, Copy, Check } from "lucide-react";
 import Avatar from "@/components/Avatar";
-import { avatarColors } from "@/lib/uiConstants";
-import { API_URL, getActiveWorkspaceId, getAuthHeaders } from "@/lib/apis";
+import { API_URL, NETWORK_ERROR_MESSAGE, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { toast } from "@/lib/toast";
+import ErrorState from "@/components/ErrorState";
 
-const initialMembers: any[] = [];
+type Member = {
+  id: number;
+  name: string;
+  email: string;
+  avatar?: string | null;
+  department?: string | null;
+  status: "active" | "suspended" | string;
+  roleId?: number | null;
+  roleName?: string | null;
+  customRoleLabel?: string | null;
+};
 
-const departments = ["All Company", "Engineering", "Design", "Product", "Marketing", "Sales"];
+type Role = { id: number; name: string; description?: string | null };
 
-function Modal({ isOpen, onClose, title, children }: { isOpen: boolean, onClose: () => void, title: string, children: React.ReactNode }) {
+const ALL = "All members";
+const NO_DEPARTMENT = "No department";
+const departmentOf = (m: Member) => m.department?.trim() || NO_DEPARTMENT;
+const roleTitle = (m: Member) => m.customRoleLabel || m.roleName || "Member";
+
+function Modal({ isOpen, onClose, title, children }: { isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode }) {
   if (!isOpen) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-      <div className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-xl animate-in fade-in zoom-in-95 duration-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
+      <div
+        className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-xl animate-in fade-in zoom-in-95 duration-200"
+        onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+      >
         <div className="flex justify-between items-center p-4 border-b border-gray-200">
           <h2 className="text-lg font-bold text-gray-900">{title}</h2>
-          <button onClick={onClose} className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors">
+          <button onClick={onClose} className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors" aria-label="Close">
             <X size={20} />
           </button>
         </div>
-        <div className="p-4">
-          {children}
-        </div>
+        <div className="p-4">{children}</div>
       </div>
     </div>
   );
 }
 
-function MemberCard({ member, onViewProfile, onEditMember, onRemoveMember, currentUserRole, canManage }: { member: any, onViewProfile: () => void, onEditMember: () => void, onRemoveMember: () => void, currentUserRole?: string, canManage?: boolean }) {
+function MemberCard({
+  member,
+  messageHref,
+  onViewProfile,
+  onEditMember,
+  onRemoveMember,
+}: {
+  member: Member;
+  messageHref: string | null;
+  onViewProfile: () => void;
+  onEditMember?: () => void;
+  onRemoveMember?: () => void;
+}) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  const isAdmin = canManage ?? (currentUserRole?.toLowerCase() === 'admin');
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setIsOpen(false);
-      }
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setIsOpen(false);
     }
     document.addEventListener("mousedown", handleClickOutside);
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, []);
 
-  const avatar = avatarColors[member.id as keyof typeof avatarColors] || { initials: member.name.substring(0, 2).toUpperCase(), color: "bg-gray-400" };
+  const suspended = member.status !== "active";
 
   return (
-    <div className="group relative flex flex-col rounded-2xl border border-gray-200/80 bg-white p-5 shadow-xs transition-all hover:shadow-md hover:border-gray-300">
+    <div className={`group relative flex flex-col rounded-2xl border border-gray-200/80 bg-white p-5 shadow-xs transition-all hover:shadow-md hover:border-gray-300 ${suspended ? "opacity-70" : ""}`}>
       <div className="absolute right-4 top-4" ref={menuRef}>
-        <button 
+        <button
           onClick={() => setIsOpen(!isOpen)}
-          className={`text-gray-400 hover:text-gray-600 p-1 rounded-md hover:bg-gray-50 transition-opacity ${isOpen ? 'opacity-100 bg-gray-50' : 'opacity-0 group-hover:opacity-100 focus:opacity-100'}`}
+          aria-label={`Actions for ${member.name}`}
+          className={`text-gray-400 hover:text-gray-600 p-1 rounded-md hover:bg-gray-50 transition-opacity ${isOpen ? "opacity-100 bg-gray-50" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
         >
           <MoreVertical size={16} />
         </button>
-        
+
         {isOpen && (
-          <div className="absolute right-0 top-8 w-40 rounded-xl bg-white shadow-[0_4px_20px_-4px_rgba(0,0,0,0.1)] border border-gray-100 py-1.5 z-20">
+          <div className="absolute right-0 top-8 w-44 rounded-xl bg-white shadow-[0_4px_20px_-4px_rgba(0,0,0,0.1)] border border-gray-100 py-1.5 z-20">
             <button onClick={() => { setIsOpen(false); onViewProfile(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-semibold text-gray-700 hover:bg-gray-50 hover:text-indigo-600 transition-colors">
               <User size={14} />
               View Profile
             </button>
-            {isAdmin && (
+            {onEditMember && (
+              <button onClick={() => { setIsOpen(false); onEditMember(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-semibold text-gray-700 hover:bg-gray-50 hover:text-indigo-600 transition-colors">
+                <Edit2 size={14} />
+                Edit Role &amp; Access
+              </button>
+            )}
+            {onRemoveMember && (
               <>
-                <button onClick={() => { setIsOpen(false); onEditMember(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-semibold text-gray-700 hover:bg-gray-50 hover:text-indigo-600 transition-colors">
-                  <Edit2 size={14} />
-                  Edit Member
-                </button>
                 <div className="h-[1px] bg-gray-100 my-1"></div>
                 <button onClick={() => { setIsOpen(false); onRemoveMember(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-semibold text-red-600 hover:bg-red-50 transition-colors">
                   <Trash2 size={14} />
-                  Remove
+                  Remove from workspace
                 </button>
               </>
             )}
           </div>
         )}
       </div>
-      
+
       <div className="flex flex-col items-center text-center mt-2">
         <div className="relative mb-4">
-          <Avatar person={member.name.split(' ')[0].toLowerCase()} name={member.name} avatar={member.avatar} size={64} />
-          <div className={`absolute bottom-0 right-0 h-4 w-4 rounded-full border-2 border-white ${
-            member.status === "Active" ? "bg-emerald-500" :
-            member.status === "Away" ? "bg-amber-500" : "bg-gray-400"
-          }`}></div>
+          <Avatar person={member.name.split(" ")[0].toLowerCase()} name={member.name} avatar={member.avatar ?? undefined} size={64} />
         </div>
-        
+
         <h3 className="text-[15px] font-extrabold text-gray-900">{member.name}</h3>
-        <p className="text-[13px] font-medium text-gray-500 mt-0.5">{member.role}</p>
-        
+        <p className="text-[13px] font-medium text-gray-500 mt-0.5">{roleTitle(member)}</p>
+        {suspended && (
+          <span className="mt-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-amber-700">Suspended</span>
+        )}
+
         <div className="mt-5 flex gap-2 w-full">
-          <Link href="/chat" className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-gray-200 py-1.5 text-[12px] font-bold text-gray-600 hover:bg-gray-50 transition-colors">
-            <Mail size={14} />
-            Message
-          </Link>
-          <Link href="/meetings" className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-gray-200 py-1.5 text-[12px] font-bold text-gray-600 hover:bg-gray-50 transition-colors">
-            <Calendar size={14} />
-            Meet
-          </Link>
+          {messageHref ? (
+            <Link href={messageHref} className="flex-1 flex items-center justify-center gap-1.5 rounded-lg border border-gray-200 py-1.5 text-[12px] font-bold text-gray-600 hover:bg-gray-50 transition-colors">
+              <Mail size={14} />
+              Message
+            </Link>
+          ) : (
+            <span className="flex-1 rounded-lg border border-dashed border-gray-200 py-1.5 text-[12px] font-bold text-gray-400">You</span>
+          )}
         </div>
       </div>
     </div>
@@ -110,257 +141,209 @@ function MemberCard({ member, onViewProfile, onEditMember, onRemoveMember, curre
 
 export default function TeamsView() {
   const { currentWorkspace, can } = useWorkspace();
-  const [members, setMembers] = useState<any[]>([]);
-  const [activeDept, setActiveDept] = useState("All Company");
+  const workspaceId = currentWorkspace?.id ?? null;
+  const [currentUserId] = useState<number | null>(() => decodeToken(getAuthToken())?.sub ?? null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [roles, setRoles] = useState<Role[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [activeDept, setActiveDept] = useState(ALL);
   const [search, setSearch] = useState("");
-  const [showFilter, setShowFilter] = useState(false);
-  const [filterStatus, setFilterStatus] = useState("All");
-  const [userRole, setUserRole] = useState("Member");
-  const filterRef = useRef<HTMLDivElement>(null);
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "suspended">("all");
 
-  const canManage = currentWorkspace?.isOwner || userRole?.toLowerCase() === 'admin' || can("teams:manage") || can("members:invite");
+  const canInvite = can("members:invite");
+  const canEditMembers = can("members:assign_role");
+  const canRemoveMembers = can("members:remove");
 
-  useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (filterRef.current && !filterRef.current.contains(event.target as Node)) {
-        setShowFilter(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  useEffect(() => {
-    const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-    if (token) {
-      fetch(`${API_URL}/auth/me`, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      .then(res => res.json())
-      .then(data => {
-        if (data && data.role) setUserRole(data.role);
-      })
-      .catch(console.error);
-    }
-  }, []);
-
-  const [workspaceRolesList, setWorkspaceRolesList] = useState<any[]>([]);
-  const [copiedInvite, setCopiedInvite] = useState(false);
-  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
-
-  const fetchMembers = () => {
-    const wsId = getActiveWorkspaceId();
-    const url = wsId ? `${API_URL}/workspaces/${wsId}/members` : `${API_URL}/users`;
-
-    fetch(url, {
-      headers: getAuthHeaders(),
-    })
-      .then((res) => {
-        if (!res.ok) throw new Error("Failed to fetch members");
-        return res.json();
-      })
-      .then((data) => {
-        if (Array.isArray(data)) {
-          const realMembers = data.map((u: any) => ({
-            id: u.userId ?? u.id,
-            memberId: u.memberId,
+  const fetchMembers = useCallback(async () => {
+    if (!workspaceId) return;
+    return Promise.all([
+        fetch(`${API_URL}/workspaces/${workspaceId}/members`, { headers: getAuthHeaders() }),
+        fetch(`${API_URL}/workspaces/${workspaceId}/roles`, { headers: getAuthHeaders() }),
+      ])
+      .then(async ([membersRes, rolesRes]) => {
+        if (!membersRes.ok) {
+          setLoadError(await readApiError(membersRes, "Members could not be loaded."));
+          return;
+        }
+        const data = await membersRes.json();
+        setLoadError(null);
+        setMembers(
+          (Array.isArray(data) ? data : []).map((u: Omit<Member, "id"> & { userId: number }) => ({
+            id: u.userId,
             name: u.name,
-            role: u.customRoleLabel || u.roleName || u.role || "Member",
-            roleId: u.roleId,
-            department: u.department || "Engineering",
-            status: u.status || "Active",
             email: u.email,
             avatar: u.avatar,
-          }));
-          setMembers(realMembers);
+            department: u.department,
+            status: u.status,
+            roleId: u.roleId,
+            roleName: u.roleName,
+            customRoleLabel: u.customRoleLabel,
+          })),
+        );
+        if (rolesRes.ok) {
+          const roleData = await rolesRes.json();
+          setRoles(Array.isArray(roleData) ? roleData : []);
         }
       })
       .catch((err) => {
         console.error("Error loading workspace members:", err);
-      });
-
-    if (wsId) {
-      fetch(`${API_URL}/workspaces/${wsId}/roles`, {
-        headers: getAuthHeaders(),
+        setLoadError(NETWORK_ERROR_MESSAGE);
       })
-        .then((res) => res.json())
-        .then((roles) => {
-          if (Array.isArray(roles)) setWorkspaceRolesList(roles);
-        })
-        .catch(console.error);
-    }
-  };
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [workspaceId]);
 
   useEffect(() => {
     fetchMembers();
-    const handleWsChanged = () => fetchMembers();
-    window.addEventListener("workspaceChanged", handleWsChanged);
-    return () => window.removeEventListener("workspaceChanged", handleWsChanged);
-  }, [currentWorkspace?.id]);
-  
+  }, [fetchMembers]);
+
   // Modals state
-  const [viewingMember, setViewingMember] = useState<any>(null);
-  const [editingMember, setEditingMember] = useState<any>(null);
-  const [editForm, setEditForm] = useState<any>({});
+  const [viewingMember, setViewingMember] = useState<Member | null>(null);
+  const [editingMember, setEditingMember] = useState<Member | null>(null);
+  const [editForm, setEditForm] = useState({ roleId: 0, customRoleLabel: "", status: "active" });
   const [isAddingMember, setIsAddingMember] = useState(false);
-  const [addForm, setAddForm] = useState({ name: "", email: "", roleId: 0, customRoleLabel: "", department: "Engineering", status: "Active" });
-  
-  const [toast, setToast] = useState<{message: string, type: 'error' | 'success'} | null>(null);
-  const [confirmModal, setConfirmModal] = useState<{isOpen: boolean, memberId: string | null}>({isOpen: false, memberId: null});
+  const [addForm, setAddForm] = useState({ email: "", roleId: 0, customRoleLabel: "" });
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [removingMember, setRemovingMember] = useState<Member | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
 
-  const showToast = (message: string, type: 'error' | 'success' = 'error') => {
-    setToast({ message, type });
-    setTimeout(() => setToast(null), 3000);
-  };
-  
-  useEffect(() => {
-    if (editingMember) {
-      setEditForm(editingMember);
-    }
-  }, [editingMember]);
+  // The least-privileged built-in role is the safe default for new members.
+  const defaultRoleId =
+    roles.find((r) => /employee|member/i.test(r.name))?.id ?? roles[roles.length - 1]?.id ?? 0;
 
-  const filteredMembers = members.filter(m => 
-    (activeDept === "All Company" || m.department === activeDept) &&
-    (filterStatus === "All" || m.status === filterStatus) &&
-    (m.name.toLowerCase().includes(search.toLowerCase()) || m.role.toLowerCase().includes(search.toLowerCase()))
+  const departments = [ALL, ...Array.from(new Set(members.map(departmentOf))).sort()];
+  const q = search.toLowerCase();
+  const filteredMembers = members.filter(
+    (m) =>
+      (activeDept === ALL || departmentOf(m) === activeDept) &&
+      (statusFilter === "all" || (statusFilter === "active" ? m.status === "active" : m.status !== "active")) &&
+      (m.name.toLowerCase().includes(q) || roleTitle(m).toLowerCase().includes(q) || m.email?.toLowerCase().includes(q)),
   );
 
-  const handleSaveEdit = async () => {
-    const wsId = getActiveWorkspaceId();
-    try {
-      let res;
-      if (wsId) {
-        res = await fetch(`${API_URL}/workspaces/${wsId}/members/${editForm.id}`, {
-          method: "PATCH",
-          headers: getAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ 
-            customRoleLabel: editForm.role,
-            roleId: editForm.roleId || undefined,
-            status: editForm.status
-          })
-        });
-      } else {
-        res = await fetch(`${API_URL}/users/${editForm.id}`, {
-          method: "PUT",
-          headers: getAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ 
-            name: editForm.name,
-            role: editForm.role,
-            department: editForm.department,
-            status: editForm.status
-          })
-        });
-      }
-      
-      if (res.ok) {
-        setMembers(members.map(m => m.id === editForm.id ? { ...m, name: editForm.name, role: editForm.role, department: editForm.department, status: editForm.status } : m));
-        setEditingMember(null);
-        showToast("Member updated successfully!", "success");
-      } else {
-        const err = await res.json();
-        showToast(err.message || "Failed to update member. You may not have Admin privileges.");
-      }
-    } catch (e) {
-      console.error(e);
-      showToast("Network error occurred.");
-    }
+  const dmHrefFor = (m: Member) =>
+    currentUserId === null || m.id === currentUserId
+      ? null
+      : `/chat?channel=dm-${Math.min(currentUserId, m.id)}-${Math.max(currentUserId, m.id)}`;
+
+  const isOwner = (m: Member) => currentWorkspace?.ownerId === m.id;
+
+  const openEdit = (m: Member) => {
+    setEditingMember(m);
+    setEditForm({ roleId: m.roleId ?? defaultRoleId, customRoleLabel: m.customRoleLabel ?? "", status: m.status === "active" ? "active" : "suspended" });
   };
 
-  const handleSaveAdd = async () => {
-    const wsId = getActiveWorkspaceId();
-    if (wsId && addForm.email) {
-      try {
-        const defaultRoleId = workspaceRolesList.find(r => r.name.toLowerCase().includes('employee'))?.id || workspaceRolesList[0]?.id || 1;
-        const res = await fetch(`${API_URL}/workspaces/${wsId}/invites`, {
-          method: "POST",
-          headers: getAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({
-            email: addForm.email,
-            roleId: addForm.roleId || defaultRoleId,
-            customRoleLabel: addForm.customRoleLabel || undefined,
-          }),
-        });
-
-        if (res.ok) {
-          const inv = await res.json();
-          const inviteUrl = `${window.location.origin}/register?invite=${inv.token}`;
-          setCreatedInviteUrl(inviteUrl);
-          showToast(inv.autoAccepted ? "User added to workspace!" : "Invitation link generated!", "success");
-          fetchMembers();
-          return;
-        } else {
-          const err = await res.json();
-          showToast(err.message || "Failed to invite user");
-          return;
-        }
-      } catch (e) {
-        console.error(e);
-        showToast("Network error inviting member");
+  const handleSaveEdit = async () => {
+    if (!editingMember || !workspaceId) return;
+    setIsSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/workspaces/${workspaceId}/members/${editingMember.id}`, {
+        method: "PATCH",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          roleId: editForm.roleId || undefined,
+          customRoleLabel: editForm.customRoleLabel.trim(),
+          status: editForm.status,
+        }),
+      });
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The member could not be updated"));
         return;
       }
+      setEditingMember(null);
+      toast.success("Member updated");
+      fetchMembers();
+    } catch {
+      toast.error("Network error occurred.");
+    } finally {
+      setIsSaving(false);
     }
-
-    const newId = addForm.name.toLowerCase().split(' ')[0] + Math.floor(Math.random() * 1000);
-    const newMember = { ...addForm, id: newId };
-    setMembers([...members, newMember]);
-    setIsAddingMember(false);
-    setAddForm({ name: "", email: "", roleId: 0, customRoleLabel: "", department: "Engineering", status: "Active" });
   };
 
-  const confirmRemove = (id: string) => {
-    setConfirmModal({ isOpen: true, memberId: id });
+  const handleInvite = async () => {
+    if (!workspaceId || !addForm.email.trim()) return;
+    setIsSaving(true);
+    try {
+      const res = await fetch(`${API_URL}/workspaces/${workspaceId}/invites`, {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          email: addForm.email.trim(),
+          roleId: addForm.roleId || defaultRoleId,
+          customRoleLabel: addForm.customRoleLabel.trim() || undefined,
+        }),
+      });
+      if (!res.ok) {
+        toast.error(await readApiError(res, "Failed to invite user"));
+        return;
+      }
+      const inv = await res.json();
+      if (inv.autoAccepted) {
+        toast.success("They already had an account and were added to the workspace.");
+        closeInvite();
+      } else {
+        // The invitation was emailed; the link can also be shared directly (it only works for that email).
+        setCreatedInviteUrl(`${window.location.origin}/invite/${inv.token}`);
+        toast.success("Invitation sent");
+      }
+      fetchMembers();
+    } catch {
+      toast.error("Network error inviting member");
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const closeInvite = () => {
+    setIsAddingMember(false);
+    setCreatedInviteUrl(null);
+    setAddForm({ email: "", roleId: 0, customRoleLabel: "" });
   };
 
   const handleRemove = async () => {
-    if (!confirmModal.memberId) return;
-    const id = confirmModal.memberId;
-    setConfirmModal({ isOpen: false, memberId: null });
-    
-    const wsId = getActiveWorkspaceId();
+    if (!removingMember || !workspaceId) return;
+    const member = removingMember;
+    setRemovingMember(null);
     try {
-      const url = wsId ? `${API_URL}/workspaces/${wsId}/members/${id}` : `${API_URL}/users/${id}`;
-      const res = await fetch(url, {
+      const res = await fetch(`${API_URL}/workspaces/${workspaceId}/members/${member.id}`, {
         method: "DELETE",
         headers: getAuthHeaders(),
       });
-      
-      if (res.ok) {
-        setMembers(members.filter(m => String(m.id) !== String(id)));
-        showToast("Member removed successfully!", "success");
-      } else {
-        const err = await res.json();
-        showToast(err.message || "Failed to remove member. You may not have Admin privileges.");
+      if (!res.ok) {
+        toast.error(await readApiError(res, "Failed to remove member"));
+        return;
       }
-    } catch (e) {
-      console.error(e);
-      showToast("Network error occurred.");
+      setMembers((prev) => prev.filter((m) => m.id !== member.id));
+      toast.success(`${member.name} was removed from the workspace`);
+    } catch {
+      toast.error("Network error occurred.");
     }
   };
 
+  const fieldClass = "w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 bg-white";
+
   return (
     <div className="flex w-full h-full min-h-0 bg-transparent overflow-hidden">
-      
-      {/* Teams Sidebar */}
-      <div className="w-[240px] shrink-0 border-r border-gray-200/80 bg-[#F9FAFB] flex flex-col h-full hidden md:flex">
+      {/* Departments Sidebar */}
+      <div className="w-[240px] shrink-0 border-r border-gray-200/80 bg-[#F9FAFB] h-full hidden md:flex flex-col">
         <div className="p-4 border-b border-gray-200/80">
           <h2 className="text-[14px] font-black text-gray-900 tracking-tight">Departments</h2>
+          <p className="text-[11px] text-gray-400 mt-0.5">From each person&apos;s profile</p>
         </div>
         <div className="flex-1 overflow-y-auto p-3 space-y-1">
-          {departments.map(dept => (
+          {departments.map((dept) => (
             <button
               key={dept}
               onClick={() => setActiveDept(dept)}
               className={`w-full flex items-center justify-between px-3 py-2 text-[13px] font-bold rounded-lg transition-colors ${
-                activeDept === dept 
-                  ? "bg-indigo-50 text-indigo-700" 
-                  : "text-gray-600 hover:bg-gray-100"
+                activeDept === dept ? "bg-indigo-50 text-indigo-700" : "text-gray-600 hover:bg-gray-100"
               }`}
             >
-              <span>{dept}</span>
-              <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${
-                activeDept === dept ? "bg-indigo-100 text-indigo-700" : "bg-gray-200 text-gray-600"
-              }`}>
-                {dept === "All Company" ? members.length : members.filter(m => m.department === dept).length}
+              <span className="truncate">{dept}</span>
+              <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${activeDept === dept ? "bg-indigo-100 text-indigo-700" : "bg-gray-200 text-gray-600"}`}>
+                {dept === ALL ? members.length : members.filter((m) => departmentOf(m) === dept).length}
               </span>
             </button>
           ))}
@@ -369,83 +352,79 @@ export default function TeamsView() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 bg-white">
-        
-        {/* Header */}
-        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-gray-200/80 px-6 bg-white z-10">
+        <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 px-4 sm:px-6 py-2 bg-white z-10">
           <div className="flex items-center gap-4">
-            <h1 className="text-[17px] font-black tracking-tight text-gray-900">
-              {activeDept}
-            </h1>
+            <h1 className="text-[17px] font-black tracking-tight text-gray-900">{activeDept}</h1>
             <div className="h-4 w-[1px] bg-gray-300"></div>
-            <span className="text-[13px] font-bold text-gray-500">
-              {filteredMembers.length} members
-            </span>
+            <span className="text-[13px] font-bold text-gray-500">{filteredMembers.length} members</span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="relative">
               <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" size={15} />
-              <input 
-                type="text" 
-                placeholder="Search members..." 
+              <input
+                type="text"
+                placeholder="Search members..."
+                aria-label="Search members"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                className="h-9 w-60 rounded-xl border border-gray-200 bg-gray-50 pl-9 pr-3 text-[13px] font-medium text-gray-900 outline-none transition-all focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-500"
+                className="h-9 w-48 sm:w-60 rounded-xl border border-gray-200 bg-gray-50 pl-9 pr-3 text-[13px] font-medium text-gray-900 outline-none transition-all focus:border-indigo-500 focus:bg-white focus:ring-1 focus:ring-indigo-500"
               />
             </div>
-            <div className="relative" ref={filterRef}>
-              <button 
-                onClick={() => setShowFilter(!showFilter)}
-                className={`flex h-9 items-center justify-center gap-2 rounded-xl border px-3 text-[13px] font-bold transition-all shadow-sm ${showFilter || filterStatus !== "All" ? 'border-indigo-200 bg-indigo-50 text-indigo-700' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'}`}
-              >
-                <Filter size={15} />
-                <span>{filterStatus === "All" ? "Filter" : filterStatus}</span>
-              </button>
-              
-              {showFilter && (
-                <div className="absolute right-0 top-11 w-48 rounded-xl bg-white shadow-[0_4px_20px_-4px_rgba(0,0,0,0.1)] border border-gray-100 py-1.5 z-20">
-                  <div className="px-3 py-1.5 text-xs font-bold text-gray-400 uppercase tracking-wider">Status</div>
-                  {["All", "Active", "Away", "Offline"].map(status => (
-                    <button
-                      key={status}
-                      onClick={() => { setFilterStatus(status); setShowFilter(false); }}
-                      className={`w-full text-left px-3.5 py-2 text-[13px] font-semibold transition-colors ${filterStatus === status ? 'bg-indigo-50 text-indigo-700' : 'text-gray-700 hover:bg-gray-50'}`}
-                    >
-                      {status === "All" ? "All Statuses" : status}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            {canManage && (
-              <button 
+            <select
+              value={statusFilter}
+              onChange={(e) => setStatusFilter(e.target.value as "all" | "active" | "suspended")}
+              aria-label="Filter by status"
+              className="h-9 rounded-xl border border-gray-200 bg-white px-3 text-[13px] font-bold text-gray-700"
+            >
+              <option value="all">All statuses</option>
+              <option value="active">Active</option>
+              <option value="suspended">Suspended</option>
+            </select>
+            <select
+              value={activeDept}
+              onChange={(e) => setActiveDept(e.target.value)}
+              aria-label="Department"
+              className="md:hidden h-9 rounded-xl border border-gray-200 bg-white px-3 text-[13px] font-bold text-gray-700"
+            >
+              {departments.map((d) => (
+                <option key={d} value={d}>{d}</option>
+              ))}
+            </select>
+            {canInvite && (
+              <button
                 onClick={() => setIsAddingMember(true)}
                 className="flex h-9 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-bold text-white transition-all hover:bg-indigo-700 shadow-sm"
               >
                 <Plus size={16} strokeWidth={2.5} />
-                <span className="hidden sm:inline">Add Member</span>
+                <span className="hidden sm:inline">Invite Member</span>
               </button>
             )}
           </div>
         </header>
 
-        {/* Grid Content */}
-        <div className="flex-1 overflow-y-auto bg-[#FAFBFC] p-6">
+        <div className="flex-1 overflow-y-auto bg-[#FAFBFC] p-4 sm:p-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mx-auto max-w-7xl">
-            {filteredMembers.map((member: any) => (
-              <MemberCard 
-                key={member.id} 
-                member={member} 
-                currentUserRole={userRole}
-                canManage={canManage}
-                onViewProfile={() => setViewingMember(member)}
-                onEditMember={() => setEditingMember(member)}
-                onRemoveMember={() => confirmRemove(member.id)}
-              />
-            ))}
+            {filteredMembers.map((member) => {
+              const manageable = !isOwner(member) && member.id !== currentUserId;
+              return (
+                <MemberCard
+                  key={member.id}
+                  member={member}
+                  messageHref={dmHrefFor(member)}
+                  onViewProfile={() => setViewingMember(member)}
+                  onEditMember={canEditMembers && manageable ? () => openEdit(member) : undefined}
+                  onRemoveMember={canRemoveMembers && manageable ? () => setRemovingMember(member) : undefined}
+                />
+              );
+            })}
           </div>
-          
-          {filteredMembers.length === 0 && (
+
+          {!loading && loadError && members.length === 0 && (
+            <ErrorState message={loadError} onRetry={fetchMembers} className="h-64" />
+          )}
+
+          {!loading && !loadError && filteredMembers.length === 0 && (
             <div className="flex flex-col items-center justify-center h-64 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-gray-100 text-gray-400 mb-3">
                 <Search size={24} />
@@ -462,85 +441,78 @@ export default function TeamsView() {
         {viewingMember && (
           <div className="flex flex-col items-center">
             <div className="mb-4">
-              <Avatar person={viewingMember.name.split(' ')[0].toLowerCase()} name={viewingMember.name} avatar={viewingMember.avatar} size={96} />
+              <Avatar person={viewingMember.name.split(" ")[0].toLowerCase()} name={viewingMember.name} avatar={viewingMember.avatar ?? undefined} size={96} />
             </div>
             <h3 className="text-xl font-bold text-gray-900">{viewingMember.name}</h3>
-            <p className="text-sm font-medium text-indigo-600 mb-4">{viewingMember.role}</p>
-            
+            <p className="text-sm font-medium text-indigo-600 mb-4">{roleTitle(viewingMember)}</p>
+
             <div className="w-full space-y-3 bg-gray-50 p-4 rounded-xl border border-gray-100">
-              <div className="flex justify-between items-center">
+              <div className="flex justify-between items-center gap-3">
                 <span className="text-sm text-gray-500">Department</span>
-                <span className="text-sm font-semibold text-gray-900">{viewingMember.department}</span>
+                <span className="text-sm font-semibold text-gray-900">{departmentOf(viewingMember)}</span>
               </div>
-              <div className="flex justify-between items-center">
-                <span className="text-sm text-gray-500">Status</span>
-                <span className={`text-sm font-semibold ${
-                  viewingMember.status === "Active" ? "text-emerald-600" :
-                  viewingMember.status === "Away" ? "text-amber-600" : "text-gray-600"
-                }`}>{viewingMember.status}</span>
+              <div className="flex justify-between items-center gap-3">
+                <span className="text-sm text-gray-500">Membership</span>
+                <span className={`text-sm font-semibold ${viewingMember.status === "active" ? "text-emerald-600" : "text-amber-600"}`}>
+                  {viewingMember.status === "active" ? "Active" : "Suspended"}
+                </span>
               </div>
-              <div className="flex justify-between items-center">
+              <div className="flex justify-between items-center gap-3">
                 <span className="text-sm text-gray-500">Email</span>
-                <span className="text-sm font-semibold text-gray-900">{viewingMember.email || `${viewingMember.name?.toLowerCase().replace(/\\s+/g, '.')}@workspace.com`}</span>
+                <span className="text-sm font-semibold text-gray-900 break-all text-right">{viewingMember.email}</span>
               </div>
             </div>
-            
           </div>
         )}
       </Modal>
 
       {/* Edit Member Modal */}
-      <Modal isOpen={!!editingMember} onClose={() => setEditingMember(null)} title="Edit Member">
+      <Modal isOpen={!!editingMember} onClose={() => setEditingMember(null)} title={`Edit ${editingMember?.name ?? "member"}`}>
         {editingMember && (
           <div className="flex flex-col space-y-4">
             <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">Full Name</label>
-              <input 
-                type="text" 
-                value={editForm.name || ""} 
-                onChange={e => setEditForm({ ...editForm, name: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">Role</label>
-              <input 
-                type="text" 
-                value={editForm.role || ""} 
-                onChange={e => setEditForm({ ...editForm, role: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">Department</label>
-              <select 
-                value={editForm.department || ""} 
-                onChange={e => setEditForm({ ...editForm, department: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+              <label htmlFor="edit-member-role" className="block text-xs font-bold text-gray-700 mb-1">Workspace role</label>
+              <select
+                id="edit-member-role"
+                value={editForm.roleId}
+                onChange={(e) => setEditForm({ ...editForm, roleId: Number(e.target.value) })}
+                className={fieldClass}
               >
-                {departments.filter(d => d !== "All Company").map(dept => (
-                  <option key={dept} value={dept}>{dept}</option>
+                {roles.map((r) => (
+                  <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
               </select>
             </div>
             <div>
-              <label className="block text-xs font-bold text-gray-700 mb-1">Status</label>
-              <select 
-                value={editForm.status || ""} 
-                onChange={e => setEditForm({ ...editForm, status: e.target.value })}
-                className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+              <label htmlFor="edit-member-title" className="block text-xs font-bold text-gray-700 mb-1">Title shown to others (optional)</label>
+              <input
+                id="edit-member-title"
+                type="text"
+                maxLength={100}
+                placeholder="e.g. Senior Frontend Engineer"
+                value={editForm.customRoleLabel}
+                onChange={(e) => setEditForm({ ...editForm, customRoleLabel: e.target.value })}
+                className={fieldClass}
+              />
+            </div>
+            <div>
+              <label htmlFor="edit-member-status" className="block text-xs font-bold text-gray-700 mb-1">Access</label>
+              <select
+                id="edit-member-status"
+                value={editForm.status}
+                onChange={(e) => setEditForm({ ...editForm, status: e.target.value })}
+                className={fieldClass}
               >
-                <option value="Active">Active</option>
-                <option value="Away">Away</option>
-                <option value="Offline">Offline</option>
+                <option value="active">Active</option>
+                <option value="suspended">Suspended (can&apos;t open this workspace)</option>
               </select>
             </div>
-            
+
             <div className="pt-4 flex gap-3 w-full">
               <button onClick={() => setEditingMember(null)} className="flex-1 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm hover:bg-gray-200 transition-colors">
                 Cancel
               </button>
-              <button onClick={handleSaveEdit} className="flex-1 py-2 rounded-xl bg-indigo-600 text-white font-bold text-sm hover:bg-indigo-700 transition-colors shadow-sm">
+              <button onClick={handleSaveEdit} disabled={isSaving} className="flex-1 py-2 rounded-xl bg-indigo-600 text-white font-bold text-sm hover:bg-indigo-700 disabled:opacity-60 transition-colors shadow-sm">
                 Save Changes
               </button>
             </div>
@@ -548,94 +520,90 @@ export default function TeamsView() {
         )}
       </Modal>
 
-      {/* Add / Invite Member Modal */}
-      <Modal isOpen={isAddingMember} onClose={() => { setIsAddingMember(false); setCreatedInviteUrl(null); }} title="Invite Workspace Member">
+      {/* Invite Member Modal */}
+      <Modal isOpen={isAddingMember} onClose={closeInvite} title="Invite Workspace Member">
         <div className="flex flex-col space-y-4">
           {createdInviteUrl ? (
             <div className="space-y-3">
               <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-800 text-xs font-medium">
-                Workspace invitation generated! Share this link with your teammate to join:
+                We emailed an invitation. You can also share this link — it only works for {addForm.email.trim()}.
               </div>
               <div className="flex items-center gap-2">
-                <input 
-                  type="text" 
-                  readOnly 
-                  value={createdInviteUrl} 
-                  className="flex-1 px-3 py-2 rounded-xl border border-gray-200 text-xs bg-gray-50 text-gray-700 select-all"
-                />
+                <input type="text" readOnly value={createdInviteUrl} aria-label="Invitation link" className="flex-1 px-3 py-2 rounded-xl border border-gray-200 text-xs bg-gray-50 text-gray-700 select-all" />
                 <button
                   type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(createdInviteUrl);
-                    setCopiedInvite(true);
-                    setTimeout(() => setCopiedInvite(false), 2000);
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(createdInviteUrl);
+                      setCopiedInvite(true);
+                      setTimeout(() => setCopiedInvite(false), 2000);
+                    } catch {
+                      toast.error("Couldn't copy the link");
+                    }
                   }}
                   className="p-2 rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 transition-colors shrink-0"
                   title="Copy link"
+                  aria-label="Copy invitation link"
                 >
                   {copiedInvite ? <Check size={16} /> : <Copy size={16} />}
                 </button>
               </div>
               <div className="pt-2 flex justify-end">
-                <button 
-                  onClick={() => { setIsAddingMember(false); setCreatedInviteUrl(null); }} 
-                  className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm hover:bg-gray-200 transition-colors"
-                >
+                <button onClick={closeInvite} className="px-4 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm hover:bg-gray-200 transition-colors">
                   Done
                 </button>
               </div>
             </div>
+          ) : roles.length === 0 ? (
+            <p className="text-[13px] text-gray-500">Workspace roles could not be loaded, so invitations can&apos;t be sent right now.</p>
           ) : (
             <>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Email Address</label>
-                <input 
-                  type="email" 
+                <label htmlFor="invite-email" className="block text-xs font-bold text-gray-700 mb-1">Email Address</label>
+                <input
+                  id="invite-email"
+                  type="email"
                   placeholder="colleague@example.com"
-                  value={addForm.email} 
-                  onChange={e => setAddForm({ ...addForm, email: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                  value={addForm.email}
+                  onChange={(e) => setAddForm({ ...addForm, email: e.target.value })}
+                  className={fieldClass}
                 />
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Workspace Role</label>
-                <select 
-                  value={addForm.roleId || (workspaceRolesList[0]?.id || 0)} 
-                  onChange={e => setAddForm({ ...addForm, roleId: Number(e.target.value) })}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 bg-white"
+                <label htmlFor="invite-role" className="block text-xs font-bold text-gray-700 mb-1">Workspace Role</label>
+                <select
+                  id="invite-role"
+                  value={addForm.roleId || defaultRoleId}
+                  onChange={(e) => setAddForm({ ...addForm, roleId: Number(e.target.value) })}
+                  className={fieldClass}
                 >
-                  {workspaceRolesList.length > 0 ? (
-                    workspaceRolesList.map(r => (
-                      <option key={r.id} value={r.id}>{r.name} - {r.description || ''}</option>
-                    ))
-                  ) : (
-                    <>
-                      <option value="1">Admin</option>
-                      <option value="2">Manager</option>
-                      <option value="3">Supervisor</option>
-                      <option value="4">Normal Employee</option>
-                    </>
-                  )}
+                  {roles.map((r) => (
+                    <option key={r.id} value={r.id}>
+                      {r.name}{r.description ? ` — ${r.description}` : ""}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Custom Role Title (Optional)</label>
-                <input 
-                  type="text" 
+                <label htmlFor="invite-title" className="block text-xs font-bold text-gray-700 mb-1">Title (Optional)</label>
+                <input
+                  id="invite-title"
+                  type="text"
+                  maxLength={100}
                   placeholder="e.g. Senior Frontend Engineer"
-                  value={addForm.customRoleLabel} 
-                  onChange={e => setAddForm({ ...addForm, customRoleLabel: e.target.value })}
-                  className="w-full px-3 py-2 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500"
+                  value={addForm.customRoleLabel}
+                  onChange={(e) => setAddForm({ ...addForm, customRoleLabel: e.target.value })}
+                  className={fieldClass}
                 />
               </div>
-              
+
               <div className="pt-4 flex gap-3 w-full">
-                <button onClick={() => setIsAddingMember(false)} className="flex-1 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm hover:bg-gray-200 transition-colors">
+                <button onClick={closeInvite} className="flex-1 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm hover:bg-gray-200 transition-colors">
                   Cancel
                 </button>
-                <button 
-                  onClick={handleSaveAdd} 
-                  disabled={!addForm.email} 
+                <button
+                  onClick={handleInvite}
+                  disabled={!addForm.email.trim() || isSaving}
                   className="flex-1 py-2 rounded-xl bg-indigo-600 text-white font-bold text-sm hover:bg-indigo-700 transition-colors shadow-sm disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   Send Invite
@@ -647,13 +615,14 @@ export default function TeamsView() {
       </Modal>
 
       {/* Confirm Remove Modal */}
-      <Modal isOpen={confirmModal.isOpen} onClose={() => setConfirmModal({isOpen: false, memberId: null})} title="Remove Member">
+      <Modal isOpen={!!removingMember} onClose={() => setRemovingMember(null)} title="Remove Member">
         <div className="flex flex-col space-y-4">
           <p className="text-[13px] font-medium text-gray-600">
-            Are you sure you want to remove this member? This action cannot be undone and will permanently delete the member from the system.
+            {removingMember?.name} will lose access to this workspace and its channels, projects, teams and boards. Their
+            account and the work they created stay.
           </p>
           <div className="pt-2 flex gap-3 w-full">
-            <button onClick={() => setConfirmModal({isOpen: false, memberId: null})} className="flex-1 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm hover:bg-gray-200 transition-colors">
+            <button onClick={() => setRemovingMember(null)} className="flex-1 py-2 rounded-xl bg-gray-100 text-gray-700 font-bold text-sm hover:bg-gray-200 transition-colors">
               Cancel
             </button>
             <button onClick={handleRemove} className="flex-1 py-2 rounded-xl bg-red-600 text-white font-bold text-sm hover:bg-red-700 transition-colors shadow-sm">
@@ -662,20 +631,6 @@ export default function TeamsView() {
           </div>
         </div>
       </Modal>
-
-      {/* Toast Notification */}
-      {toast && (
-        <div className={`fixed bottom-6 right-6 z-50 flex items-center gap-3 px-4 py-3 rounded-xl shadow-lg border animate-in slide-in-from-bottom-5 fade-in duration-300 ${toast.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'}`}>
-          <div className={`flex items-center justify-center h-6 w-6 rounded-full ${toast.type === 'success' ? 'bg-emerald-200' : 'bg-red-200'}`}>
-            {toast.type === 'success' ? <span className="text-emerald-700 font-bold text-sm">✓</span> : <span className="text-red-700 font-bold text-sm">!</span>}
-          </div>
-          <span className="text-[13px] font-bold">{toast.message}</span>
-          <button onClick={() => setToast(null)} className={`ml-2 p-1 rounded-md opacity-60 hover:opacity-100 transition-opacity ${toast.type === 'success' ? 'hover:bg-emerald-200' : 'hover:bg-red-200'}`}>
-            <X size={14} />
-          </button>
-        </div>
-      )}
-
     </div>
   );
 }

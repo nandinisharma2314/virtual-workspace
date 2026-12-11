@@ -1,15 +1,13 @@
-import {
-    IsEmail,
-    IsNotEmpty,
-    IsString,
-} from 'class-validator';
+import { IsEmail, IsNotEmpty, IsString } from 'class-validator';
+import { Trim } from '../../common/validation.js';
 
 export class LoginDto {
-    @IsNotEmpty()
-    @IsEmail()
-    email: string;
+  @Trim()
+  @IsNotEmpty()
+  @IsEmail()
+  email: string;
 
-    @IsNotEmpty()
-    @IsString()
-    password: string;
+  @IsNotEmpty()
+  @IsString()
+  password: string;
 }

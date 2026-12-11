@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import InboxView from "@/components/InboxView";
@@ -11,7 +12,10 @@ export default function InboxPage() {
         <Topbar />
 
         <main className="flex-1 w-full h-full min-h-0 overflow-hidden flex flex-row bg-white">
-          <InboxView />
+          {/* InboxView reads ?item= from the URL */}
+          <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400">Loading inbox...</div>}>
+            <InboxView />
+          </Suspense>
         </main>
       </div>
     </div>

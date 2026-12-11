@@ -1,124 +1,146 @@
 "use client";
 
-import { useState, useEffect, useCallback, Suspense } from "react";
+import { useState, useEffect, useCallback, useRef, Suspense } from "react";
+import type { BoardRecord } from "@/lib/boardTypes";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import RoadmapBoard from "@/components/RoadmapBoard";
 import EmptyBoardState from "@/components/boards/EmptyBoardState";
-import CreateBoardModal, { CustomBoard } from "@/components/boards/CreateBoardModal";
-import MyTasksBoard from "@/components/chat/templates/MyTasksBoard";
-import { getTemplateById, ChannelTemplate } from "@/lib/templateConfig";
-import { Plus, ChevronDown, Check, FolderKanban, Sparkles } from "lucide-react";
+import ErrorState from "@/components/ErrorState";
+import CreateBoardModal from "@/components/boards/CreateBoardModal";
+import { Plus, ChevronDown, Check, Sparkles, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
+import { openSocket } from "@/lib/socket";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { toast } from "@/lib/toast";
+import { createBoardFromTemplate, useTemplates } from "@/lib/useTemplates";
 
 function BoardsPageContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const { currentWorkspace, can } = useWorkspace();
-  const canCreateBoard = Boolean(currentWorkspace?.isOwner) || can("boards:create");
+  const workspaceId = currentWorkspace?.id;
+  const canCreateBoard = can("boards:create");
+  const templates = useTemplates();
+  const templateParam = searchParams.get("template");
+  const offeredTemplate = templateParam ? templates.find((t) => t.id === templateParam) ?? null : null;
+  const [isCreatingFromTemplate, setIsCreatingFromTemplate] = useState(false);
 
-  const [activeTemplate, setActiveTemplate] = useState<ChannelTemplate | null>(null);
   const [isCreateBoardModalOpen, setIsCreateBoardModalOpen] = useState(false);
-  const [boards, setBoards] = useState<any[]>([]);
-  const [activeBoard, setActiveBoard] = useState<any>(null);
+  const [loadedWorkspace, setLoadedWorkspace] = useState<number | null>(null);
+  const [loadedBoards, setBoards] = useState<BoardRecord[]>([]);
+  const [loadedBoard, setActiveBoard] = useState<BoardRecord | null>(null);
+  const sameWorkspace = loadedWorkspace === workspaceId;
+  const boards = sameWorkspace ? loadedBoards : [];
+  const activeBoard = sameWorkspace ? loadedBoard : null;
   const [isBoardDropdownOpen, setIsBoardDropdownOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  const loadBoards = useCallback(async () => {
-    const wsId = currentWorkspace?.id || getActiveWorkspaceId();
-    if (!wsId) {
-      setLoading(false);
-      return;
-    }
+  const boardIdParam = searchParams.get("id");
 
+  const boardRequest = useRef<AbortController | null>(null);
+  const loadBoards = useCallback(async (quiet = false) => {
+    if (!workspaceId) return;
+    boardRequest.current?.abort();
+    const request = new AbortController();
+    boardRequest.current = request;
+    const { signal } = request;
+    const options = { headers: getAuthHeaders(), signal };
     try {
-      setLoading(true);
-      const res = await fetch(`${API_URL}/boards?workspaceId=${wsId}`, {
-        headers: getAuthHeaders({ "x-workspace-id": String(wsId) }),
-      });
-
-      if (res.ok) {
-        let list = await res.json();
-        if (!Array.isArray(list)) list = [];
-
-        // If no boards in workspace, create default Roadmap board (only if permitted)
-        if (list.length === 0 && canCreateBoard) {
-          const createRes = await fetch(`${API_URL}/boards`, {
-            method: "POST",
-            headers: getAuthHeaders({
-              "Content-Type": "application/json",
-              "x-workspace-id": String(wsId),
-            }),
-            body: JSON.stringify({
-              title: "Product Roadmap",
-              workspaceId: Number(wsId),
-              bgGradient: "from-indigo-600 to-purple-600",
-            }),
-          });
-          if (createRes.ok) {
-            const newBoard = await createRes.json();
-            list = [newBoard];
-          }
-        }
-
-        setBoards(list);
-
-        const queryId = searchParams.get("id");
-        const found = queryId ? list.find((b: any) => String(b.id) === queryId) : null;
-        const target = found || list[0] || null;
-
-        if (target) {
-          const detailRes = await fetch(`${API_URL}/boards/${target.id}`, {
-            headers: getAuthHeaders({ "x-workspace-id": String(wsId) }),
-          });
-          if (detailRes.ok) {
-            const fullBoard = await detailRes.json();
-            setActiveBoard(fullBoard);
-          } else {
-            setActiveBoard(target);
-          }
-        } else {
+      const res = await fetch(`${API_URL}/boards`, options);
+      if (!res.ok) {
+        const error = await readApiError(res, "Boards could not be loaded.");
+        if (signal.aborted) return;
+        if (res.status === 401 || res.status === 403) {
+          setBoards([]);
           setActiveBoard(null);
+          setLoadError(error);
+        } else if (!quiet) {
+          setLoadError(error);
         }
-      }
-    } catch (e) {
-      console.error("Failed to load boards:", e);
-    } finally {
-      setLoading(false);
-    }
-  }, [currentWorkspace?.id, searchParams]);
-
-  useEffect(() => {
-    // Check URL query param first for template (?template=...)
-    const queryTemplate = searchParams.get("template");
-    if (queryTemplate) {
-      const found = getTemplateById(queryTemplate);
-      if (found) {
-        setActiveTemplate(found);
         return;
       }
-    }
-    loadBoards();
-  }, [loadBoards, searchParams]);
+      const data = await res.json();
+      if (signal.aborted) return;
+      const list: BoardRecord[] = Array.isArray(data) ? data : [];
+      setLoadedWorkspace(workspaceId);
+      setBoards(list);
+      setLoadError(null);
 
-  const handleSelectBoard = async (boardItem: any) => {
+      const target = list.find((board) => String(board.id) === boardIdParam) || list[0];
+      setActiveBoard((current) => current?.id === target?.id ? current : null);
+      if (!target) return;
+      const detail = await fetch(`${API_URL}/boards/${target.id}`, options);
+      const inaccessible = [401, 403, 404].includes(detail.status);
+      const board = detail.ok ? await detail.json() : inaccessible ? null : target;
+      if (!signal.aborted) {
+        setActiveBoard(board);
+        if (inaccessible) setBoards((items) => items.filter(({ id }) => id !== target.id));
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      console.error("Failed to load boards:", error);
+      if (!quiet) setLoadError(NETWORK_ERROR_MESSAGE);
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  }, [workspaceId, boardIdParam]);
+
+  useEffect(() => {
+    const initialRead = setTimeout(() => void loadBoards(), 0);
+    return () => {
+      clearTimeout(initialRead);
+      boardRequest.current?.abort();
+    };
+  }, [loadBoards]);
+
+  // Live board: changes by teammates (cards, columns, the board itself) reload it in place.
+  useEffect(() => {
+    if (!workspaceId) return;
+    const socket = openSocket();
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const reloadSoon = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => loadBoards(true), 400);
+    };
+    let hasConnected = false;
+    socket.on("connect", () => {
+      if (hasConnected) reloadSoon();
+      hasConnected = true;
+    });
+    socket.on("task_changed", (e: { workspaceId: number }) => {
+      if (e.workspaceId === workspaceId) reloadSoon();
+    });
+    socket.on("board_changed", (e: { workspaceId: number }) => {
+      // Board names and the board list can change too, so the list is reloaded.
+      if (e.workspaceId === workspaceId) reloadSoon();
+    });
+    return () => {
+      if (timer) clearTimeout(timer);
+      socket.disconnect();
+    };
+  }, [workspaceId, loadBoards]);
+
+  const handleCreateFromTemplate = async () => {
+    if (!offeredTemplate || isCreatingFromTemplate) return;
+    setIsCreatingFromTemplate(true);
+    try {
+      const boardId = await createBoardFromTemplate(offeredTemplate);
+      toast.success(`Board created from "${offeredTemplate.name}"`);
+      router.replace(`/boards?id=${boardId}`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "The board could not be created");
+    } finally {
+      setIsCreatingFromTemplate(false);
+    }
+  };
+
+  const handleSelectBoard = async (boardItem: BoardRecord) => {
     setIsBoardDropdownOpen(false);
     router.push(`/boards?id=${boardItem.id}`);
   };
-
-  if (activeTemplate) {
-    return (
-      <MyTasksBoard
-        template={activeTemplate}
-        onBackToDashboard={() => {
-          setActiveTemplate(null);
-          router.push("/boards");
-        }}
-      />
-    );
-  }
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#FAFBFC]">
@@ -129,21 +151,22 @@ function BoardsPageContent() {
 
         <main className="flex-1 min-h-0 overflow-hidden flex flex-col p-4 bg-[#FAFBFC]">
           {/* Top Board Bar */}
-          <div className="flex items-center justify-between mb-3 shrink-0">
-            <div className="relative">
+          <div className="flex items-center justify-between gap-3 mb-3 shrink-0">
+            <div className="relative min-w-0">
               <button
                 onClick={() => setIsBoardDropdownOpen(!isBoardDropdownOpen)}
-                className="flex items-center gap-2 px-3 py-1.5 bg-white border border-gray-200/80 rounded-xl shadow-xs hover:bg-gray-50 transition"
+                className="flex max-w-[60vw] sm:max-w-md items-center gap-2 px-3 py-1.5 bg-white border border-gray-200/80 rounded-xl shadow-xs hover:bg-gray-50 transition"
+                title={activeBoard?.title}
               >
                 <div
-                  className={`w-3.5 h-3.5 rounded-md bg-gradient-to-tr ${
+                  className={`w-3.5 h-3.5 shrink-0 rounded-md bg-gradient-to-tr ${
                     activeBoard?.bgGradient || "from-indigo-600 to-purple-600"
                   }`}
                 />
-                <span className="text-xs font-black text-gray-800">
-                  {activeBoard?.title || "Product Roadmap"}
+                <span className="truncate text-xs font-black text-gray-800">
+                  {activeBoard?.title || (loadError ? "Boards unavailable" : loading ? "Loading boards…" : "No boards yet")}
                 </span>
-                <ChevronDown size={14} className="text-gray-400" />
+                <ChevronDown size={14} className="shrink-0 text-gray-400" />
               </button>
 
               {isBoardDropdownOpen && (
@@ -193,23 +216,54 @@ function BoardsPageContent() {
             {canCreateBoard && (
               <button
                 onClick={() => setIsCreateBoardModalOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
+                className="flex shrink-0 items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
               >
                 <Plus size={14} /> New Board
               </button>
             )}
           </div>
 
+          {offeredTemplate && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 shrink-0">
+              <span className="flex items-center gap-2 text-[13px] font-semibold text-indigo-900">
+                <Sparkles size={15} className="text-indigo-600" />
+                Create a new board from the &ldquo;{offeredTemplate.name}&rdquo; template?
+              </span>
+              <span className="flex items-center gap-2">
+                {canCreateBoard ? (
+                  <button
+                    onClick={handleCreateFromTemplate}
+                    disabled={isCreatingFromTemplate}
+                    className="rounded-xl bg-indigo-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-indigo-700 disabled:opacity-60"
+                  >
+                    {isCreatingFromTemplate ? "Creating..." : "Create board"}
+                  </button>
+                ) : (
+                  <span className="text-xs text-indigo-700">Ask a workspace admin to create boards.</span>
+                )}
+                <button
+                  onClick={() => router.replace(boardIdParam ? `/boards?id=${boardIdParam}` : "/boards")}
+                  className="rounded-lg p-1 text-indigo-500 hover:bg-indigo-100"
+                  aria-label="Dismiss"
+                >
+                  <X size={15} />
+                </button>
+              </span>
+            </div>
+          )}
+
           {/* Main Board Container */}
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-            {boards.length === 0 && !loading ? (
+            {loadError && !activeBoard ? (
+              <ErrorState message={loadError} onRetry={() => loadBoards()} className="flex-1 rounded-2xl border border-gray-200/80 bg-white" />
+            ) : boards.length === 0 && !loading && !activeBoard ? (
               <EmptyBoardState onCreateBoard={canCreateBoard ? () => setIsCreateBoardModalOpen(true) : undefined} />
             ) : (
               <RoadmapBoard
                 board={activeBoard}
                 boardTitle={activeBoard?.title || "Kanban Board"}
                 bgGradient={activeBoard?.bgGradient || "from-indigo-600 to-purple-600"}
-                onBoardUpdated={loadBoards}
+                onBoardUpdated={() => loadBoards(true)}
               />
             )}
           </div>
@@ -219,9 +273,6 @@ function BoardsPageContent() {
       <CreateBoardModal
         isOpen={isCreateBoardModalOpen}
         onClose={() => setIsCreateBoardModalOpen(false)}
-        onBoardCreated={() => {
-          loadBoards();
-        }}
         defaultWorkspace={currentWorkspace?.name || "Workspace"}
       />
     </div>

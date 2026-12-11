@@ -1,6 +1,9 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { UsersService } from './users.service.js';
 import { DatabaseService } from '../database/database.service.js';
+import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { StorageService } from '../storage/storage.service.js';
+import { RealtimeService } from '../common/realtime.js';
 
 describe('UsersService', () => {
   let service: UsersService;
@@ -10,6 +13,9 @@ describe('UsersService', () => {
       providers: [
         UsersService,
         { provide: DatabaseService, useValue: {} },
+        { provide: WorkspacesService, useValue: {} },
+        { provide: StorageService, useValue: {} },
+        { provide: RealtimeService, useValue: {} },
       ],
     }).compile();
 

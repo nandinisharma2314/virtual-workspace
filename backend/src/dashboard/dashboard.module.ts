@@ -1,12 +1,13 @@
 import { Module } from '@nestjs/common';
 import { DashboardController } from './dashboard.controller.js';
 import { DashboardService } from './dashboard.service.js';
-import { DatabaseModule } from '../database/database.module.js';
 import { AuthModule } from '../auth/auth.module.js';
+import { WorkspacesModule } from '../workspaces/workspaces.module.js';
+import { ChatModule } from '../chat/chat.module.js';
 
 @Module({
-  imports: [DatabaseModule, AuthModule],
+  imports: [AuthModule, WorkspacesModule, ChatModule],
   controllers: [DashboardController],
-  providers: [DashboardService]
+  providers: [DashboardService],
 })
 export class DashboardModule {}

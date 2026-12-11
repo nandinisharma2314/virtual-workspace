@@ -8,13 +8,11 @@ import {
   Plus,
   Shield,
   Briefcase,
-  Users,
-  Settings,
-  Sparkles,
   X,
+  LogOut,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { toast } from "@/lib/toast";
+import { toast, confirmDialog } from "@/lib/toast";
 
 export default function WorkspaceSwitcher() {
   const {
@@ -23,7 +21,7 @@ export default function WorkspaceSwitcher() {
     currentMember,
     setCurrentWorkspaceId,
     createWorkspace,
-    can,
+    leaveWorkspace,
   } = useWorkspace();
 
   const [isOpen, setIsOpen] = useState(false);
@@ -68,11 +66,32 @@ export default function WorkspaceSwitcher() {
       } else {
         toast.error("Failed to create workspace");
       }
-    } catch (err) {
+    } catch {
       toast.error("Error creating workspace");
     } finally {
       setIsSubmitting(false);
     }
+  };
+
+  const handleLeave = () => {
+    const ws = currentWorkspace;
+    if (!ws) return;
+    setIsOpen(false);
+    confirmDialog({
+      title: "Leave workspace?",
+      message: `You'll lose access to "${ws.name}", and its open tasks assigned to you will be unassigned. To come back, someone will need to invite you again.`,
+      confirmText: "Leave workspace",
+      variant: "danger",
+      onConfirm: async () => {
+        const error = await leaveWorkspace(ws.id);
+        if (error) {
+          toast.error(error);
+          return;
+        }
+        toast.success(`You left ${ws.name}`);
+        router.push("/");
+      },
+    });
   };
 
   const roleLabel =
@@ -81,24 +100,24 @@ export default function WorkspaceSwitcher() {
     (currentWorkspace?.isOwner ? "Admin" : "Member");
 
   return (
-    <div className="relative shrink-0" ref={dropdownRef}>
+    <div className="relative min-w-0 shrink" ref={dropdownRef}>
       {/* Trigger Button */}
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="flex items-center gap-2 rounded-xl border border-gray-200/90 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-50 shadow-2xs hover:border-gray-300 transition-all cursor-pointer group"
+        className="flex max-w-full items-center gap-2 rounded-xl border border-gray-200/90 bg-white px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-50 shadow-2xs hover:border-gray-300 transition-all cursor-pointer group"
       >
         <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-tr from-indigo-600 to-violet-600 text-[10px] font-black text-white shadow-xs">
           {currentWorkspace?.name ? currentWorkspace.name[0].toUpperCase() : "W"}
         </span>
-        <span className="max-w-[130px] truncate text-gray-900 font-bold">
+        <span className="min-w-0 max-w-[130px] truncate text-gray-900 font-bold">
           {currentWorkspace?.name || "Select Workspace"}
         </span>
-        <span className="rounded-md bg-indigo-50 border border-indigo-100/80 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 tracking-tight">
+        <span className="hidden sm:inline shrink-0 rounded-md bg-indigo-50 border border-indigo-100/80 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 tracking-tight">
           {roleLabel}
         </span>
         <ChevronDown
           size={13}
-          className={`text-gray-400 group-hover:text-gray-600 transition-transform duration-150 ${
+          className={`shrink-0 text-gray-400 group-hover:text-gray-600 transition-transform duration-150 ${
             isOpen ? "rotate-180 text-indigo-600" : ""
           }`}
         />
@@ -106,7 +125,7 @@ export default function WorkspaceSwitcher() {
 
       {/* Dropdown Menu */}
       {isOpen && (
-        <div className="absolute left-0 top-[calc(100%+8px)] w-72 rounded-2xl border border-gray-200 bg-white p-2 shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
+        <div className="fixed left-3 right-3 top-14 sm:absolute sm:left-0 sm:right-auto sm:top-[calc(100%+8px)] sm:w-72 rounded-2xl border border-gray-200 bg-white p-2 shadow-xl z-50 animate-in fade-in zoom-in-95 duration-150">
           {/* Current Workspace Header */}
           <div className="px-3 py-2 border-b border-gray-100">
             <div className="text-[10px] font-black uppercase tracking-wider text-gray-400">
@@ -188,6 +207,16 @@ export default function WorkspaceSwitcher() {
               <Plus size={14} />
               <span>Create New Workspace</span>
             </button>
+
+            {currentWorkspace && !currentWorkspace.isOwner && (
+              <button
+                onClick={handleLeave}
+                className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-semibold text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
+              >
+                <LogOut size={14} />
+                <span>Leave this workspace</span>
+              </button>
+            )}
           </div>
         </div>
       )}

@@ -1,69 +1,35 @@
 "use client";
 
+import type { ProjectRecord } from "@/lib/projectRecords";
 import { useState, useEffect } from "react";
+import Link from "next/link";
 import Avatar from "@/components/Avatar";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
-import { toast } from "@/lib/toast";
-import {
-  Star,
-  UserPlus,
-  MoreHorizontal,
-  X,
-  Shield,
-  Trash2,
-  Users,
-  Check,
-  User,
-} from "lucide-react";
-
-interface ProjectMember {
-  userId: number;
-  name: string;
-  email: string;
-  avatar?: string | null;
-  role: string;
-}
+import { toast, confirmDialog } from "@/lib/toast";
+import { UserPlus, X, Trash2, Users } from "lucide-react";
+import { projectStatusBadge, projectStatusLabel } from "./projectStatus";
 
 export default function ProjectHeader({
-  projectId,
   activeTab,
   setActiveTab,
   project,
+  onProjectChanged,
 }: {
-  projectId?: string;
   activeTab: string;
   setActiveTab: (tab: string) => void;
-  project?: any;
+  project: ProjectRecord;
+  onProjectChanged: () => void;
 }) {
   const { currentWorkspace, can } = useWorkspace();
-  const [localProject, setLocalProject] = useState<any>(null);
+  const projectId = String(project.id);
 
   // Assign Members Modal state
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
-  const [workspaceMembers, setWorkspaceMembers] = useState<any[]>([]);
+  const [workspaceMembers, setWorkspaceMembers] = useState<{ userId: number; name: string; email: string; avatar?: string | null; roleName?: string; customRoleLabel?: string }[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<number | "">("");
   const [selectedRole, setSelectedRole] = useState("Contributor");
   const [isAssigning, setIsAssigning] = useState(false);
-
-  const fetchProjectData = async () => {
-    if (!projectId) return;
-    try {
-      const res = await fetch(`${API_URL}/projects/${projectId}`, {
-        headers: getAuthHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setLocalProject(data);
-      }
-    } catch (err) {
-      console.error("Error fetching project data:", err);
-    }
-  };
-
-  useEffect(() => {
-    fetchProjectData();
-  }, [projectId]);
 
   // Load workspace members when assign modal opens
   useEffect(() => {
@@ -77,19 +43,9 @@ export default function ProjectHeader({
     }
   }, [isAssignModalOpen, currentWorkspace?.id]);
 
-  const currentProject = localProject || project;
-  const projectName =
-    currentProject?.name || (projectId ? `Project #${projectId}` : "Project Overview");
-  const projectDesc =
-    currentProject?.description || "Collaborate on tasks, files, and timelines.";
-  const projectStatus =
-    currentProject?.status === "completed"
-      ? "Completed"
-      : currentProject?.status === "at_risk"
-      ? "At Risk"
-      : "Active";
-
-  const assignedMembers: ProjectMember[] = currentProject?.members || [];
+  const projectName = project.name || `Project #${projectId}`;
+  const projectDesc = project.description || "";
+  const assignedMembers = project.members || [];
 
   // Handle assigning a member to the project
   const handleAssignMember = async (e: React.FormEvent) => {
@@ -100,10 +56,7 @@ export default function ProjectHeader({
     try {
       const res = await fetch(`${API_URL}/projects/${projectId}/members`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getAuthHeaders(),
-        },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           userId: Number(selectedUserId),
           role: selectedRole,
@@ -111,14 +64,13 @@ export default function ProjectHeader({
       });
 
       if (res.ok) {
-        toast.success("Member assigned to project!");
+        toast.success("Member assigned to project");
         setSelectedUserId("");
-        fetchProjectData();
+        onProjectChanged();
       } else {
-        const data = await res.json();
-        toast.error(data.message || "Failed to assign member");
+        toast.error(await readApiError(res, "Failed to assign member"));
       }
-    } catch (err) {
+    } catch {
       toast.error("Error assigning member");
     } finally {
       setIsAssigning(false);
@@ -126,37 +78,39 @@ export default function ProjectHeader({
   };
 
   // Handle removing a member from the project
-  const handleRemoveMember = async (userId: number, memberName: string) => {
-    if (!projectId) return;
-    if (!confirm(`Remove ${memberName} from this project?`)) return;
-
-    try {
-      const res = await fetch(`${API_URL}/projects/${projectId}/members/${userId}`, {
-        method: "DELETE",
-        headers: getAuthHeaders(),
-      });
-
-      if (res.ok) {
-        toast.success("Member removed from project");
-        fetchProjectData();
-      } else {
-        const data = await res.json();
-        toast.error(data.message || "Failed to remove member");
-      }
-    } catch (err) {
-      toast.error("Error removing member");
-    }
+  const handleRemoveMember = (userId: number, memberName: string) => {
+    confirmDialog({
+      title: "Remove member",
+      message: `Remove ${memberName} from this project?`,
+      variant: "danger",
+      confirmText: "Remove",
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`${API_URL}/projects/${projectId}/members/${userId}`, {
+            method: "DELETE",
+            headers: getAuthHeaders(),
+          });
+          if (res.ok) {
+            toast.success("Member removed from project");
+            onProjectChanged();
+          } else {
+            toast.error(await readApiError(res, "Failed to remove member"));
+          }
+        } catch {
+          toast.error("Error removing member");
+        }
+      },
+    });
   };
 
-  const canViewReports = Boolean(currentWorkspace?.isOwner) || can("reports:view");
   const tabs = [
-    "Overview",
     "Board",
     "List",
     "Timeline",
     "Calendar",
     "Files",
-    ...(canViewReports ? ["Reports"] : []),
+    ...(can("reports:view") ? ["Reports"] : []),
+    ...(can("projects:edit") || can("projects:delete") ? ["Settings"] : []),
   ];
 
   return (
@@ -165,30 +119,19 @@ export default function ProjectHeader({
       <div className="px-5 pt-3 pb-1 flex flex-col justify-between">
         {/* Breadcrumb */}
         <div className="flex items-center gap-1 text-[11.5px] font-semibold text-gray-400 mb-1">
-          <span>Projects</span>
+          <Link href="/projects" className="hover:text-gray-700 hover:underline">Projects</Link>
           <span>&gt;</span>
           <span className="text-gray-600 font-bold">{projectName}</span>
         </div>
 
         {/* Title and Right Actions Row */}
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-[22px] font-black text-gray-900 tracking-tight leading-none">
+            <h1 className="text-[20px] sm:text-[22px] font-black text-gray-900 tracking-tight leading-tight truncate">
               {projectName}
             </h1>
-            <button className="text-gray-400 hover:text-amber-500 transition-colors">
-              <Star size={18} strokeWidth={2.2} />
-            </button>
-            <span
-              className={`font-black text-[11px] px-2.5 py-0.5 rounded-lg border uppercase tracking-wide ml-1 ${
-                projectStatus === "Completed"
-                  ? "bg-emerald-50 text-emerald-600 border-emerald-200/60"
-                  : projectStatus === "At Risk"
-                  ? "bg-rose-50 text-rose-600 border-rose-200/60"
-                  : "bg-blue-50 text-blue-600 border-blue-200/60"
-              }`}
-            >
-              {projectStatus}
+            <span className={`shrink-0 font-black text-[11px] px-2.5 py-0.5 rounded-lg border uppercase tracking-wide ml-1 ${projectStatusBadge(project.status)}`}>
+              {projectStatusLabel(project.status)}
             </span>
           </div>
 
@@ -198,13 +141,9 @@ export default function ProjectHeader({
               {assignedMembers.length > 0 ? (
                 <>
                   {assignedMembers.slice(0, 5).map((m) => (
-                    <div
-                      key={m.userId}
-                      title={`${m.name} (${m.role})`}
-                      className="flex h-[26px] w-[26px] items-center justify-center rounded-full bg-gradient-to-tr from-indigo-500 to-violet-500 text-[10px] font-bold text-white ring-2 ring-white shadow-2xs"
-                    >
-                      {m.name ? m.name[0].toUpperCase() : "U"}
-                    </div>
+                    <span key={m.userId} title={`${m.name} (${m.role})`}>
+                      <Avatar name={m.name} avatar={m.avatar ?? undefined} size={26} ring />
+                    </span>
                   ))}
                   {assignedMembers.length > 5 && (
                     <span className="flex h-[26px] items-center justify-center rounded-full bg-gray-100 px-2 text-[11px] font-black text-gray-700 ring-2 ring-white shadow-2xs">

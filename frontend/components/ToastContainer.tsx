@@ -2,7 +2,7 @@
 
 import { motion, AnimatePresence } from "framer-motion";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import {
   toast,
   ToastItem,
@@ -21,6 +21,10 @@ export default function ToastContainer() {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [confirmOptions, setConfirmOptions] = useState<ConfirmOptions | null>(null);
   const [isConfirming, setIsConfirming] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const confirmButton = useRef<HTMLButtonElement>(null);
+  const confirming = useRef(false);
 
   const removeToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -47,26 +51,44 @@ export default function ToastContainer() {
     };
   }, [removeToast]);
 
-  // Handle escape key for confirm modal
+  const handleCancel = useCallback(() => {
+    if (confirming.current) return;
+    confirmOptions?.onCancel?.();
+    setConfirmOptions(null);
+  }, [confirmOptions]);
+
   useEffect(() => {
+    if (!confirmOptions) return;
+    const opener = document.activeElement;
+    cancelButton.current?.focus();
+    return () => {
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [confirmOptions]);
+
+  useEffect(() => {
+    if (!confirmOptions) return;
+    if (isConfirming) dialog.current?.focus();
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && confirmOptions) {
+      if (e.key === "Escape") {
+        e.preventDefault();
         handleCancel();
+      } else if (e.key === "Tab") {
+        const last = e.shiftKey ? cancelButton.current : confirmButton.current;
+        const next = e.shiftKey ? confirmButton.current : cancelButton.current;
+        if (confirming.current || document.activeElement === last || document.activeElement === dialog.current || !dialog.current?.contains(document.activeElement)) {
+          e.preventDefault();
+          if (!confirming.current) next?.focus();
+        }
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [confirmOptions]);
-
-  const handleCancel = () => {
-    if (confirmOptions?.onCancel) {
-      confirmOptions.onCancel();
-    }
-    setConfirmOptions(null);
-  };
+  }, [confirmOptions, handleCancel, isConfirming]);
 
   const handleConfirmAction = async () => {
-    if (!confirmOptions) return;
+    if (!confirmOptions || confirming.current) return;
+    confirming.current = true;
     setIsConfirming(true);
     try {
       await confirmOptions.onConfirm();
@@ -74,6 +96,7 @@ export default function ToastContainer() {
     } catch (err) {
       console.error("Error executing confirm action:", err);
     } finally {
+      confirming.current = false;
       setIsConfirming(false);
     }
   };
@@ -123,10 +146,11 @@ export default function ToastContainer() {
               )}`}
             >
               <div className="mt-0.5">{getToastIcon(t.type)}</div>
-              <div className="flex-1 text-[14px] font-medium leading-relaxed text-gray-800">
+              <div role={t.type === "error" ? "alert" : "status"} className="flex-1 text-[14px] font-medium leading-relaxed text-gray-800">
                 {t.message}
               </div>
               <button
+                aria-label="Dismiss notification"
                 onClick={() => removeToast(t.id)}
                 className="text-gray-400 hover:text-gray-900 p-1 rounded-lg transition-colors cursor-pointer"
               >
@@ -150,6 +174,12 @@ export default function ToastContainer() {
           onClick={handleCancel}
         >
           <motion.div
+            ref={dialog}
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="confirmation-title"
+            aria-describedby={confirmOptions.message ? "confirmation-message" : undefined}
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -185,12 +215,12 @@ export default function ToastContainer() {
                 )}
               </div>
               
-              <h3 className={`text-[19px] font-bold text-gray-900 ${confirmOptions.message ? 'mb-2' : 'mb-8'}`}>
+              <h3 id="confirmation-title" className={`text-[19px] font-bold text-gray-900 ${confirmOptions.message ? 'mb-2' : 'mb-8'}`}>
                 {confirmOptions.title || "Confirm Action"}
               </h3>
               
               {!!confirmOptions.message && (
-                <p className="text-[15px] text-gray-500 font-medium leading-relaxed mb-8 px-2">
+                <p id="confirmation-message" className="text-[15px] text-gray-500 font-medium leading-relaxed mb-8 px-2">
                   {confirmOptions.message}
                 </p>
               )}
@@ -198,6 +228,7 @@ export default function ToastContainer() {
 
             <div className="flex items-center justify-center gap-3 w-full relative z-10">
               <button
+                ref={cancelButton}
                 type="button"
                 disabled={isConfirming}
                 onClick={handleCancel}
@@ -206,6 +237,7 @@ export default function ToastContainer() {
                 {confirmOptions.cancelText || "Cancel"}
               </button>
               <button
+                ref={confirmButton}
                 type="button"
                 disabled={isConfirming}
                 onClick={handleConfirmAction}
@@ -218,7 +250,7 @@ export default function ToastContainer() {
                 } disabled:opacity-50`}
               >
                 {isConfirming && <Loader2 size={16} className="animate-spin" />}
-                <span>{confirmOptions.confirmText || "Confirm"}</span>
+                <span>{isConfirming ? "Please wait…" : confirmOptions.confirmText || "Confirm"}</span>
               </button>
             </div>
           </motion.div>

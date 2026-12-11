@@ -1,8 +1,10 @@
+
+import type { DashboardData } from "@/lib/dashboardTypes";
 import Avatar from "./Avatar";
 import Link from "next/link";
 import { Activity } from "lucide-react";
 
-export default function ActivityFeedCard({ activityFeed = [] }: { activityFeed?: any[] }) {
+export default function ActivityFeedCard({ activityFeed = [] }: { activityFeed?: DashboardData["activityFeed"] }) {
   return (
     <div className="w-full h-full flex-1 flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-4 sm:p-4.5 shadow-2xs overflow-hidden min-h-0">
       <div className="flex items-center justify-between shrink-0 mb-2 px-0.5">

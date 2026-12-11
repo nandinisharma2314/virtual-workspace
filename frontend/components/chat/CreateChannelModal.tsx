@@ -1,5 +1,6 @@
 "use client";
 
+import type { ChatChannel, ChatMember } from "@/lib/chatTypes";
 import React, { useState, useEffect } from "react";
 import {
   X,
@@ -8,18 +9,17 @@ import {
   Users,
   Search,
   Check,
-  Sparkles,
   Plus,
   AlertCircle,
   Loader2,
   Mail,
-  CheckCheck,
 } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { motion, AnimatePresence } from "framer-motion";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
-import { useChannelThemes, DEFAULT_CHANNEL_THEMES } from "@/lib/useAdminData";
+import { useChannelThemes } from "@/lib/useAdminData";
+import { toast } from "@/lib/toast";
 
 export const channelThemes = [
   {
@@ -63,7 +63,7 @@ export const channelThemes = [
 interface CreateChannelModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onChannelCreated: (newChannel: any) => void;
+  onChannelCreated: (newChannel: ChatChannel) => void;
 }
 
 export default function CreateChannelModal({
@@ -72,13 +72,14 @@ export default function CreateChannelModal({
   onChannelCreated,
 }: CreateChannelModalProps) {
   const { currentWorkspace, can } = useWorkspace();
-  const canCreateChannel = currentWorkspace ? (Boolean(currentWorkspace.isOwner) || can("channels:create")) : true;
+  const canCreateChannel = Boolean(currentWorkspace) && can("channels:create");
   const dynamicThemes = useChannelThemes();
   const [channelName, setChannelName] = useState("");
   const [description, setDescription] = useState("");
-  const [selectedTheme, setSelectedTheme] = useState(channelThemes[0]);
-  const [teamUsers, setTeamUsers] = useState<any[]>([]);
-  const [currentUser, setCurrentUser] = useState<any>(null);
+  const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
+  const selectedTheme = dynamicThemes.find((t) => t.id === selectedThemeId) ?? dynamicThemes[0] ?? channelThemes[0];
+  const [teamUsers, setTeamUsers] = useState<ChatMember[]>([]);
+  const [currentUser, setCurrentUser] = useState<ChatMember | null>(null);
   const [selectedUserEmails, setSelectedUserEmails] = useState<string[]>([]);
   const [manualEmail, setManualEmail] = useState("");
   const [manualEmailError, setManualEmailError] = useState("");
@@ -87,43 +88,22 @@ export default function CreateChannelModal({
   const [errorMessage, setErrorMessage] = useState("");
   const [showValidation, setShowValidation] = useState(false);
 
+  // Workspace members (and the current user, who is added automatically) for member selection
   useEffect(() => {
-    if (dynamicThemes.length > 0) setSelectedTheme(dynamicThemes[0]);
-  }, [dynamicThemes]);
+    if (!isOpen || !currentWorkspace?.id) return;
 
-  // Fetch workspace users and current user for member selection
-  useEffect(() => {
-    if (!isOpen) return;
-
-    const token = document.cookie
-      .split("; ")
-      .find((row) => row.startsWith("token="))
-      ?.split("=")[1];
-
-    if (!token) return;
-
-    // Fetch team users
-    fetch(`${API_URL}/chat/direct-message-users`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
+    fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders() })
       .then((res) => (res.ok ? res.json() : []))
-      .then((data) => {
-        if (Array.isArray(data)) {
-          setTeamUsers(data);
-        }
-      })
+      .then((data) => setTeamUsers(Array.isArray(data) ? data : []))
       .catch(console.error);
 
-    // Fetch current logged in user
-    fetch(`${API_URL}/auth/me`, {
-      headers: { Authorization: `Bearer ${token}` },
-    })
+    fetch(`${API_URL}/auth/me`, { headers: getAuthHeaders() })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data) setCurrentUser(data);
       })
       .catch(console.error);
-  }, [isOpen]);
+  }, [isOpen, currentWorkspace?.id]);
 
   // Clean slug handle
   const slug = channelName
@@ -131,6 +111,11 @@ export default function CreateChannelModal({
     .trim()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
+
+  // The creator joins automatically, so only other workspace members are listed.
+  const selectableUsers = teamUsers.filter(
+    (u) => u.email && u.id !== currentUser?.id && u.email.toLowerCase() !== currentUser?.email?.toLowerCase()
+  );
 
   const toggleUserSelection = (email?: string) => {
     if (!email) return;
@@ -143,9 +128,6 @@ export default function CreateChannelModal({
   };
 
   const handleSelectAll = () => {
-    const selectableUsers = teamUsers.filter(
-      (u) => u.email && u.email.toLowerCase() !== currentUser?.email?.toLowerCase()
-    );
     const selectableEmails = selectableUsers.map((u) => u.email.toLowerCase());
     
     // Check if all selectable users are already selected
@@ -167,11 +149,11 @@ export default function CreateChannelModal({
     }
   };
 
-  const handleAddManualEmail = (e?: React.FormEvent) => {
-    if (e) e.preventDefault();
+  /** Adds an email typed by the user (from the email field or the member search). */
+  const addEmail = (rawEmail: string) => {
     setManualEmailError("");
-    const email = manualEmail.trim().toLowerCase();
-    
+    const email = rawEmail.trim().toLowerCase();
+
     if (!email) return;
 
     // Basic email validation
@@ -196,7 +178,7 @@ export default function CreateChannelModal({
     setSelectedUserEmails((prev) => prev.filter((e) => e.toLowerCase() !== clean));
   };
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleCreate = async (e: React.FormEvent | React.MouseEvent) => {
     e.preventDefault();
     if (!channelName.trim()) {
       setShowValidation(true);
@@ -214,25 +196,29 @@ export default function CreateChannelModal({
     try {
       const res = await fetch(`${API_URL}/chat/channels`, {
         method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getAuthHeaders(),
-        },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           name: channelName.trim(),
           description: description.trim(),
           bgGradient: selectedTheme.gradient,
           memberEmails: selectedUserEmails,
-          workspaceId: currentWorkspace?.id,
         }),
       });
 
       if (!res.ok) {
-        const err = await res.json();
-        throw new Error(err.message || "Failed to create channel.");
+        throw new Error(await readApiError(res, "Failed to create channel."));
       }
 
       const newChannel = await res.json();
+      const failed: { email: string; reason: string }[] = newChannel.failedInvites ?? [];
+      if (failed.length > 0) {
+        toast.warning(
+          `Channel created, but ${failed.length === 1 ? failed[0].email : `${failed.length} people`} couldn't be invited: ${failed[0].reason}`,
+          7000,
+        );
+      } else if (selectedUserEmails.length > 0) {
+        toast.success("Channel created and invitations sent");
+      }
 
       // Reset fields
       setChannelName("");
@@ -244,20 +230,19 @@ export default function CreateChannelModal({
 
       onChannelCreated(newChannel);
       onClose();
-    } catch (err: any) {
-      setErrorMessage(err.message || "An unexpected error occurred.");
+    } catch (err) {
+      setErrorMessage(err instanceof Error && err.message ? err.message : "An unexpected error occurred.");
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const filteredUsers = teamUsers.filter((u) => {
+  const filteredUsers = selectableUsers.filter((u) => {
     if (!searchMemberQuery.trim()) return true;
     const q = searchMemberQuery.toLowerCase();
     return (
       u.name?.toLowerCase().includes(q) ||
       u.email?.toLowerCase().includes(q) ||
-      u.role?.toLowerCase().includes(q) ||
       u.department?.toLowerCase().includes(q)
     );
   });
@@ -302,7 +287,7 @@ export default function CreateChannelModal({
                     Create a Channel
                   </h3>
                   <p className="text-[12px] font-medium text-white/80">
-                    Connect with teammates in a private workspace room
+                    A members-only space for a topic, project or team
                   </p>
                 </div>
               </div>
@@ -310,7 +295,7 @@ export default function CreateChannelModal({
               {/* Privacy Pill */}
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/25 backdrop-blur-md text-[11px] font-bold text-white/95 mt-1 border border-white/10">
                 <Lock size={12} strokeWidth={2.5} className="text-amber-300" />
-                <span>Private Channel &mdash; visible only to members you add</span>
+                <span>Members only &mdash; people you add and workspace admins</span>
               </div>
             </div>
 
@@ -388,7 +373,7 @@ export default function CreateChannelModal({
                       <button
                         type="button"
                         key={theme.id}
-                        onClick={() => setSelectedTheme(theme)}
+                        onClick={() => setSelectedThemeId(theme.id)}
                         className={`h-10 rounded-xl ${theme.bgClass} relative flex items-center justify-center shadow-xs transition-all hover:scale-105 active:scale-95 ${
                           isSelected ? "ring-3 ring-blue-500 ring-offset-2 scale-105 shadow-md" : "opacity-85 hover:opacity-100"
                         }`}
@@ -410,17 +395,17 @@ export default function CreateChannelModal({
                       <span>Add Members</span>
                     </label>
                     <p className="text-[11.5px] text-gray-500 font-medium">
-                      Select colleagues who should have access right away
+                      People you add get an invitation to join
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {teamUsers.length > 0 && (
+                    {selectableUsers.length > 0 && (
                       <button
                         type="button"
                         onClick={handleSelectAll}
                         className="text-[11.5px] font-bold text-blue-600 hover:text-blue-700 bg-blue-50/80 hover:bg-blue-100 px-2 py-0.5 rounded-md transition-colors"
                       >
-                        {teamUsers.filter(u => u.email && u.email.toLowerCase() !== currentUser?.email?.toLowerCase()).every(u => selectedUserEmails.some(e => e.toLowerCase() === u.email.toLowerCase()))
+                        {selectableUsers.every(u => selectedUserEmails.some(e => e.toLowerCase() === u.email.toLowerCase()))
                           ? "Deselect All"
                           : "Select All"}
                       </button>
@@ -482,7 +467,7 @@ export default function CreateChannelModal({
                     type="text"
                     value={searchMemberQuery}
                     onChange={(e) => setSearchMemberQuery(e.target.value)}
-                    placeholder="Search workspace members by name, email, or role..."
+                    placeholder="Search workspace members by name or email..."
                     className="w-full pl-8 pr-8 py-1.5 bg-gray-50/90 border border-gray-200 rounded-lg text-[12px] font-medium text-gray-800 placeholder:text-gray-400 focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all"
                   />
                   {searchMemberQuery && (
@@ -504,10 +489,6 @@ export default function CreateChannelModal({
                       const isSelected = selectedUserEmails.some(
                         (e) => e.toLowerCase() === u.email?.toLowerCase()
                       );
-                      const isCurrentUser =
-                        (currentUser?.email &&
-                          u.email?.toLowerCase() === currentUser?.email?.toLowerCase()) ||
-                        (currentUser?.id && u.id === currentUser?.id);
                       const person = u.name ? u.name.split(" ")[0].toLowerCase() : "user";
 
                       return (
@@ -541,16 +522,6 @@ export default function CreateChannelModal({
                                 <p className="text-[12.5px] font-bold text-gray-800 truncate leading-tight">
                                   {u.name}
                                 </p>
-                                {isCurrentUser && (
-                                  <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-700 text-[10px] font-extrabold uppercase tracking-wide">
-                                    Owner (You)
-                                  </span>
-                                )}
-                                {u.role && !isCurrentUser && (
-                                  <span className="px-1.5 py-0.2 rounded bg-gray-100 text-gray-600 text-[10px] font-semibold">
-                                    {u.role}
-                                  </span>
-                                )}
                                 {u.department && (
                                   <span className="text-[10px] text-gray-400 font-medium hidden sm:inline">
                                     &bull; {u.department}
@@ -578,14 +549,15 @@ export default function CreateChannelModal({
                   ) : (
                     <div className="p-4 text-center">
                       <p className="text-[12.5px] text-gray-500 font-medium">
-                        No members found matching &quot;{searchMemberQuery}&quot;
+                        {searchMemberQuery
+                          ? <>No members found matching &quot;{searchMemberQuery}&quot;</>
+                          : "No other members in this workspace yet"}
                       </p>
                       {searchMemberQuery.includes("@") && (
                         <button
                           type="button"
                           onClick={() => {
-                            setManualEmail(searchMemberQuery);
-                            handleAddManualEmail();
+                            addEmail(searchMemberQuery);
                             setSearchMemberQuery("");
                           }}
                           className="mt-2 text-[12px] text-blue-600 font-bold hover:underline inline-flex items-center gap-1"
@@ -612,10 +584,10 @@ export default function CreateChannelModal({
                         onKeyDown={(e) => {
                           if (e.key === "Enter") {
                             e.preventDefault();
-                            handleAddManualEmail();
+                            addEmail(manualEmail);
                           }
                         }}
-                        placeholder="Or invite external colleague by email..."
+                        placeholder="Or add someone by email..."
                         className={`w-full pl-8 pr-3 py-1.5 bg-gray-50/80 border rounded-lg text-[12px] font-medium text-gray-800 placeholder:text-gray-400 focus:bg-white focus:outline-none focus:border-blue-500 transition-all ${
                           manualEmailError ? "border-rose-300 ring-1 ring-rose-200" : "border-gray-200"
                         }`}
@@ -623,7 +595,7 @@ export default function CreateChannelModal({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleAddManualEmail()}
+                      onClick={() => addEmail(manualEmail)}
                       disabled={!manualEmail.trim()}
                       className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 active:bg-blue-200 text-blue-700 font-bold text-[12px] rounded-lg disabled:opacity-40 disabled:hover:bg-blue-50 transition-colors shrink-0 flex items-center gap-1 border border-blue-200/60"
                     >
@@ -643,7 +615,8 @@ export default function CreateChannelModal({
               <div className="p-3 bg-amber-50/60 border border-amber-200/80 rounded-xl flex items-start gap-2.5 text-amber-900 text-[12px]">
                 <Lock size={15} className="shrink-0 mt-0.5 text-amber-600" />
                 <div>
-                  <strong>Strict Privacy:</strong> Other workspace members will NOT see this channel in their sidebar or search until you explicitly add them. You (channel creator) are automatically included.
+                  <strong>Who can see it:</strong> you, the people who accept your invitation, and workspace admins.
+                  People outside the workspace are invited to the workspace first (if you may invite members).
                 </div>
               </div>
             </form>

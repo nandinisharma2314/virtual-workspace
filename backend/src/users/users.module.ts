@@ -1,9 +1,11 @@
 import { Module } from '@nestjs/common';
-import { UsersController } from './users.controller.js';
+import { AvatarsController, UsersController } from './users.controller.js';
 import { UsersService } from './users.service.js';
+import { WorkspacesModule } from '../workspaces/workspaces.module.js';
 
 @Module({
-  controllers: [UsersController],
+  imports: [WorkspacesModule],
+  controllers: [UsersController, AvatarsController],
   providers: [UsersService],
   exports: [UsersService],
 })

@@ -1,34 +1,72 @@
 "use client";
 
-import { useState, useEffect, Suspense, FormEvent } from "react";
+import { useState, useEffect, useRef, Suspense, FormEvent } from "react";
 import Link from "next/link";
 import Image from "next/image";
-import { Mail, Lock, User, Eye, EyeOff, AlertCircle, Check, TrendingUp, ShieldCheck } from "lucide-react";
+import { Mail, Lock, User, Eye, EyeOff, AlertCircle, Check } from "lucide-react";
 import { useSearchParams } from "next/navigation";
-import { API_URL } from "@/lib/apis";
+import { API_URL, getAuthToken, navigateAfterSessionChange, readApiError, setSession } from "@/lib/apis";
+
+/** Same rule as the server: a domain with a dot and a top-level part of 2+ letters. */
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/;
+
+type InviteSummary = { workspaceName: string; inviterName: string; invitedEmail: string; status: string };
 
 function RegisterForm() {
+  const searchParams = useSearchParams();
+  const inviteToken = [searchParams.get("token"), searchParams.get("invite")].find((value) => value && value !== "true") ?? "";
+  return <RegistrationAttempt key={inviteToken} inviteToken={inviteToken} />;
+}
+
+function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
   const searchParams = useSearchParams();
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const [fullName, setFullName] = useState("");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(() => searchParams.get("email") ?? "");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [terms, setTerms] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
 
+  const pending = useRef<AbortController | null>(null);
+  const [inviteResolved, setInviteResolved] = useState(!inviteToken);
+
+  useEffect(() => () => pending.current?.abort(), []);
+
+  const [invite, setInvite] = useState<InviteSummary | null>(null);
+  const [inviteError, setInviteError] = useState("");
+
+  // An invitation decides the address: show where the account will join and use that email.
   useEffect(() => {
-    const emailParam = searchParams.get("email");
-    if (emailParam) {
-      setEmail(emailParam);
-    }
-  }, [searchParams]);
+    if (!inviteToken) return;
+    const request = new AbortController();
+    fetch(`${API_URL}/workspaces/invites/${encodeURIComponent(inviteToken)}/summary`, {
+      signal: AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]),
+    })
+      .then(async (res) => (res.ok ? ((await res.json()) as InviteSummary) : Promise.reject(await readApiError(res, "This invitation link is not valid."))))
+      .then((summary) => {
+        if (request.signal.aborted) return;
+        if (summary.status !== "pending") {
+          setInviteError(`This invitation is ${summary.status}. You can still create an account, or ask for a new invitation.`);
+          return;
+        }
+        setInvite(summary);
+        setEmail(summary.invitedEmail);
+      })
+      .catch((message: unknown) => {
+        if (!request.signal.aborted) setInviteError(typeof message === "string" ? message : "This invitation link could not be checked.");
+      })
+      .finally(() => {
+        if (!request.signal.aborted) setInviteResolved(true);
+      });
+    return () => request.abort();
+  }, [inviteToken]);
 
   const reqs = {
-    length: password.length >= 8,
+    length: Array.from(password).length >= 8,
     uppercase: /[A-Z]/.test(password),
     number: /[0-9]/.test(password),
     special: /[^A-Za-z0-9]/.test(password),
@@ -61,13 +99,16 @@ function RegisterForm() {
 
   const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
+    if (pending.current || !inviteResolved) return;
     const newErrors: Record<string, string> = {};
 
     if (!fullName.trim()) newErrors.fullName = "Please enter your full name.";
     if (!email.trim()) newErrors.email = "Please enter your work email.";
-    else if (!/^\S+@\S+\.\S+$/.test(email)) newErrors.email = "Please enter a valid work email.";
+    else if (!EMAIL_PATTERN.test(email.trim())) newErrors.email = "Please enter a valid work email.";
 
     if (!password) newErrors.password = "Please create a password.";
+    else if (!reqs.length) newErrors.password = "Use at least 8 characters.";
+    else if (new TextEncoder().encode(password).length > 72) newErrors.password = "Use at most 72 bytes. Some characters use more than one byte.";
     else if (strengthScore < 2) newErrors.password = "Please create a stronger password.";
 
     if (!confirmPassword) newErrors.confirmPassword = "Please confirm your password.";
@@ -78,38 +119,44 @@ function RegisterForm() {
     setErrors(newErrors);
 
     if (Object.keys(newErrors).length === 0) {
+      const request = new AbortController();
+      pending.current = request;
+      const previousSession = getAuthToken();
+      const current = () => !request.signal.aborted && getAuthToken() === previousSession;
       setIsLoading(true);
       try {
-        const inviteParam = searchParams.get("token") || searchParams.get("invite");
         const res = await fetch(`${API_URL}/auth/register`, {
           method: "POST",
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(20_000)]),
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name: fullName, email, password, inviteToken: inviteParam || undefined }),
+          body: JSON.stringify({
+            name: fullName.trim(),
+            email: email.trim(),
+            password,
+            // An invalid or expired invitation is reported instead of silently ignored.
+            inviteToken: invite ? inviteToken : undefined,
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            language: navigator.language,
+          }),
         });
 
         if (res.ok) {
           const data = await res.json();
-          document.cookie = `token=${data.access_token}; path=/; max-age=86400; SameSite=Lax`;
-          localStorage.setItem("token", data.access_token);
-          if (data.activeWorkspaceId) {
-            document.cookie = `active_workspace_id=${data.activeWorkspaceId}; path=/; max-age=86400; SameSite=Lax`;
-            localStorage.setItem("active_workspace_id", String(data.activeWorkspaceId));
-          }
-          window.location.href = "/";
+          if (!current()) return;
+          setSession(data.access_token, data.activeWorkspaceId, { persistent: true });
+          navigateAfterSessionChange("/");
         } else {
-          const errorData = await res.json();
-          setErrors((prev) => ({
-            ...prev,
-            api: errorData.message || "Registration failed. Please check your credentials.",
-          }));
+          const message = await readApiError(res, "Registration failed. Please check your details.");
+          if (current()) setErrors((prev) => ({ ...prev, api: message }));
         }
       } catch {
-        setErrors((prev) => ({
+        if (current()) setErrors((prev) => ({
           ...prev,
           api: "Unable to connect to the authentication server. Please check your network.",
         }));
       } finally {
-        setIsLoading(false);
+        pending.current = null;
+        if (!request.signal.aborted) setIsLoading(false);
       }
     }
   };
@@ -193,18 +240,14 @@ function RegisterForm() {
                 />
               </Link>
             </div>
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-purple-50 border border-purple-200/60 text-purple-700 text-xs font-semibold mb-3">
-              <span className="w-2 h-2 rounded-full bg-purple-600 animate-pulse" />
-              <span>Sprint Telemetry & Automation</span>
-            </div>
             <h1 className="text-3xl sm:text-4xl lg:text-[38px] font-extrabold text-slate-900 tracking-tight leading-[1.14]">
-              Build faster with<br />
+              Your team&apos;s work,<br />
               <span className="bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-800 bg-clip-text text-transparent">
-                intelligent workflows
+                in one place
               </span>
             </h1>
             <p className="mt-2.5 text-sm text-slate-500 font-normal">
-              Automated sprints, live velocity graphs, and team orchestration.
+              Chat, video meetings, boards, sprints and documents for your team.
             </p>
           </div>
 
@@ -222,7 +265,7 @@ function RegisterForm() {
               <div className="relative w-full h-full flex items-center justify-center animate-float-hero">
                 <Image
                   src="/login-dashboard-preview.png"
-                  alt="WorkFlow 3D Telemetry Dashboard"
+                  alt="nannex dashboard preview"
                   width={560}
                   height={560}
                   className="w-full h-full object-cover rounded-2xl transform group-hover:scale-[1.02] transition-transform duration-500 drop-shadow-[0_15px_30px_rgba(0,0,0,0.45)]"
@@ -230,105 +273,9 @@ function RegisterForm() {
                 />
               </div>
 
-              {/* FLOATING ANIMATED GRAPH 1: Live Sprint Velocity Card (Top-Right) */}
-              <div className="absolute -top-5 -right-3 sm:-right-5 z-20 bg-white/95 backdrop-blur-md rounded-2xl p-3 sm:p-3.5 shadow-xl shadow-purple-950/20 border border-purple-100/90 animate-float-badge w-[185px] sm:w-[195px]">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Velocity</span>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                    <TrendingUp className="w-2.5 h-2.5" /> +42.8%
-                  </span>
-                </div>
-                <div className="text-sm font-extrabold text-slate-900 leading-tight mb-2">
-                  94.2 pts <span className="text-[10px] font-normal text-slate-400">/ sprint</span>
-                </div>
-                
-                {/* Dynamic SVG Animated Area Chart */}
-                <svg viewBox="0 0 160 38" className="w-full h-8 overflow-visible">
-                  <defs>
-                    <linearGradient id="velocityAreaGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor="#7c3aed" stopOpacity="0.38" />
-                      <stop offset="100%" stopColor="#7c3aed" stopOpacity="0.0" />
-                    </linearGradient>
-                    <linearGradient id="velocityLineGrad" x1="0" y1="0" x2="1" y2="0">
-                      <stop offset="0%" stopColor="#9333ea" />
-                      <stop offset="60%" stopColor="#6366f1" />
-                      <stop offset="100%" stopColor="#06b6d4" />
-                    </linearGradient>
-                  </defs>
-                  <path
-                    d="M 0 30 C 25 32, 45 16, 75 20 C 105 24, 125 7, 160 4"
-                    fill="none"
-                    stroke="url(#velocityLineGrad)"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                  />
-                  <path
-                    d="M 0 30 C 25 32, 45 16, 75 20 C 105 24, 125 7, 160 4 L 160 38 L 0 38 Z"
-                    fill="url(#velocityAreaGrad)"
-                  />
-                  {/* Glowing Pulse Dot at Current Peak */}
-                  <circle cx="160" cy="4" r="5" fill="#06b6d4" className="animate-ping opacity-75" />
-                  <circle cx="160" cy="4" r="3" fill="#06b6d4" />
-                </svg>
-              </div>
-
-              {/* FLOATING ANIMATED GRAPH 2: Automations & Realtime Telemetry Card (Bottom-Left) */}
-              <div className="absolute -bottom-5 -left-3 sm:-left-5 z-20 bg-white/95 backdrop-blur-md rounded-2xl p-3 sm:p-3.5 shadow-xl shadow-purple-950/20 border border-purple-100/90 animate-float-badge-delayed flex items-center gap-3 w-[205px] sm:w-[215px]">
-                {/* Circular Progress Gauge */}
-                <div className="relative w-10 h-10 shrink-0 flex items-center justify-center">
-                  <svg className="w-10 h-10 -rotate-90" viewBox="0 0 36 36">
-                    <path
-                      className="text-slate-100"
-                      strokeWidth="3.5"
-                      stroke="currentColor"
-                      fill="none"
-                      d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    />
-                    <path
-                      className="text-purple-600"
-                      strokeDasharray="94, 100"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      stroke="currentColor"
-                      fill="none"
-                      d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    />
-                  </svg>
-                  <span className="absolute text-[10px] font-black text-purple-700">94%</span>
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-bold text-slate-800 truncate">Automations Active</div>
-                  <div className="text-[10px] text-slate-500 font-medium flex items-center gap-1.5 mt-0.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>1,420 runs today</span>
-                  </div>
-                  
-                  {/* Realtime Animated Equalizer Activity Bars */}
-                  <div className="flex items-end gap-1 h-3 mt-1.5">
-                    <span className="w-1 rounded-full bg-purple-600 animate-[bar-pulse-1_1.2s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-indigo-500 animate-[bar-pulse-2_1.5s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-purple-400 animate-[bar-pulse-3_1.1s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-cyan-400 animate-[bar-pulse-4_1.4s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-emerald-400 animate-[bar-pulse-5_1.3s_ease-in-out_infinite]" />
-                  </div>
-                </div>
-              </div>
-
             </div>
           </div>
 
-          {/* Subtle Bottom Accent Indicator */}
-          <div className="relative z-10 hidden lg:flex items-center justify-between text-xs text-slate-500 font-medium pt-2">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Encrypted cloud workstation</span>
-            </div>
-            <div className="flex items-center gap-1.5 text-slate-400">
-              <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-              <span>SOC2 Type II Certified</span>
-            </div>
-          </div>
         </div>
 
         {/* RIGHT PANEL: Crisp White Interactive Sign-Up Form Area */}
@@ -341,24 +288,37 @@ function RegisterForm() {
                 Create your account
               </h2>
               <p className="text-sm text-slate-500 mt-1 font-normal">
-                Join thousands of teams shipping faster.
+                {invite
+                  ? `${invite.inviterName} invited you to join ${invite.workspaceName}.`
+                  : "Create your workspace and invite your team."}
               </p>
             </div>
 
+            {inviteError && (
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200/70 text-amber-800 text-xs font-medium flex items-center gap-2.5 mb-5 shadow-sm">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{inviteError}</span>
+              </div>
+            )}
+
             {/* Error Notification */}
             {errors.api && (
-              <div className="p-3.5 rounded-2xl bg-red-50 border border-red-200/70 text-red-600 text-xs font-medium flex items-center gap-2.5 mb-5 shadow-sm">
+              <div role="alert" className="p-3.5 rounded-2xl bg-red-50 border border-red-200/70 text-red-600 text-xs font-medium flex items-center gap-2.5 mb-5 shadow-sm">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{errors.api}</span>
               </div>
             )}
 
+            <p role="status" aria-label="Registration progress" className="sr-only">
+              {!inviteResolved ? "Checking invitation…" : isLoading ? "Creating account…" : ""}
+            </p>
+
             {/* Form */}
-            <form onSubmit={handleSubmit} className="space-y-3.5">
+            <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
               
               {/* Full Name Input */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700 tracking-wide">
+                <label htmlFor="register-fullName" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Full Name
                 </label>
                 <div className="relative group">
@@ -368,6 +328,11 @@ function RegisterForm() {
                   <input
                     type="text"
                     required
+                    id="register-fullName"
+                    autoComplete="name"
+                    aria-invalid={Boolean(errors.fullName)}
+                    aria-describedby={errors.fullName ? "register-fullName-error" : undefined}
+                    readOnly={isLoading}
                     value={fullName}
                     onChange={(e) => {
                       setFullName(e.target.value);
@@ -380,13 +345,13 @@ function RegisterForm() {
                   />
                 </div>
                 {errors.fullName && (
-                  <p className="text-[11px] text-rose-500 pl-1 font-medium">{errors.fullName}</p>
+                  <p id="register-fullName-error" role="alert" className="text-[11px] text-rose-500 pl-1 font-medium">{errors.fullName}</p>
                 )}
               </div>
 
               {/* Work Email Input */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700 tracking-wide">
+                <label htmlFor="register-email" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Work Email
                 </label>
                 <div className="relative group">
@@ -396,7 +361,13 @@ function RegisterForm() {
                   <input
                     type="email"
                     required
+                    id="register-email"
+                    autoComplete="email"
+                    aria-invalid={Boolean(errors.email)}
+                    aria-describedby={errors.email ? "register-email-error" : undefined}
                     value={email}
+                    readOnly={Boolean(invite) || isLoading || !inviteResolved}
+                    title={invite ? "Invitations are for the address they were sent to" : undefined}
                     onChange={(e) => {
                       setEmail(e.target.value);
                       if (errors.email) setErrors({ ...errors, email: "" });
@@ -408,13 +379,13 @@ function RegisterForm() {
                   />
                 </div>
                 {errors.email && (
-                  <p className="text-[11px] text-rose-500 pl-1 font-medium">{errors.email}</p>
+                  <p id="register-email-error" role="alert" className="text-[11px] text-rose-500 pl-1 font-medium">{errors.email}</p>
                 )}
               </div>
 
               {/* Password Input */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700 tracking-wide">
+                <label htmlFor="register-password" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Password
                 </label>
                 <div className="relative group">
@@ -424,6 +395,11 @@ function RegisterForm() {
                   <input
                     type={showPassword ? "text" : "password"}
                     required
+                    id="register-password"
+                    autoComplete="new-password"
+                    aria-invalid={Boolean(errors.password)}
+                    aria-describedby={errors.password ? "register-password-error" : undefined}
+                    readOnly={isLoading}
                     value={password}
                     onChange={(e) => {
                       setPassword(e.target.value);
@@ -436,6 +412,7 @@ function RegisterForm() {
                   />
                   <button
                     type="button"
+                    aria-label={showPassword ? "Hide password" : "Show password"}
                     onClick={() => setShowPassword(!showPassword)}
                     className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
                   >
@@ -443,7 +420,7 @@ function RegisterForm() {
                   </button>
                 </div>
                 {errors.password && (
-                  <p className="text-[11px] text-rose-500 pl-1 font-medium">{errors.password}</p>
+                  <p id="register-password-error" role="alert" className="text-[11px] text-rose-500 pl-1 font-medium">{errors.password}</p>
                 )}
 
                 {/* Password Strength Indicator */}
@@ -490,7 +467,7 @@ function RegisterForm() {
 
               {/* Confirm Password Input */}
               <div className="space-y-1.5">
-                <label className="block text-xs font-semibold text-slate-700 tracking-wide">
+                <label htmlFor="register-confirmPassword" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Confirm Password
                 </label>
                 <div className="relative group">
@@ -500,6 +477,11 @@ function RegisterForm() {
                   <input
                     type={showConfirmPassword ? "text" : "password"}
                     required
+                    id="register-confirmPassword"
+                    autoComplete="new-password"
+                    aria-invalid={Boolean(errors.confirmPassword)}
+                    aria-describedby={errors.confirmPassword ? "register-confirmPassword-error" : undefined}
+                    readOnly={isLoading}
                     value={confirmPassword}
                     onChange={(e) => {
                       setConfirmPassword(e.target.value);
@@ -512,6 +494,7 @@ function RegisterForm() {
                   />
                   <button
                     type="button"
+                    aria-label={showConfirmPassword ? "Hide confirmation password" : "Show confirmation password"}
                     onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                     className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
                   >
@@ -519,7 +502,7 @@ function RegisterForm() {
                   </button>
                 </div>
                 {errors.confirmPassword && (
-                  <p className="text-[11px] text-rose-500 pl-1 font-medium">{errors.confirmPassword}</p>
+                  <p id="register-confirmPassword-error" role="alert" className="text-[11px] text-rose-500 pl-1 font-medium">{errors.confirmPassword}</p>
                 )}
               </div>
 
@@ -529,6 +512,8 @@ function RegisterForm() {
                   <input
                     type="checkbox"
                     checked={terms}
+                    disabled={isLoading}
+                    aria-describedby={errors.terms ? "register-terms-error" : undefined}
                     onChange={(e) => {
                       setTerms(e.target.checked);
                       if (errors.terms) setErrors({ ...errors, terms: "" });
@@ -536,25 +521,19 @@ function RegisterForm() {
                     className="w-4 h-4 rounded text-purple-600 focus:ring-purple-500 border-slate-300 cursor-pointer accent-purple-600"
                   />
                   <span className="text-xs font-medium text-slate-600">
-                    I agree to the{" "}
-                    <Link href="#" className="text-purple-600 hover:text-purple-700 font-semibold transition-colors">
-                      Terms
-                    </Link>{" "}
-                    and{" "}
-                    <Link href="#" className="text-purple-600 hover:text-purple-700 font-semibold transition-colors">
-                      Privacy Policy
-                    </Link>
+                    I agree to the <span className="font-semibold text-slate-700">Terms</span> and{" "}
+                    <span className="font-semibold text-slate-700">Privacy Policy</span>
                   </span>
                 </label>
                 {errors.terms && (
-                  <p className="text-[11px] text-rose-500 pt-0.5 pl-1 font-medium">{errors.terms}</p>
+                  <p id="register-terms-error" role="alert" className="text-[11px] text-rose-500 pt-0.5 pl-1 font-medium">{errors.terms}</p>
                 )}
               </div>
 
               {/* Sign Up Button */}
               <button
                 type="submit"
-                disabled={isLoading}
+                disabled={isLoading || !inviteResolved}
                 className="w-full mt-2 py-3 px-6 rounded-2xl bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-700 text-white font-semibold text-xs sm:text-sm shadow-xl shadow-purple-600/25 hover:shadow-purple-600/40 hover:scale-[1.01] active:scale-[0.99] transition-all flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed group cursor-pointer"
               >
                 <span>{isLoading ? "Creating account..." : "Create account"}</span>
@@ -563,44 +542,6 @@ function RegisterForm() {
                 )}
               </button>
             </form>
-
-            {/* Divider */}
-            <div className="mt-5 mb-4 relative flex items-center justify-center">
-              <div className="absolute inset-0 flex items-center">
-                <div className="w-full border-t border-slate-200/80" />
-              </div>
-              <span className="relative px-3 bg-white text-xs text-slate-400 font-medium">
-                or continue with
-              </span>
-            </div>
-
-            {/* Social Logins */}
-            <div className="grid grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => alert("Google SSO is configured via workspace domain authentication in the admin panel.")}
-                className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl border border-slate-200/90 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shadow-sm transition-all hover:border-slate-300 cursor-pointer"
-              >
-                <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24">
-                  <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4"/>
-                  <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-                  <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-                  <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-                </svg>
-                <span>Google</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => alert("GitHub SSO is configured via workspace domain authentication in the admin panel.")}
-                className="flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl border border-slate-200/90 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 shadow-sm transition-all hover:border-slate-300 cursor-pointer"
-              >
-                <svg className="w-4 h-4 shrink-0 fill-slate-900" viewBox="0 0 24 24">
-                  <path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0024 12c0-6.63-5.37-12-12-12z" />
-                </svg>
-                <span>GitHub</span>
-              </button>
-            </div>
 
             {/* Sign in prompt footer */}
             <div className="mt-6 text-center">

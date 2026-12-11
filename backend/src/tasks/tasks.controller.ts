@@ -1,3 +1,4 @@
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import {
   Controller,
   Get,
@@ -9,243 +10,212 @@ import {
   UseGuards,
   Req,
   Query,
-  ParseIntPipe,
-  ForbiddenException,
-  NotFoundException,
 } from '@nestjs/common';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
 import { TasksService } from './tasks.service.js';
-import { CreateTaskDto } from './dto/create-task.dto.js';
+import {
+  ChecklistDto,
+  ChecklistItemDto,
+  CreateTaskDto,
+  TaskCommentDto,
+  ToggleChecklistItemDto,
+} from './dto/create-task.dto.js';
 import { UpdateTaskDto } from './dto/update-task.dto.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
+import { RequirePermission } from '../workspaces/decorators/require-permission.decorator.js';
+import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
+import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
+import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
+import { isValidId } from '../common/validation.js';
+import { normalizeTaskStatus } from './task-status.js';
 
+function optionalId(value?: string) {
+  const parsed = Number(value);
+  return value !== undefined && value !== '' && isValidId(parsed)
+    ? parsed
+    : undefined;
+}
+
+function optionalCount(value?: string) {
+  const parsed = Number(value);
+  return value && Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function optionalDate(value?: string) {
+  if (!value) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date;
+}
+
+/**
+ * Collection routes act on the workspace in x-workspace-id; routes with a task id act on that
+ * task's own workspace, after checking the caller's membership and permissions there.
+ */
 @Controller('tasks')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, WorkspaceGuard)
 export class TasksController {
-  constructor(
-    private readonly tasksService: TasksService,
-    private readonly workspacesService: WorkspacesService,
-  ) {}
+  constructor(private readonly tasksService: TasksService) {}
 
   @Post()
-  async create(@Body() createTaskDto: CreateTaskDto, @Req() req: any) {
-    const userId = req.user.sub;
-    const wsHeader = req.headers['x-workspace-id'];
-    const rawWs = wsHeader || (createTaskDto as any).workspaceId;
-    const workspaceId = rawWs && !isNaN(Number(rawWs)) ? Number(rawWs) : undefined;
-
-    if (workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('tasks:create')) {
-        throw new ForbiddenException('You do not have permission to create tasks in this workspace');
-      }
-    }
-
-    return this.tasksService.create(createTaskDto, userId, workspaceId);
+  @RequirePermission('tasks:create')
+  create(
+    @Body() createTaskDto: CreateTaskDto,
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+  ) {
+    return this.tasksService.create(createTaskDto, req.user.sub, workspace);
   }
 
   @Get()
-  async findAll(
-    @Req() req: any,
-    @Query('workspaceId') wsQuery?: string,
+  @RequireWorkspace()
+  findAll(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
     @Query('assignedOnly') assignedOnly?: string,
-    @Query('sprintId') sprintQuery?: string,
+    @Query('sprintId') sprintId?: string,
+    @Query('projectId') projectId?: string,
+    @Query('boardId') boardId?: string,
+    @Query('assigneeId') assigneeId?: string,
+    @Query('status') status?: string,
+    @Query('dueFrom') dueFrom?: string,
+    @Query('dueTo') dueTo?: string,
+    @Query('limit') limit?: string,
+    @Query('offset') offset?: string,
   ) {
-    const userId = req.user.sub;
-    const wsHeader = req.headers['x-workspace-id'];
-    const rawWs = wsQuery || wsHeader;
-    const workspaceId = rawWs && !isNaN(Number(rawWs)) ? Number(rawWs) : undefined;
-    const sprintId = sprintQuery && !isNaN(Number(sprintQuery)) ? Number(sprintQuery) : undefined;
-    let onlyAssigned = assignedOnly === 'true';
-
-    if (workspaceId) {
-      try {
-        const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-        if (!auth.isOwner && !auth.permissions.includes('tasks:read_all')) {
-          onlyAssigned = true;
-        }
-      } catch (e) {
-        onlyAssigned = true;
-      }
-    }
-
-    return this.tasksService.findAll(workspaceId, userId, onlyAssigned, sprintId);
+    return this.tasksService.findAll(workspace, req.user.sub, {
+      assignedOnly: assignedOnly === 'true',
+      sprintId: optionalId(sprintId),
+      projectId: optionalId(projectId),
+      boardId: optionalId(boardId),
+      assigneeId: optionalId(assigneeId),
+      status: status ? (normalizeTaskStatus(status) ?? undefined) : undefined,
+      dueFrom: optionalDate(dueFrom),
+      dueTo: optionalDate(dueTo),
+      limit: optionalCount(limit),
+      offset: optionalCount(offset),
+    });
   }
 
   @Get(':id')
-  async findOne(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (!task) {
-      throw new NotFoundException(`Task with ID ${id} not found`);
-    }
-
-    if (task.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('tasks:read_all')) {
-        if (task.assigneeId !== userId) {
-          throw new ForbiddenException('You do not have access to this task');
-        }
-      }
-    }
-
+  async findOne(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const { task } = await this.tasksService.getTaskAccess(id, req.user.sub);
     return task;
   }
 
   @Get(':id/full')
-  async findFullTask(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (!task) {
-      throw new NotFoundException(`Task with ID ${id} not found`);
-    }
-
-    if (task.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('tasks:read_all')) {
-        if (task.assigneeId !== userId) {
-          throw new ForbiddenException('You do not have access to this task');
-        }
-      }
-    }
-
+  async findFullTask(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    await this.tasksService.getTaskAccess(id, req.user.sub);
     return this.tasksService.findFullTask(id);
   }
 
   @Patch(':id')
-  async update(
-    @Param('id', ParseIntPipe) id: number,
+  update(
+    @Param('id', ParseIdPipe) id: number,
     @Body() updateTaskDto: UpdateTaskDto,
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-      if (!auth.isOwner) {
-        const canEditAll = auth.permissions.includes('tasks:edit_all');
-        const canEditAssigned = auth.permissions.includes('tasks:edit_assigned') && task.assigneeId === userId;
-        if (!canEditAll && !canEditAssigned) {
-          throw new ForbiddenException('You do not have permission to edit this task');
-        }
-      }
-    }
-    return this.tasksService.update(id, updateTaskDto, userId);
+    return this.tasksService.update(id, updateTaskDto, req.user.sub);
   }
 
   @Delete(':id')
-  async remove(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('tasks:delete')) {
-        throw new ForbiddenException('You do not have permission to delete this task');
-      }
-    }
-    return this.tasksService.remove(id);
+  remove(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.tasksService.remove(id, req.user.sub);
   }
 
   // --- Checklists ---
 
   @Post(':id/checklists')
-  async addChecklist(
-    @Param('id', ParseIntPipe) id: number,
-    @Body('title') title: string,
-    @Req() req: any,
+  addChecklist(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() body: ChecklistDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-    }
-    return this.tasksService.addChecklist(id, title);
+    return this.tasksService.addChecklist(id, req.user.sub, body.title);
   }
 
   @Delete(':id/checklists/:clId')
-  async removeChecklist(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('clId', ParseIntPipe) clId: number,
-    @Req() req: any,
+  removeChecklist(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('clId', ParseIdPipe) clId: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-    }
-    return this.tasksService.removeChecklist(clId);
+    return this.tasksService.removeChecklist(id, clId, req.user.sub);
   }
 
   @Post(':id/checklists/:clId/items')
-  async addChecklistItem(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('clId', ParseIntPipe) clId: number,
-    @Body() body: any,
-    @Req() req: any,
+  addChecklistItem(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('clId', ParseIdPipe) clId: number,
+    @Body() body: ChecklistItemDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const itemTitle = body?.title || body?.content || 'Checklist item';
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-    }
-    return this.tasksService.addChecklistItem(clId, itemTitle);
+    return this.tasksService.addChecklistItem(
+      id,
+      clId,
+      req.user.sub,
+      body.title || body.content || '',
+    );
   }
 
   @Patch(':id/checklists/:clId/items/:itemId')
-  async toggleChecklistItem(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('clId', ParseIntPipe) clId: number,
-    @Param('itemId', ParseIntPipe) itemId: number,
-    @Body('isCompleted') isCompleted: boolean,
-    @Req() req: any,
+  toggleChecklistItem(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('clId', ParseIdPipe) clId: number,
+    @Param('itemId', ParseIdPipe) itemId: number,
+    @Body() body: ToggleChecklistItemDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-    }
-    return this.tasksService.toggleChecklistItem(itemId, isCompleted);
+    return this.tasksService.toggleChecklistItem(
+      id,
+      clId,
+      itemId,
+      req.user.sub,
+      body.isCompleted,
+    );
   }
 
   @Delete(':id/checklists/:clId/items/:itemId')
-  async removeChecklistItem(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('clId', ParseIntPipe) clId: number,
-    @Param('itemId', ParseIntPipe) itemId: number,
-    @Req() req: any,
+  removeChecklistItem(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('clId', ParseIdPipe) clId: number,
+    @Param('itemId', ParseIdPipe) itemId: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-    }
-    return this.tasksService.removeChecklistItem(itemId);
+    return this.tasksService.removeChecklistItem(
+      id,
+      clId,
+      itemId,
+      req.user.sub,
+    );
   }
 
   // --- Comments ---
 
   @Post(':id/comments')
-  async addComment(
-    @Param('id', ParseIntPipe) id: number,
-    @Body('content') content: string,
-    @Req() req: any,
+  addComment(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() body: TaskCommentDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const task = await this.tasksService.findOne(id);
-    if (task?.workspaceId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, task.workspaceId);
-    }
-    return this.tasksService.addComment(id, userId, content);
+    return this.tasksService.addComment(id, req.user.sub, body.content);
   }
 
   @Delete(':id/comments/:commentId')
-  async removeComment(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('commentId', ParseIntPipe) commentId: number,
-    @Req() req: any,
+  removeComment(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('commentId', ParseIdPipe) commentId: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    return this.tasksService.removeComment(commentId, userId);
+    return this.tasksService.removeComment(id, commentId, req.user.sub);
   }
 }

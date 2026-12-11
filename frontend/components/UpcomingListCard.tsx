@@ -1,3 +1,5 @@
+
+import type { DashboardData } from "@/lib/dashboardTypes";
 import { Video, Megaphone, Palette, Server, Calendar as CalendarIcon } from "lucide-react";
 import Link from "next/link";
 
@@ -8,7 +10,7 @@ const iconMap: Record<string, { icon: React.ElementType; bgClass: string }> = {
   server: { icon: Server, bgClass: "bg-[#3B82F6] text-white shadow-sm shadow-blue-500/20" },
 };
 
-export default function UpcomingListCard({ upcomingList = [] }: { upcomingList?: any[] }) {
+export default function UpcomingListCard({ upcomingList = [] }: { upcomingList?: DashboardData["upcomingList"] }) {
   return (
     <div className="w-full h-full flex-1 flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-4 sm:p-4.5 shadow-2xs overflow-hidden min-h-0">
       <div className="flex items-center justify-between shrink-0 mb-2 px-0.5">

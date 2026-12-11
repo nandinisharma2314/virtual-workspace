@@ -1,69 +1,60 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import { useRouter, usePathname } from "next/navigation";
+import { clearSession, decodeToken, getAuthToken, hasValidSession, SESSION_CHANGED_EVENT } from "@/lib/apis";
 
+const AUTH_PAGES = ["/login", "/register", "/forgot-password"];
+// Pages that work both signed in and signed out.
+const OPEN_PAGES = ["/reset-password", "/invite", "/verify-email"];
+
+const subscribeToSession = (onChange: () => void) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    clearTimeout(timer);
+    const expires = decodeToken(getAuthToken())?.exp;
+    const remaining = typeof expires === "number" ? expires * 1000 - Date.now() : 0;
+    if (Number.isFinite(remaining) && remaining > 0) {
+      timer = setTimeout(check, Math.min(remaining + 1, 2_147_483_647));
+    }
+    onChange();
+  };
+  const events = ["storage", "focus", "pageshow", SESSION_CHANGED_EVENT];
+  events.forEach((event) => window.addEventListener(event, check));
+  document.addEventListener("visibilitychange", check);
+  check();
+  return () => {
+    clearTimeout(timer);
+    events.forEach((event) => window.removeEventListener(event, check));
+    document.removeEventListener("visibilitychange", check);
+  };
+};
+
+/**
+ * Client-side routing guard. Sessions are only ever created by the login and registration
+ * forms; tokens in URLs are never adopted as sessions.
+ */
 export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
-  const [isAuthenticated, setIsAuthenticated] = useState<boolean | null>(null);
+  const signedIn = useSyncExternalStore(subscribeToSession, hasValidSession, () => null);
+  const isOpenPage = OPEN_PAGES.some((p) => pathname.startsWith(p));
+  const isAuthPage = AUTH_PAGES.some((p) => pathname.startsWith(p));
 
   useEffect(() => {
-    const isResetPassword = pathname.startsWith("/reset-password");
-    const isInvitePage = pathname.startsWith("/invite");
-    const isAuthPage = 
-      pathname.startsWith("/login") || 
-      pathname.startsWith("/register") || 
-      pathname.startsWith("/forgot-password") || 
-      isResetPassword ||
-      isInvitePage;
-
-    const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-    const urlToken = urlParams ? urlParams.get("token") : null;
-    
-    // Only store token from URL if NOT on reset-password or invite page (which use query tokens for password reset / invitations, not session auth)
-    if (urlToken && !isResetPassword && !isInvitePage) {
-      document.cookie = `token=${urlToken}; path=/; max-age=86400; SameSite=Lax`;
-      setIsAuthenticated(true);
-      return;
-    }
-
-    const hasToken = document.cookie.includes("token=");
-
-    const isInviteQuery = typeof window !== 'undefined' && (window.location.search.includes('invite=') || window.location.search.includes('acceptChannel='));
-
-    // If a user opens an invitation link to register or sign in, clear any existing session
-    // from another user so they can create/access their own account
-    if (isInviteQuery && (pathname.startsWith("/register") || pathname.startsWith("/login"))) {
-      if (hasToken) {
-        document.cookie = "token=; expires=Thu, 01 Jan 1970 00:00:00 UTC; path=/;";
-      }
-      setIsAuthenticated(true);
-      return;
-    }
-
-    // Allow user to view reset-password and invite pages without redirecting them to "/" or "/login"
-    if (isResetPassword || isInvitePage) {
-      setIsAuthenticated(true);
-      return;
-    }
-
-    if (!hasToken && !isAuthPage) {
-      if (isInviteQuery) {
-        router.replace(`/register${window.location.search}`);
-      } else {
-        router.replace("/login");
-      }
-    } else if (hasToken && isAuthPage) {
+    if (signedIn === null || isOpenPage) return;
+    if (!signedIn && getAuthToken()) clearSession();
+    if (!signedIn && !isAuthPage) {
+      const next = window.location.pathname + window.location.search;
+      router.replace(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`);
+    } else if (signedIn && isAuthPage) {
       router.replace("/");
-    } else {
-      setIsAuthenticated(true);
     }
-  }, [pathname, router]);
+  }, [signedIn, isOpenPage, isAuthPage, pathname, router]);
 
-  if (isAuthenticated === null) {
+  if (!isOpenPage && (signedIn === null || signedIn === isAuthPage)) {
     return (
-      <div className="min-h-screen w-full bg-[#FAFBFC] flex items-center justify-center">
+      <div role="status" aria-label="Checking session" className="min-h-screen w-full bg-[#FAFBFC] flex items-center justify-center">
         <div className="w-8 h-8 border-4 border-[#6543FF] border-t-transparent rounded-full animate-spin"></div>
       </div>
     );

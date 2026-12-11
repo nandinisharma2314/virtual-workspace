@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState } from "react";
 import {
   X,
   Check,
@@ -11,12 +11,11 @@ import {
   Eye,
   RotateCcw,
   ArrowRight,
-  Sliders,
   CheckCircle2,
 } from "lucide-react";
-import { channelTemplates, ChannelTemplate } from "@/lib/templateConfig";
 import { useChannelThemes, useBoardBackgrounds } from "@/lib/useAdminData";
-import { API_URL } from "@/lib/apis";
+import { useTemplates } from "@/lib/useTemplates";
+import type { ChannelTemplate } from "@/lib/templateConfig";
 
 interface ChatWallpaperModalProps {
   isOpen: boolean;
@@ -29,10 +28,17 @@ interface ChatWallpaperModalProps {
   onResetDefault: () => void;
 }
 
-export default function ChatWallpaperModal({
-  isOpen,
+// The chat applies a fixed 45% dark overlay over photos so messages stay readable.
+const CHAT_OVERLAY_OPACITY = 0.45;
+
+export default function ChatWallpaperModal(props: ChatWallpaperModalProps) {
+  if (!props.isOpen) return null;
+  // Mounted per opening, so the choices always start from the conversation's current wallpaper.
+  return <ChatWallpaperModalBody {...props} />;
+}
+
+function ChatWallpaperModalBody({
   onClose,
-  channelId,
   channelName = "general",
   currentBg,
   currentTemplateId,
@@ -47,23 +53,9 @@ export default function ChatWallpaperModal({
     currentBg || dynamicBackgrounds[0]?.image || '/cosmic_board_bg.jpg'
   );
   const [selectedTemplate, setSelectedTemplate] = useState<string | undefined>(currentTemplateId || undefined);
-  const [overlayOpacity, setOverlayOpacity] = useState<number>(35); // 0 to 60%
-
-  const [wallpapersList, setWallpapersList] = useState<any[]>(dynamicBackgrounds);
-  const [themesList, setThemesList] = useState<any[]>(dynamicThemes);
-  const [templatesList, setTemplatesList] = useState<any[]>(channelTemplates);
-
-  useEffect(() => { setWallpapersList(dynamicBackgrounds); }, [dynamicBackgrounds]);
-  useEffect(() => { setThemesList(dynamicThemes); }, [dynamicThemes]);
-
-  useEffect(() => {
-    fetch(`${API_URL}/admin/templates`)
-      .then(res => res.ok ? res.json() : null)
-      .then(data => { if (Array.isArray(data) && data.length > 0) setTemplatesList(data); })
-      .catch(() => {});
-  }, []);
-
-  if (!isOpen) return null;
+  const wallpapersList = dynamicBackgrounds;
+  const themesList = dynamicThemes;
+  const templatesList = useTemplates();
 
   const isGradient = selectedBg.startsWith("from-") || selectedBg.startsWith("bg-");
   const isDefaultWhite = !selectedBg || selectedBg === "white" || selectedBg === "default";
@@ -155,7 +147,7 @@ export default function ChatWallpaperModal({
               }`}
             >
               <Layout size={13} />
-              <span>Channel Templates ({channelTemplates.length})</span>
+              <span>Channel Templates ({templatesList.length})</span>
             </button>
 
             <button
@@ -411,7 +403,7 @@ export default function ChatWallpaperModal({
                   <div
                     className="absolute inset-0 pointer-events-none transition-opacity"
                     style={{
-                      backgroundColor: `rgba(15, 23, 42, ${overlayOpacity / 100})`,
+                      backgroundColor: `rgba(2, 6, 23, ${CHAT_OVERLAY_OPACITY})`,
                     }}
                   />
                 )}
@@ -458,32 +450,6 @@ export default function ChatWallpaperModal({
                 </div>
               </div>
 
-              {/* Overlay Opacity Slider (if photographic background) */}
-              {!isDefaultWhite && !isGradient && (
-                <div className="mt-3 bg-white p-2.5 rounded-xl border border-gray-200/80 shadow-2xs">
-                  <div className="flex items-center justify-between text-[11px] font-bold text-gray-700 mb-1">
-                    <span className="flex items-center gap-1">
-                      <Sliders size={12} className="text-indigo-600" />
-                      Contrast Overlay
-                    </span>
-                    <span className="text-gray-500 font-mono text-[10px]">
-                      {overlayOpacity}%
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="15"
-                    max="65"
-                    value={overlayOpacity}
-                    onChange={(e) => setOverlayOpacity(parseInt(e.target.value))}
-                    className="w-full h-1.5 bg-gray-200 rounded-lg appearance-none cursor-pointer accent-indigo-600"
-                  />
-                  <div className="flex justify-between text-[9px] text-gray-400 font-medium mt-1">
-                    <span>Brighter photo</span>
-                    <span>Higher text contrast</span>
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Bottom Actions */}

@@ -1,160 +1,291 @@
-import { Injectable, NotFoundException, ForbiddenException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  ForbiddenException,
+  BadRequestException,
+  ConflictException,
+} from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import * as schema from '../database/schema.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
-import { eq, desc, asc, and, inArray } from 'drizzle-orm';
+import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { RealtimeService } from '../common/realtime.js';
+import {
+  WorkspaceAccess,
+  hasPermission,
+} from '../workspaces/workspace-access.js';
+import { eq, desc, asc, and, gte, inArray, lte, or, sql } from 'drizzle-orm';
+import { CreateTaskDto } from './dto/create-task.dto.js';
+import { UpdateTaskDto } from './dto/update-task.dto.js';
+import { isDoneStatus, statusForListTitle } from './task-status.js';
+import { toDueDate } from './due-date.js';
+
+const taskColumns = {
+  id: schema.tasks.id,
+  title: schema.tasks.title,
+  description: schema.tasks.description,
+  status: schema.tasks.status,
+  priority: schema.tasks.priority,
+  projectId: schema.tasks.projectId,
+  workspaceId: schema.tasks.workspaceId,
+  sprintId: schema.tasks.sprintId,
+  boardId: schema.tasks.boardId,
+  boardListId: schema.tasks.boardListId,
+  order: schema.tasks.order,
+  assigneeId: schema.tasks.assigneeId,
+  creatorId: schema.tasks.creatorId,
+  channelId: schema.tasks.channelId,
+  estimatedHours: schema.tasks.estimatedHours,
+  storyPoints: schema.tasks.storyPoints,
+  issueType: schema.tasks.issueType,
+  coverColor: schema.tasks.coverColor,
+  dueDate: schema.tasks.dueDate,
+  completedAt: schema.tasks.completedAt,
+  createdAt: schema.tasks.createdAt,
+  updatedAt: schema.tasks.updatedAt,
+  assigneeName: schema.users.name,
+  assigneeAvatar: schema.users.avatar,
+};
+
+/** Task lists carry a short description preview; the full text comes with the task itself. */
+const LIST_DESCRIPTION_CHARS = 280;
+const MAX_TASK_PAGE = 2000;
+
+const taskListColumns = {
+  ...taskColumns,
+  description: sql<
+    string | null
+  >`left(${schema.tasks.description}, ${LIST_DESCRIPTION_CHARS})`,
+};
+
+export interface TaskListFilters {
+  assignedOnly?: boolean;
+  sprintId?: number;
+  projectId?: number;
+  boardId?: number;
+  assigneeId?: number;
+  status?: string;
+  dueFrom?: Date;
+  dueTo?: Date;
+  limit?: number;
+  offset?: number;
+}
+
+export interface TaskAccess {
+  task: NonNullable<Awaited<ReturnType<TasksService['findOne']>>>;
+  access: WorkspaceAccess;
+  canEdit: boolean;
+}
 
 @Injectable()
 export class TasksService {
   constructor(
     private readonly dbService: DatabaseService,
     private readonly notificationsService: NotificationsService,
+    private readonly workspacesService: WorkspacesService,
+    private readonly realtime: RealtimeService,
   ) {}
 
-  async create(createTaskDto: any, userId: number, workspaceId?: number) {
-    const assigneeId = createTaskDto.assigneeId || userId;
-    const taskWorkspaceId = createTaskDto.workspaceId || workspaceId || null;
+  /** Lets open boards and lists in the workspace refresh (ids only; clients refetch). */
+  private announceChange(
+    workspaceId: number | null,
+    action: 'created' | 'updated' | 'deleted',
+    task: Pick<
+      typeof schema.tasks.$inferSelect,
+      'id' | 'creatorId' | 'assigneeId'
+    >,
+    previousAssigneeId?: number | null,
+  ) {
+    if (!workspaceId) return;
+    this.realtime.emitResourceChange({
+      kind: 'task',
+      workspaceId,
+      action,
+      id: task.id,
+      previousAssigneeId,
+      ...(action === 'deleted'
+        ? {
+            deletedCreatorId: task.creatorId,
+            deletedAssigneeId: task.assigneeId,
+          }
+        : {}),
+    });
+  }
 
-    const [newTask] = await this.dbService.db
-      .insert(schema.tasks)
-      .values({
-        title: createTaskDto.title,
-        description: createTaskDto.description || null,
-        status: createTaskDto.status || 'todo',
-        priority: createTaskDto.priority || 'medium',
-        channelId: createTaskDto.channelId || null,
-        sprintId: createTaskDto.sprintId || null,
-        projectId: createTaskDto.projectId || null,
-        boardId: createTaskDto.boardId || null,
-        boardListId: createTaskDto.boardListId || null,
-        order: createTaskDto.order !== undefined ? createTaskDto.order : 0,
-        workspaceId: taskWorkspaceId,
-        estimatedHours: createTaskDto.estimatedHours || null,
-        storyPoints: createTaskDto.storyPoints || null,
-        issueType: createTaskDto.issueType || 'task',
-        coverColor: createTaskDto.coverColor || null,
-        dueDate: createTaskDto.dueDate ? new Date(createTaskDto.dueDate) : null,
-        assigneeId: assigneeId,
-      })
-      .returning();
-
-    // Record activity
-    await this.dbService.db.insert(schema.taskActivities).values({
-      taskId: newTask.id,
+  /**
+   * Loads a task the caller may see: members with tasks:read_all see every task in the
+   * workspace, others the tasks assigned to them or created by them.
+   */
+  async getTaskAccess(taskId: number, userId: number): Promise<TaskAccess> {
+    const task = await this.findOne(taskId);
+    if (!task) {
+      throw new NotFoundException(`Task with ID ${taskId} not found`);
+    }
+    const access = await this.workspacesService.requireAccess(
       userId,
-      action: 'created',
-      details: { title: newTask.title },
+      task.workspaceId,
+    );
+    const isAssignee = task.assigneeId === userId;
+    const isCreator = task.creatorId === userId;
+    if (!hasPermission(access, 'tasks:read_all') && !isAssignee && !isCreator) {
+      throw new NotFoundException(`Task with ID ${taskId} not found`);
+    }
+    const canEdit =
+      hasPermission(access, 'tasks:edit_all') ||
+      (isAssignee && hasPermission(access, 'tasks:edit_assigned')) ||
+      (isCreator && hasPermission(access, 'tasks:create'));
+    return { task, access, canEdit };
+  }
+
+  private async getEditableTask(taskId: number, userId: number) {
+    const result = await this.getTaskAccess(taskId, userId);
+    if (!result.canEdit) {
+      throw new ForbiddenException(
+        'You do not have permission to edit this task',
+      );
+    }
+    return result;
+  }
+
+  async create(dto: CreateTaskDto, userId: number, access: WorkspaceAccess) {
+    const workspaceId = access.id;
+    const assigneeId = dto.assigneeId === undefined ? userId : dto.assigneeId;
+    if (
+      assigneeId &&
+      assigneeId !== userId &&
+      !hasPermission(access, 'tasks:assign')
+    ) {
+      throw new ForbiddenException(
+        'You do not have permission to assign tasks to others',
+      );
+    }
+    await this.workspacesService.assertReferencesInWorkspace(workspaceId, {
+      projectId: dto.projectId,
+      sprintId: dto.sprintId,
+      boardId: dto.boardId,
+      boardListId: dto.boardListId,
+      channelId: dto.channelId,
+      assigneeId,
     });
 
-    // Fetch user details for notification
-    const [user] = await this.dbService.db
-      .select({ name: schema.users.name, role: schema.users.role })
-      .from(schema.users)
-      .where(eq(schema.users.id, userId));
+    const status = dto.status || 'todo';
+    const newTask = await this.dbService.db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(schema.tasks)
+        .values({
+          title: dto.title.trim(),
+          description: dto.description || null,
+          status,
+          priority: dto.priority || 'medium',
+          channelId: dto.channelId || null,
+          sprintId: dto.sprintId || null,
+          projectId: dto.projectId || null,
+          boardId: dto.boardId || null,
+          boardListId: dto.boardListId || null,
+          order: dto.order ?? 0,
+          workspaceId,
+          estimatedHours: dto.estimatedHours ?? null,
+          storyPoints: dto.storyPoints ?? null,
+          issueType: dto.issueType || 'task',
+          coverColor: dto.coverColor || null,
+          dueDate: toDueDate(dto.dueDate),
+          assigneeId,
+          creatorId: userId,
+          completedAt: isDoneStatus(status) ? new Date() : null,
+        })
+        .returning();
 
-    // Send targeted notification to assignee if someone else was assigned
-    if (assigneeId && assigneeId !== userId) {
-      await this.notificationsService.createNotification(
-        assigneeId,
-        `${user?.name || 'Someone'} assigned you a new task: "${createTaskDto.title}"`,
-        'Task',
-      );
-    }
-
-    if (taskWorkspaceId) {
-      await this.notificationsService.notifyWorkspaceMembers(
-        taskWorkspaceId,
-        `${user?.name || 'A team member'} created a new task: "${createTaskDto.title}"`,
-        'Task',
-      );
-    } else if (user && user.role === 'Admin') {
-      await this.notificationsService.notifyAllExcept(
+      await tx.insert(schema.taskActivities).values({
+        taskId: created.id,
         userId,
-        `Admin ${user.name} added a new task: "${createTaskDto.title}"`,
-      );
+        action: 'created',
+        details: { title: created.title },
+      });
+
+      return created;
+    });
+
+    if (assigneeId && assigneeId !== userId) {
+      await this.notifyAssignee(assigneeId, userId, newTask.title, workspaceId);
     }
 
+    this.announceChange(workspaceId, 'created', newTask);
     return newTask;
   }
 
-  async findAll(workspaceId?: number, userId?: number, onlyAssigned: boolean = false, sprintId?: number) {
-    let query = this.dbService.db
-      .select({
-        id: schema.tasks.id,
-        title: schema.tasks.title,
-        description: schema.tasks.description,
-        status: schema.tasks.status,
-        priority: schema.tasks.priority,
-        projectId: schema.tasks.projectId,
-        workspaceId: schema.tasks.workspaceId,
-        sprintId: schema.tasks.sprintId,
-        boardId: schema.tasks.boardId,
-        boardListId: schema.tasks.boardListId,
-        order: schema.tasks.order,
-        assigneeId: schema.tasks.assigneeId,
-        channelId: schema.tasks.channelId,
-        estimatedHours: schema.tasks.estimatedHours,
-        storyPoints: schema.tasks.storyPoints,
-        issueType: schema.tasks.issueType,
-        coverColor: schema.tasks.coverColor,
-        dueDate: schema.tasks.dueDate,
-        completedAt: schema.tasks.completedAt,
-        createdAt: schema.tasks.createdAt,
-        updatedAt: schema.tasks.updatedAt,
-        assigneeName: schema.users.name,
-        assigneeAvatar: schema.users.avatar,
-      })
+  private async notifyAssignee(
+    assigneeId: number,
+    actorId: number,
+    title: string,
+    workspaceId: number,
+  ) {
+    const [actor] = await this.dbService.db
+      .select({ name: schema.users.name })
+      .from(schema.users)
+      .where(eq(schema.users.id, actorId));
+    await this.notificationsService.createNotification(
+      assigneeId,
+      `${actor?.name || 'Someone'} assigned you a task: "${title}"`,
+      'Task',
+      workspaceId,
+    );
+  }
+
+  async findAll(
+    access: WorkspaceAccess,
+    userId: number,
+    filters: TaskListFilters = {},
+  ) {
+    const onlyOwn =
+      filters.assignedOnly || !hasPermission(access, 'tasks:read_all');
+    const limit = Math.min(
+      Math.max(filters.limit ?? MAX_TASK_PAGE, 1),
+      MAX_TASK_PAGE,
+    );
+    return this.dbService.db
+      .select(taskListColumns)
       .from(schema.tasks)
-      .leftJoin(schema.users, eq(schema.tasks.assigneeId, schema.users.id));
-
-    const conditions: any[] = [];
-    if (workspaceId) {
-      conditions.push(eq(schema.tasks.workspaceId, workspaceId));
-    }
-    if (onlyAssigned && userId) {
-      conditions.push(eq(schema.tasks.assigneeId, userId));
-    }
-    if (sprintId !== undefined) {
-      conditions.push(eq(schema.tasks.sprintId, sprintId));
-    }
-
-    if (conditions.length === 1) {
-      return query.where(conditions[0]).orderBy(asc(schema.tasks.order), desc(schema.tasks.createdAt));
-    } else if (conditions.length > 1) {
-      return query.where(and(...conditions)).orderBy(asc(schema.tasks.order), desc(schema.tasks.createdAt));
-    }
-
-    return query.orderBy(desc(schema.tasks.createdAt));
+      .leftJoin(schema.users, eq(schema.tasks.assigneeId, schema.users.id))
+      .where(
+        and(
+          eq(schema.tasks.workspaceId, access.id),
+          onlyOwn
+            ? filters.assignedOnly
+              ? eq(schema.tasks.assigneeId, userId)
+              : or(
+                  eq(schema.tasks.assigneeId, userId),
+                  eq(schema.tasks.creatorId, userId),
+                )
+            : undefined,
+          filters.sprintId !== undefined
+            ? eq(schema.tasks.sprintId, filters.sprintId)
+            : undefined,
+          filters.projectId !== undefined
+            ? eq(schema.tasks.projectId, filters.projectId)
+            : undefined,
+          filters.boardId !== undefined
+            ? eq(schema.tasks.boardId, filters.boardId)
+            : undefined,
+          filters.assigneeId !== undefined
+            ? eq(schema.tasks.assigneeId, filters.assigneeId)
+            : undefined,
+          filters.status !== undefined
+            ? eq(schema.tasks.status, filters.status)
+            : undefined,
+          filters.dueFrom
+            ? gte(schema.tasks.dueDate, filters.dueFrom)
+            : undefined,
+          filters.dueTo ? lte(schema.tasks.dueDate, filters.dueTo) : undefined,
+        ),
+      )
+      .orderBy(asc(schema.tasks.order), desc(schema.tasks.createdAt))
+      .limit(limit)
+      .offset(Math.max(filters.offset ?? 0, 0));
   }
 
   async findOne(id: number) {
     const [task] = await this.dbService.db
-      .select({
-        id: schema.tasks.id,
-        title: schema.tasks.title,
-        description: schema.tasks.description,
-        status: schema.tasks.status,
-        priority: schema.tasks.priority,
-        projectId: schema.tasks.projectId,
-        workspaceId: schema.tasks.workspaceId,
-        sprintId: schema.tasks.sprintId,
-        boardId: schema.tasks.boardId,
-        boardListId: schema.tasks.boardListId,
-        order: schema.tasks.order,
-        assigneeId: schema.tasks.assigneeId,
-        channelId: schema.tasks.channelId,
-        estimatedHours: schema.tasks.estimatedHours,
-        storyPoints: schema.tasks.storyPoints,
-        issueType: schema.tasks.issueType,
-        coverColor: schema.tasks.coverColor,
-        dueDate: schema.tasks.dueDate,
-        completedAt: schema.tasks.completedAt,
-        createdAt: schema.tasks.createdAt,
-        updatedAt: schema.tasks.updatedAt,
-        assigneeName: schema.users.name,
-        assigneeAvatar: schema.users.avatar,
-        assigneeEmail: schema.users.email,
-      })
+      .select({ ...taskColumns, assigneeEmail: schema.users.email })
       .from(schema.tasks)
       .leftJoin(schema.users, eq(schema.tasks.assigneeId, schema.users.id))
       .where(eq(schema.tasks.id, id));
@@ -174,14 +305,16 @@ export class TasksService {
       .where(eq(schema.taskChecklists.taskId, id))
       .orderBy(asc(schema.taskChecklists.position));
 
-    let items: any[] = [];
-    if (checklists.length > 0) {
-      items = await this.dbService.db
-        .select()
-        .from(schema.taskChecklistItems)
-        .where(inArray(schema.taskChecklistItems.checklistId, checklists.map(c => c.id)))
-        .orderBy(asc(schema.taskChecklistItems.position));
-    }
+    const items = await this.dbService.db
+      .select()
+      .from(schema.taskChecklistItems)
+      .where(
+        inArray(
+          schema.taskChecklistItems.checklistId,
+          checklists.map((c) => c.id),
+        ),
+      )
+      .orderBy(asc(schema.taskChecklistItems.position));
 
     const populatedChecklists = checklists.map((c) => ({
       ...c,
@@ -215,7 +348,10 @@ export class TasksService {
         userAvatar: schema.users.avatar,
       })
       .from(schema.taskActivities)
-      .innerJoin(schema.users, eq(schema.taskActivities.userId, schema.users.id))
+      .innerJoin(
+        schema.users,
+        eq(schema.taskActivities.userId, schema.users.id),
+      )
       .where(eq(schema.taskActivities.taskId, id))
       .orderBy(desc(schema.taskActivities.createdAt));
 
@@ -227,64 +363,277 @@ export class TasksService {
     };
   }
 
-  async update(id: number, updateTaskDto: any, userId?: number) {
-    const existing = await this.findOne(id);
-    if (!existing) {
-      throw new NotFoundException(`Task with ID ${id} not found`);
+  async update(id: number, dto: UpdateTaskDto, userId: number) {
+    const { task: existing, access } = await this.getEditableTask(id, userId);
+    const workspaceId = access.id;
+
+    if (
+      dto.assigneeId !== undefined &&
+      dto.assigneeId !== existing.assigneeId &&
+      !hasPermission(access, 'tasks:assign')
+    ) {
+      throw new ForbiddenException(
+        'You do not have permission to reassign this task',
+      );
     }
 
-    const updateData: any = { updatedAt: new Date() };
-    if (updateTaskDto.title !== undefined) updateData.title = updateTaskDto.title;
-    if (updateTaskDto.description !== undefined) updateData.description = updateTaskDto.description;
-    if (updateTaskDto.status !== undefined) {
-      updateData.status = updateTaskDto.status;
-      if (updateTaskDto.status === 'completed' || updateTaskDto.status === 'done') {
-        updateData.completedAt = new Date();
-      }
+    await this.workspacesService.assertReferencesInWorkspace(workspaceId, {
+      projectId: dto.projectId,
+      sprintId: dto.sprintId,
+      boardId: dto.boardId ?? (dto.boardListId ? existing.boardId : undefined),
+      boardListId: dto.boardListId,
+      channelId: dto.channelId,
+      assigneeId: dto.assigneeId,
+    });
+
+    if (dto.order === null || dto.issueType === null) {
+      throw new BadRequestException('Order and issue type cannot be null');
     }
-    if (updateTaskDto.priority !== undefined) updateData.priority = updateTaskDto.priority;
-    if (updateTaskDto.channelId !== undefined) updateData.channelId = updateTaskDto.channelId;
-    if (updateTaskDto.sprintId !== undefined) updateData.sprintId = updateTaskDto.sprintId;
-    if (updateTaskDto.projectId !== undefined) updateData.projectId = updateTaskDto.projectId;
-    if (updateTaskDto.boardId !== undefined) updateData.boardId = updateTaskDto.boardId;
-    if (updateTaskDto.boardListId !== undefined) updateData.boardListId = updateTaskDto.boardListId;
-    if (updateTaskDto.order !== undefined) updateData.order = updateTaskDto.order;
-    if (updateTaskDto.workspaceId !== undefined) updateData.workspaceId = updateTaskDto.workspaceId;
-    if (updateTaskDto.estimatedHours !== undefined) updateData.estimatedHours = updateTaskDto.estimatedHours;
-    if (updateTaskDto.storyPoints !== undefined) updateData.storyPoints = updateTaskDto.storyPoints;
-    if (updateTaskDto.issueType !== undefined) updateData.issueType = updateTaskDto.issueType;
-    if (updateTaskDto.coverColor !== undefined) updateData.coverColor = updateTaskDto.coverColor;
-    if (updateTaskDto.dueDate !== undefined) updateData.dueDate = updateTaskDto.dueDate ? new Date(updateTaskDto.dueDate) : null;
-    if (updateTaskDto.assigneeId !== undefined) updateData.assigneeId = updateTaskDto.assigneeId;
 
-    const [updated] = await this.dbService.db
-      .update(schema.tasks)
-      .set(updateData)
-      .where(eq(schema.tasks.id, id))
-      .returning();
+    const { updated, previousAssigneeId } = await this.dbService.db.transaction(
+      async (tx) => {
+        const [current] = await tx
+          .select()
+          .from(schema.tasks)
+          .where(
+            and(
+              eq(schema.tasks.id, id),
+              eq(schema.tasks.workspaceId, workspaceId),
+            ),
+          )
+          .for('update');
+        if (!current)
+          throw new NotFoundException(`Task with ID ${id} not found`);
+        const isAssignee = current.assigneeId === userId;
+        const isCreator = current.creatorId === userId;
+        if (
+          !hasPermission(access, 'tasks:read_all') &&
+          !isAssignee &&
+          !isCreator
+        ) {
+          throw new NotFoundException(`Task with ID ${id} not found`);
+        }
+        if (
+          !hasPermission(access, 'tasks:edit_all') &&
+          !(isAssignee && hasPermission(access, 'tasks:edit_assigned')) &&
+          !(isCreator && hasPermission(access, 'tasks:create'))
+        ) {
+          throw new ForbiddenException(
+            'You do not have permission to edit this task',
+          );
+        }
+        if (
+          dto.assigneeId !== undefined &&
+          dto.assigneeId !== current.assigneeId &&
+          !hasPermission(access, 'tasks:assign')
+        ) {
+          throw new ForbiddenException(
+            'You do not have permission to reassign this task',
+          );
+        }
+        if (
+          dto.boardListId &&
+          dto.boardId === undefined &&
+          existing.boardId !== current.boardId
+        ) {
+          throw new ConflictException(
+            'The task board changed while you were editing',
+          );
+        }
 
-    if (userId && updateTaskDto.status && updateTaskDto.status !== existing.status) {
-      await this.dbService.db.insert(schema.taskActivities).values({
-        taskId: id,
+        const updateData: Partial<typeof schema.tasks.$inferInsert> = {
+          updatedAt: new Date(),
+        };
+        if (dto.title !== undefined) {
+          if (!dto.title?.trim())
+            throw new BadRequestException('Task title cannot be empty');
+          updateData.title = dto.title.trim();
+        }
+        if (dto.description !== undefined)
+          updateData.description = dto.description;
+        if (dto.status !== undefined) {
+          updateData.status = dto.status;
+          const wasDone = isDoneStatus(current.status);
+          const isDone = isDoneStatus(dto.status);
+          if (isDone && !wasDone) updateData.completedAt = new Date();
+          if (!isDone && wasDone) updateData.completedAt = null;
+        }
+        if (dto.priority !== undefined) updateData.priority = dto.priority;
+        if (dto.channelId !== undefined)
+          updateData.channelId = dto.channelId || null;
+        if (dto.sprintId !== undefined)
+          updateData.sprintId = dto.sprintId || null;
+        if (dto.projectId !== undefined)
+          updateData.projectId = dto.projectId || null;
+        if (dto.boardId !== undefined) updateData.boardId = dto.boardId || null;
+        if (dto.boardListId !== undefined)
+          updateData.boardListId = dto.boardListId || null;
+        else if (
+          dto.boardId !== undefined &&
+          (dto.boardId || null) !== current.boardId
+        )
+          updateData.boardListId = null;
+        else if (
+          dto.status &&
+          dto.status !== current.status &&
+          current.boardId &&
+          current.boardListId
+        ) {
+          const lists = await tx
+            .select({
+              id: schema.boardLists.id,
+              title: schema.boardLists.title,
+            })
+            .from(schema.boardLists)
+            .where(eq(schema.boardLists.boardId, current.boardId))
+            .orderBy(
+              asc(schema.boardLists.position),
+              asc(schema.boardLists.id),
+            );
+          const currentList = lists.find(
+            (list) => list.id === current.boardListId,
+          );
+          const columnStatus = statusForListTitle(currentList?.title);
+          if (columnStatus && columnStatus !== dto.status) {
+            const target = lists.find(
+              (list) => statusForListTitle(list.title) === dto.status,
+            );
+            if (target) updateData.boardListId = target.id;
+          }
+        }
+        if (dto.order !== undefined) updateData.order = dto.order;
+        if (dto.estimatedHours !== undefined)
+          updateData.estimatedHours = dto.estimatedHours;
+        if (dto.storyPoints !== undefined)
+          updateData.storyPoints = dto.storyPoints;
+        if (dto.issueType !== undefined) updateData.issueType = dto.issueType;
+        if (dto.coverColor !== undefined)
+          updateData.coverColor = dto.coverColor || null;
+        if (dto.dueDate !== undefined)
+          updateData.dueDate = toDueDate(dto.dueDate);
+        if (dto.assigneeId !== undefined)
+          updateData.assigneeId = dto.assigneeId;
+
+        const [updated] = await tx
+          .update(schema.tasks)
+          .set(updateData)
+          .where(eq(schema.tasks.id, id))
+          .returning();
+
+        if (dto.status !== undefined && dto.status !== current.status) {
+          await tx.insert(schema.taskActivities).values({
+            taskId: id,
+            userId,
+            action: 'status_changed',
+            details: { from: current.status, to: dto.status },
+          });
+        }
+        if (
+          dto.assigneeId !== undefined &&
+          dto.assigneeId !== current.assigneeId
+        ) {
+          await tx.insert(schema.taskActivities).values({
+            taskId: id,
+            userId,
+            action: 'assigned',
+            details: { from: current.assigneeId, to: dto.assigneeId },
+          });
+        }
+
+        return {
+          updated,
+          previousAssigneeId: current.assigneeId,
+        };
+      },
+    );
+
+    this.announceChange(
+      workspaceId,
+      'updated',
+      updated,
+      previousAssigneeId !== updated.assigneeId
+        ? previousAssigneeId
+        : undefined,
+    );
+    if (
+      previousAssigneeId !== updated.assigneeId &&
+      updated.assigneeId &&
+      updated.assigneeId !== userId
+    ) {
+      await this.notifyAssignee(
+        updated.assigneeId,
         userId,
-        action: 'status_changed',
-        details: { from: existing.status, to: updateTaskDto.status },
-      });
+        updated.title,
+        workspaceId,
+      );
     }
 
     return updated;
   }
 
-  async remove(id: number) {
-    await this.dbService.db.delete(schema.tasks).where(eq(schema.tasks.id, id));
+  /** People with tasks:delete can delete any task; creators can delete their own. */
+  async remove(id: number, userId: number) {
+    const { task, access } = await this.getTaskAccess(id, userId);
+    const isCreator = task.creatorId === userId;
+    if (!hasPermission(access, 'tasks:delete') && !isCreator) {
+      throw new ForbiddenException(
+        'You do not have permission to delete this task',
+      );
+    }
+
+    const deleted = await this.dbService.db.transaction(async (tx) => {
+      await tx.delete(schema.timeLogs).where(eq(schema.timeLogs.taskId, id));
+      // checklists, comments and activities cascade with the task
+      const [deleted] = await tx
+        .delete(schema.tasks)
+        .where(eq(schema.tasks.id, id))
+        .returning();
+      return deleted;
+    });
+    if (deleted) this.announceChange(deleted.workspaceId, 'deleted', deleted);
     return { success: true };
   }
 
   // --- Checklist Management ---
 
-  async addChecklist(taskId: number, title: string) {
-    const existing = await this.dbService.db
-      .select({ id: schema.taskChecklists.id })
+  /** Loads a checklist that belongs to the given task. */
+  private async getChecklistOfTask(taskId: number, checklistId: number) {
+    const [checklist] = await this.dbService.db
+      .select()
+      .from(schema.taskChecklists)
+      .where(
+        and(
+          eq(schema.taskChecklists.id, checklistId),
+          eq(schema.taskChecklists.taskId, taskId),
+        ),
+      );
+    if (!checklist) {
+      throw new NotFoundException('Checklist not found on this task');
+    }
+    return checklist;
+  }
+
+  private async getItemOfChecklist(checklistId: number, itemId: number) {
+    const [item] = await this.dbService.db
+      .select()
+      .from(schema.taskChecklistItems)
+      .where(
+        and(
+          eq(schema.taskChecklistItems.id, itemId),
+          eq(schema.taskChecklistItems.checklistId, checklistId),
+        ),
+      );
+    if (!item) {
+      throw new NotFoundException('Checklist item not found');
+    }
+    return item;
+  }
+
+  async addChecklist(taskId: number, userId: number, title?: string) {
+    await this.getEditableTask(taskId, userId);
+
+    const [{ count }] = await this.dbService.db
+      .select({ count: sql<number>`count(*)::int` })
       .from(schema.taskChecklists)
       .where(eq(schema.taskChecklists.taskId, taskId));
 
@@ -292,22 +641,34 @@ export class TasksService {
       .insert(schema.taskChecklists)
       .values({
         taskId,
-        title: title || 'Checklist',
-        position: existing.length,
+        title: title?.trim() || 'Checklist',
+        position: count,
       })
       .returning();
 
     return { ...cl, items: [] };
   }
 
-  async removeChecklist(checklistId: number) {
-    await this.dbService.db.delete(schema.taskChecklists).where(eq(schema.taskChecklists.id, checklistId));
+  async removeChecklist(taskId: number, checklistId: number, userId: number) {
+    await this.getEditableTask(taskId, userId);
+    await this.getChecklistOfTask(taskId, checklistId);
+    await this.dbService.db
+      .delete(schema.taskChecklists)
+      .where(eq(schema.taskChecklists.id, checklistId));
     return { success: true };
   }
 
-  async addChecklistItem(checklistId: number, title: string) {
-    const existing = await this.dbService.db
-      .select({ id: schema.taskChecklistItems.id })
+  async addChecklistItem(
+    taskId: number,
+    checklistId: number,
+    userId: number,
+    title: string,
+  ) {
+    await this.getEditableTask(taskId, userId);
+    await this.getChecklistOfTask(taskId, checklistId);
+
+    const [{ count }] = await this.dbService.db
+      .select({ count: sql<number>`count(*)::int` })
       .from(schema.taskChecklistItems)
       .where(eq(schema.taskChecklistItems.checklistId, checklistId));
 
@@ -315,16 +676,26 @@ export class TasksService {
       .insert(schema.taskChecklistItems)
       .values({
         checklistId,
-        title,
+        title: title.trim() || 'Checklist item',
         isCompleted: false,
-        position: existing.length,
+        position: count,
       })
       .returning();
 
     return item;
   }
 
-  async toggleChecklistItem(itemId: number, isCompleted: boolean) {
+  async toggleChecklistItem(
+    taskId: number,
+    checklistId: number,
+    itemId: number,
+    userId: number,
+    isCompleted: boolean,
+  ) {
+    await this.getEditableTask(taskId, userId);
+    await this.getChecklistOfTask(taskId, checklistId);
+    await this.getItemOfChecklist(checklistId, itemId);
+
     const [updated] = await this.dbService.db
       .update(schema.taskChecklistItems)
       .set({ isCompleted })
@@ -334,22 +705,42 @@ export class TasksService {
     return updated;
   }
 
-  async removeChecklistItem(itemId: number) {
-    await this.dbService.db.delete(schema.taskChecklistItems).where(eq(schema.taskChecklistItems.id, itemId));
+  async removeChecklistItem(
+    taskId: number,
+    checklistId: number,
+    itemId: number,
+    userId: number,
+  ) {
+    await this.getEditableTask(taskId, userId);
+    await this.getChecklistOfTask(taskId, checklistId);
+    await this.getItemOfChecklist(checklistId, itemId);
+    await this.dbService.db
+      .delete(schema.taskChecklistItems)
+      .where(eq(schema.taskChecklistItems.id, itemId));
     return { success: true };
   }
 
   // --- Comment Management ---
 
+  /** Anyone who can see a task can comment on it. */
   async addComment(taskId: number, userId: number, content: string) {
+    await this.getTaskAccess(taskId, userId);
+
     const [comment] = await this.dbService.db
       .insert(schema.taskComments)
       .values({
         taskId,
         userId,
-        content,
+        content: content.trim(),
       })
       .returning();
+
+    await this.dbService.db.insert(schema.taskActivities).values({
+      taskId,
+      userId,
+      action: 'commented',
+      details: { commentId: comment.id },
+    });
 
     const [user] = await this.dbService.db
       .select({ name: schema.users.name, avatar: schema.users.avatar })
@@ -363,18 +754,30 @@ export class TasksService {
     };
   }
 
-  async removeComment(commentId: number, userId: number) {
+  /** Authors delete their own comments; people who can edit every task moderate the rest. */
+  async removeComment(taskId: number, commentId: number, userId: number) {
+    const { access } = await this.getTaskAccess(taskId, userId);
+
     const [comment] = await this.dbService.db
       .select()
       .from(schema.taskComments)
-      .where(eq(schema.taskComments.id, commentId));
+      .where(
+        and(
+          eq(schema.taskComments.id, commentId),
+          eq(schema.taskComments.taskId, taskId),
+        ),
+      );
 
     if (!comment) throw new NotFoundException('Comment not found');
-    if (comment.userId !== userId) {
-      throw new ForbiddenException('Cannot delete comment created by another user');
+    if (comment.userId !== userId && !hasPermission(access, 'tasks:edit_all')) {
+      throw new ForbiddenException(
+        'Cannot delete comment created by another user',
+      );
     }
 
-    await this.dbService.db.delete(schema.taskComments).where(eq(schema.taskComments.id, commentId));
+    await this.dbService.db
+      .delete(schema.taskComments)
+      .where(eq(schema.taskComments.id, commentId));
     return { success: true };
   }
 }

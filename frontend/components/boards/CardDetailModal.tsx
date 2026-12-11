@@ -1,35 +1,26 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import {
   X,
   CheckSquare,
   Plus,
   Trash2,
-  Calendar,
-  User,
-  Tag,
-  Clock,
   MessageSquare,
-  AlertCircle,
-  Sparkles,
-  ChevronDown,
   Check,
   Send,
-  Layers,
-  Flag,
   FileText,
 } from "lucide-react";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { toast } from "@/lib/toast";
-import Avatar from "@/components/Avatar";
+import { TASK_STATUSES, normalizeTaskStatus, statusForListTitle, statusLabel } from "@/lib/tasks";
 
 interface CardDetailModalProps {
   taskId: number | null;
   isOpen: boolean;
   onClose: () => void;
   onTaskUpdated?: () => void;
-  workspaceMembers?: { id: number; name: string; avatar?: string; email: string }[];
+  workspaceMembers?: { id: number; name: string; avatar?: string | null; email: string }[];
   lists?: { id: number; title: string }[];
 }
 
@@ -42,6 +33,28 @@ const ISSUE_TYPES = [
 
 const STORY_POINTS = [1, 2, 3, 5, 8, 13, 21];
 
+type TaskChecklist = { id: number; title: string; items: { id: number; title: string; isCompleted: boolean }[] };
+type TaskComment = { id: number; userName?: string | null; content: string; createdAt: string };
+type TaskActivity = { id: number; action: string; details?: Record<string, unknown> | null; userName?: string | null; createdAt: string };
+
+function describeActivity(activity: TaskActivity) {
+  const details = activity.details || {};
+  switch (activity.action) {
+    case "created":
+      return "created this card";
+    case "status_changed":
+      return `changed the status from ${statusLabel(details.from)} to ${statusLabel(details.to)}`;
+    case "assigned":
+      return details.to ? "changed the assignee" : "removed the assignee";
+    case "moved_list":
+      return `moved this card to ${details.targetListTitle || "another column"}`;
+    case "commented":
+      return "commented";
+    default:
+      return activity.action.replace(/_/g, " ");
+  }
+}
+
 const COVER_COLORS = [
   "bg-blue-600",
   "bg-emerald-600",
@@ -52,7 +65,12 @@ const COVER_COLORS = [
   "bg-slate-700",
 ];
 
-export default function CardDetailModal({
+export default function CardDetailModal(props: CardDetailModalProps) {
+  if (!props.isOpen || !props.taskId) return null;
+  return <OpenCardDetailModal key={props.taskId} {...props} />;
+}
+
+function OpenCardDetailModal({
   taskId,
   isOpen,
   onClose,
@@ -60,7 +78,7 @@ export default function CardDetailModal({
   workspaceMembers = [],
   lists = [],
 }: CardDetailModalProps) {
-  const [task, setTask] = useState<any>(null);
+  const [task, setTask] = useState<{ title: string; description?: string | null; boardId?: number | null; boardListId?: number | null } | null>(null);
   const [loading, setLoading] = useState(true);
 
   // Form states
@@ -75,55 +93,57 @@ export default function CardDetailModal({
   const [dueDate, setDueDate] = useState<string>("");
 
   // Checklists and comments
-  const [checklists, setChecklists] = useState<any[]>([]);
+  const [checklists, setChecklists] = useState<TaskChecklist[]>([]);
   const [newChecklistTitle, setNewChecklistTitle] = useState("");
   const [addingChecklist, setAddingChecklist] = useState(false);
   const [newItemText, setNewItemText] = useState<Record<number, string>>({});
 
-  const [comments, setComments] = useState<any[]>([]);
+  const [comments, setComments] = useState<TaskComment[]>([]);
   const [newComment, setNewComment] = useState("");
   const [submittingComment, setSubmittingComment] = useState(false);
-  const [activities, setActivities] = useState<any[]>([]);
+  const [activities, setActivities] = useState<TaskActivity[]>([]);
 
-  const fetchTaskDetails = async () => {
+  const fetchTaskDetails = useCallback(async () => {
     if (!taskId) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/tasks/${taskId}/full`, {
+    return fetch(`${API_URL}/tasks/${taskId}/full`, {
         headers: getAuthHeaders(),
+      })
+      .then(async (res) => {
+        if (res.ok) {
+          const data = await res.json();
+          setTask(data);
+          setTitle(data.title || "");
+          setDescription(data.description || "");
+          setStatus(normalizeTaskStatus(data.status));
+          setPriority(data.priority || "medium");
+          setIssueType(data.issueType || "task");
+          setStoryPoints(data.storyPoints || null);
+          setCoverColor(data.coverColor || null);
+          setAssigneeId(data.assigneeId || null);
+          setDueDate(data.dueDate ? new Date(data.dueDate).toISOString().split("T")[0] : "");
+          setChecklists(data.checklists || []);
+          setComments(data.comments || []);
+          setActivities(data.activities || []);
+        }
+      })
+      .catch((e) => {
+        console.error("Failed to load task details:", e);
+      })
+      .finally(() => {
+        setLoading(false);
       });
-      if (res.ok) {
-        const data = await res.json();
-        setTask(data);
-        setTitle(data.title || "");
-        setDescription(data.description || "");
-        setStatus(data.status || "todo");
-        setPriority(data.priority || "medium");
-        setIssueType(data.issueType || "task");
-        setStoryPoints(data.storyPoints || null);
-        setCoverColor(data.coverColor || null);
-        setAssigneeId(data.assigneeId || null);
-        setDueDate(data.dueDate ? new Date(data.dueDate).toISOString().split("T")[0] : "");
-        setChecklists(data.checklists || []);
-        setComments(data.comments || []);
-        setActivities(data.activities || []);
-      }
-    } catch (e) {
-      console.error("Failed to load task details:", e);
-    } finally {
-      setLoading(false);
-    }
-  };
+  }, [taskId]);
 
   useEffect(() => {
     if (isOpen && taskId) {
       fetchTaskDetails();
     }
-  }, [isOpen, taskId]);
+  }, [isOpen, taskId, fetchTaskDetails]);
 
   if (!isOpen || !taskId) return null;
 
-  const handleSaveField = async (fieldsToUpdate: Record<string, any>) => {
+  /** Saves fields; on failure the server's values are reloaded so the form never shows unsaved data. */
+  const handleSaveField = async (fieldsToUpdate: Record<string, unknown>) => {
     try {
       const res = await fetch(`${API_URL}/tasks/${taskId}`, {
         method: "PATCH",
@@ -132,51 +152,74 @@ export default function CardDetailModal({
       });
       if (res.ok) {
         onTaskUpdated?.();
+        fetchTaskDetails();
+      } else {
+        toast.error(await readApiError(res, "The change could not be saved"));
+        fetchTaskDetails();
       }
     } catch (e) {
       console.error("Failed to update task:", e);
+      toast.error("The change could not be saved");
+      fetchTaskDetails();
+    }
+  };
+
+  /** Checklist and comment calls: report failures and resync with the server. */
+  const runTaskRequest = async (url: string, init: RequestInit, failure: string) => {
+    try {
+      const res = await fetch(url, init);
+      if (!res.ok) {
+        toast.error(await readApiError(res, failure));
+        fetchTaskDetails();
+        return null;
+      }
+      return res;
+    } catch {
+      toast.error(failure);
+      fetchTaskDetails();
+      return null;
     }
   };
 
   const handleAddChecklist = async () => {
     if (!newChecklistTitle.trim()) return;
-    try {
-      const res = await fetch(`${API_URL}/tasks/${taskId}/checklists`, {
+    const res = await runTaskRequest(
+      `${API_URL}/tasks/${taskId}/checklists`,
+      {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ title: newChecklistTitle.trim() }),
-      });
-      if (res.ok) {
-        const cl = await res.json();
-        setChecklists((prev) => [...prev, cl]);
-        setNewChecklistTitle("");
-        setAddingChecklist(false);
-        onTaskUpdated?.();
-      }
-    } catch (e) {
-      console.error(e);
+      },
+      "The checklist could not be added",
+    );
+    if (res) {
+      const cl = await res.json();
+      setChecklists((prev) => [...prev, cl]);
+      setNewChecklistTitle("");
+      setAddingChecklist(false);
+      onTaskUpdated?.();
     }
   };
 
   const handleAddChecklistItem = async (clId: number) => {
     const text = newItemText[clId];
     if (!text || !text.trim()) return;
-    try {
-      const res = await fetch(`${API_URL}/tasks/${taskId}/checklists/${clId}/items`, {
+    const res = await runTaskRequest(
+      `${API_URL}/tasks/${taskId}/checklists/${clId}/items`,
+      {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ title: text.trim() }),
-      });
-      if (res.ok) {
-        const item = await res.json();
-        setChecklists((prev) =>
-          prev.map((cl) => (cl.id === clId ? { ...cl, items: [...(cl.items || []), item] } : cl))
-        );
-        setNewItemText((prev) => ({ ...prev, [clId]: "" }));
-        onTaskUpdated?.();
-      }
-    } catch (e) {
-      console.error(e);
+      },
+      "The item could not be added",
+    );
+    if (res) {
+      const item = await res.json();
+      setChecklists((prev) =>
+        prev.map((cl) => (cl.id === clId ? { ...cl, items: [...(cl.items || []), item] } : cl))
+      );
+      setNewItemText((prev) => ({ ...prev, [clId]: "" }));
+      onTaskUpdated?.();
     }
   };
 
@@ -188,7 +231,7 @@ export default function CardDetailModal({
           cl.id === clId
             ? {
                 ...cl,
-                items: cl.items.map((i: any) =>
+                items: cl.items.map((i) =>
                   i.id === itemId ? { ...i, isCompleted: nextCompleted } : i
                 ),
               }
@@ -196,12 +239,16 @@ export default function CardDetailModal({
         )
       );
 
-      await fetch(`${API_URL}/tasks/${taskId}/checklists/${clId}/items/${itemId}`, {
-        method: "PATCH",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ isCompleted: nextCompleted }),
-      });
-      onTaskUpdated?.();
+      const res = await runTaskRequest(
+        `${API_URL}/tasks/${taskId}/checklists/${clId}/items/${itemId}`,
+        {
+          method: "PATCH",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ isCompleted: nextCompleted }),
+        },
+        "The item could not be updated",
+      );
+      if (res) onTaskUpdated?.();
     } catch (e) {
       console.error(e);
     }
@@ -212,15 +259,16 @@ export default function CardDetailModal({
       setChecklists((prev) =>
         prev.map((cl) =>
           cl.id === clId
-            ? { ...cl, items: cl.items.filter((i: any) => i.id !== itemId) }
+            ? { ...cl, items: cl.items.filter((i) => i.id !== itemId) }
             : cl
         )
       );
-      await fetch(`${API_URL}/tasks/${taskId}/checklists/${clId}/items/${itemId}`, {
-        method: "DELETE",
-        headers: getAuthHeaders(),
-      });
-      onTaskUpdated?.();
+      const res = await runTaskRequest(
+        `${API_URL}/tasks/${taskId}/checklists/${clId}/items/${itemId}`,
+        { method: "DELETE", headers: getAuthHeaders() },
+        "The item could not be deleted",
+      );
+      if (res) onTaskUpdated?.();
     } catch (e) {
       console.error(e);
     }
@@ -229,11 +277,12 @@ export default function CardDetailModal({
   const handleDeleteChecklist = async (clId: number) => {
     try {
       setChecklists((prev) => prev.filter((cl) => cl.id !== clId));
-      await fetch(`${API_URL}/tasks/${taskId}/checklists/${clId}`, {
-        method: "DELETE",
-        headers: getAuthHeaders(),
-      });
-      onTaskUpdated?.();
+      const res = await runTaskRequest(
+        `${API_URL}/tasks/${taskId}/checklists/${clId}`,
+        { method: "DELETE", headers: getAuthHeaders() },
+        "The checklist could not be deleted",
+      );
+      if (res) onTaskUpdated?.();
     } catch (e) {
       console.error(e);
     }
@@ -244,19 +293,20 @@ export default function CardDetailModal({
     if (!newComment.trim()) return;
     setSubmittingComment(true);
     try {
-      const res = await fetch(`${API_URL}/tasks/${taskId}/comments`, {
-        method: "POST",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ content: newComment.trim() }),
-      });
-      if (res.ok) {
-        const comment = await res.json();
-        setComments((prev) => [comment, ...prev]);
+      const res = await runTaskRequest(
+        `${API_URL}/tasks/${taskId}/comments`,
+        {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ content: newComment.trim() }),
+        },
+        "The comment could not be posted",
+      );
+      if (res) {
         setNewComment("");
         onTaskUpdated?.();
+        fetchTaskDetails();
       }
-    } catch (e) {
-      console.error(e);
     } finally {
       setSubmittingComment(false);
     }
@@ -289,6 +339,10 @@ export default function CardDetailModal({
           </button>
         </div>
 
+        {loading && !task && (
+          <div className="px-7 py-10 text-center text-sm font-semibold text-gray-400">Loading card…</div>
+        )}
+
         {/* Body Content */}
         <div className="flex-1 overflow-y-auto px-7 py-6 grid grid-cols-1 lg:grid-cols-3 gap-8">
           {/* Left Column: Details, Checklists, Comments */}
@@ -299,7 +353,15 @@ export default function CardDetailModal({
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                onBlur={() => handleSaveField({ title })}
+                onBlur={() => {
+                  const trimmed = title.trim();
+                  if (!trimmed) {
+                    toast.error("A card needs a title");
+                    setTitle(task?.title || "");
+                    return;
+                  }
+                  if (trimmed !== task?.title) handleSaveField({ title: trimmed });
+                }}
                 className="w-full text-xl font-bold text-gray-900 border-none hover:bg-gray-50 focus:bg-white focus:ring-2 focus:ring-indigo-500 rounded-xl px-3 py-1.5 transition-all outline-none"
                 placeholder="Card title..."
               />
@@ -313,7 +375,9 @@ export default function CardDetailModal({
               <textarea
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                onBlur={() => handleSaveField({ description })}
+                onBlur={() => {
+                  if (description !== (task?.description || "")) handleSaveField({ description });
+                }}
                 rows={3}
                 placeholder="Add more detailed notes or requirements..."
                 className="w-full text-sm text-gray-700 bg-gray-50 hover:bg-gray-100/70 focus:bg-white focus:ring-2 focus:ring-indigo-500 rounded-2xl p-4 border border-transparent focus:border-indigo-400 outline-none transition-all resize-y"
@@ -365,7 +429,7 @@ export default function CardDetailModal({
 
               {checklists.map((cl) => {
                 const total = cl.items?.length || 0;
-                const completed = cl.items?.filter((i: any) => i.isCompleted).length || 0;
+                const completed = cl.items?.filter((i) => i.isCompleted).length || 0;
                 const percent = total > 0 ? Math.round((completed / total) * 100) : 0;
 
                 return (
@@ -398,7 +462,7 @@ export default function CardDetailModal({
 
                     {/* Checklist Items */}
                     <div className="space-y-1.5 pt-1">
-                      {cl.items?.map((item: any) => (
+                      {cl.items?.map((item) => (
                         <div
                           key={item.id}
                           className="flex items-center justify-between group p-2 hover:bg-white rounded-xl transition"
@@ -478,6 +542,21 @@ export default function CardDetailModal({
                 </button>
               </form>
 
+              {activities.length > 0 && (
+                <ul className="space-y-1.5 border-l-2 border-gray-100 pl-3">
+                  {activities.map((a) => (
+                    <li key={a.id} className="text-[11.5px] text-gray-500">
+                      <span className="font-semibold text-gray-700">{a.userName || "Someone"}</span>{" "}
+                      {describeActivity(a)}
+                      <span className="text-gray-400">
+                        {" · "}
+                        {new Date(a.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+
               {/* Comments List */}
               <div className="space-y-3 pt-2">
                 {comments.map((c) => (
@@ -489,7 +568,7 @@ export default function CardDetailModal({
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-bold text-gray-900">{c.userName}</span>
                         <span className="text-[10px] text-gray-400">
-                          {new Date(c.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                          {new Date(c.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
                         </span>
                       </div>
                       <p className="text-xs text-gray-700 mt-1 whitespace-pre-wrap">{c.content}</p>
@@ -508,15 +587,19 @@ export default function CardDetailModal({
               <select
                 value={status}
                 onChange={(e) => {
-                  setStatus(e.target.value);
-                  handleSaveField({ status: e.target.value });
+                  const next = e.target.value;
+                  setStatus(next);
+                  // On a board, the card moves to the column for that status (if there is one).
+                  const column = task?.boardId ? lists.find((l) => statusForListTitle(l.title) === next) : undefined;
+                  handleSaveField(
+                    column && column.id !== task?.boardListId ? { status: next, boardListId: column.id } : { status: next },
+                  );
                 }}
                 className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-gray-200 text-gray-800 outline-none focus:ring-2 focus:ring-indigo-500"
               >
-                <option value="todo">To Do</option>
-                <option value="in_progress">In Progress</option>
-                <option value="review">In Review</option>
-                <option value="completed">Done</option>
+                {TASK_STATUSES.map((s) => (
+                  <option key={s.id} value={s.id}>{s.label}</option>
+                ))}
               </select>
             </div>
 

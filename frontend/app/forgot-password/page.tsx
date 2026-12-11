@@ -1,13 +1,11 @@
 "use client";
 
-import { useState, FormEvent, useEffect } from "react";
+import { useState, FormEvent, useEffect, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import {
-  Mail, ArrowLeft, ArrowRight, ShieldCheck,
-  CheckCircle2, AlertCircle, RefreshCw, Check, Info, Send
-} from "lucide-react";
-import { API_URL } from "@/lib/apis";
+  Mail, ArrowLeft, ArrowRight, CheckCircle2, AlertCircle, RefreshCw, Check, Info} from "lucide-react";
+import { API_URL, readApiError } from "@/lib/apis";
 
 export default function ForgotPasswordPage() {
   const [email, setEmail] = useState("");
@@ -15,6 +13,18 @@ export default function ForgotPasswordPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [toast, setToast] = useState<{ title: string; message: string; type: 'success' | 'info' } | null>(null);
   const [isResending, setIsResending] = useState(false);
+  const pending = useRef(false);
+  const confirmation = useRef<HTMLHeadingElement>(null);
+  const emailField = useRef<HTMLInputElement>(null);
+  const restoreEmailFocus = useRef(false);
+
+  useEffect(() => {
+    if (isSent) confirmation.current?.focus();
+    else if (restoreEmailFocus.current) {
+      restoreEmailFocus.current = false;
+      emailField.current?.focus();
+    }
+  }, [isSent]);
 
   useEffect(() => {
     if (toast) {
@@ -23,45 +33,49 @@ export default function ForgotPasswordPage() {
     }
   }, [toast]);
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    if (email) {
-      setIsLoading(true);
-      fetch(`${API_URL}/auth/forgot-password`, {
+  const requestLink = async (resend: boolean, address = email.trim()) => {
+    if (pending.current || !address) return;
+    pending.current = true;
+    const setBusy = resend ? setIsResending : setIsLoading;
+    setBusy(true);
+    try {
+      const response = await fetch(`${API_URL}/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email }),
-      })
-        .then((res) => res.json())
-        .then(() => {
-          setIsLoading(false);
-          setIsSent(true);
-          setToast({ title: 'Reset Link Sent!', message: `Check your inbox at ${email}`, type: 'success' });
-        })
-        .catch((err) => {
-          console.error(err);
-          setIsLoading(false);
-          setToast({ title: 'Error', message: 'Something went wrong. Please try again.', type: 'info' });
+        body: JSON.stringify({ email: address }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!response.ok) {
+        setToast({
+          title: "Could not request a link",
+          message: await readApiError(response, "Please try again."),
+          type: "info",
         });
+        return;
+      }
+      setEmail(address);
+      setIsSent(true);
+      setToast({
+        title: "Check your inbox",
+        message: "If an account exists, a recovery link will be sent.",
+        type: "success",
+      });
+    } catch {
+      setToast({ title: "Connection problem", message: "Please try again.", type: "info" });
+    } finally {
+      pending.current = false;
+      setBusy(false);
     }
   };
 
-  const handleResend = () => {
-    setIsResending(true);
-    fetch(`${API_URL}/auth/forgot-password`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
-    })
-      .then(() => {
-        setIsResending(false);
-        setToast({ title: 'Email Resent', message: 'A new recovery link has been dispatched.', type: 'success' });
-      })
-      .catch((err) => {
-        console.error(err);
-        setIsResending(false);
-        setToast({ title: 'Error', message: 'Failed to resend email.', type: 'info' });
-      });
+  const handleSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const field = emailField.current;
+    if (pending.current || !field) return;
+    const address = field.value.trim();
+    field.value = address;
+    setEmail(address);
+    if (field.reportValidity()) void requestLink(false, address);
   };
 
   return (
@@ -154,7 +168,7 @@ export default function ForgotPasswordPage() {
               </span>
             </h1>
             <p className="mt-2.5 text-sm text-slate-500 font-normal">
-              We'll dispatch a secure recovery link straight to your verified work email address.
+              We&apos;ll dispatch a secure recovery link straight to your verified work email address.
             </p>
           </div>
 
@@ -180,65 +194,6 @@ export default function ForgotPasswordPage() {
                 />
               </div>
 
-              {/* FLOATING BADGE 1: Dispatch Speed (Top-Right) */}
-              <div className="absolute -top-5 -right-3 sm:-right-5 z-20 bg-white/95 backdrop-blur-md rounded-2xl p-3 sm:p-3.5 shadow-xl shadow-purple-950/15 border border-purple-100/90 animate-float-badge w-[185px] sm:w-[195px]">
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Status</span>
-                  <span className="inline-flex items-center gap-1 text-[10px] font-extrabold text-emerald-600 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-100">
-                    <Send className="w-2.5 h-2.5" /> Instant Delivery
-                  </span>
-                </div>
-                <div className="text-sm font-extrabold text-slate-900 leading-tight mb-1">
-                  Latency &lt; 400ms
-                </div>
-                <div className="flex items-center gap-1.5 text-[10px] text-slate-500 font-medium">
-                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                  <span>Time-limited one-time token</span>
-                </div>
-              </div>
-
-              {/* FLOATING BADGE 2: Realtime Equalizer (Bottom-Left) */}
-              <div className="absolute -bottom-5 -left-3 sm:-left-5 z-20 bg-white/95 backdrop-blur-md rounded-2xl p-3 sm:p-3.5 shadow-xl shadow-purple-950/15 border border-purple-100/90 animate-float-badge-delayed flex items-center gap-3 w-[205px] sm:w-[215px]">
-                <div className="relative w-10 h-10 shrink-0 flex items-center justify-center">
-                  <svg className="w-10 h-10 -rotate-90" viewBox="0 0 36 36">
-                    <path
-                      className="text-slate-100"
-                      strokeWidth="3.5"
-                      stroke="currentColor"
-                      fill="none"
-                      d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    />
-                    <path
-                      className="text-purple-600"
-                      strokeDasharray="100, 100"
-                      strokeWidth="3.5"
-                      strokeLinecap="round"
-                      stroke="currentColor"
-                      fill="none"
-                      d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                    />
-                  </svg>
-                  <Mail className="w-4 h-4 text-purple-700 absolute" />
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="text-[11px] font-bold text-slate-800 truncate">Mail Delivery Engine</div>
-                  <div className="text-[10px] text-slate-500 font-medium flex items-center gap-1.5 mt-0.5">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-                    <span>SPF / DKIM / DMARC OK</span>
-                  </div>
-                  
-                  {/* Realtime Animated Equalizer Activity Bars */}
-                  <div className="flex items-end gap-1 h-3 mt-1.5">
-                    <span className="w-1 rounded-full bg-purple-600 animate-[bar-pulse-1_1.2s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-indigo-500 animate-[bar-pulse-2_1.5s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-purple-400 animate-[bar-pulse-3_1.1s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-cyan-400 animate-[bar-pulse-4_1.4s_ease-in-out_infinite]" />
-                    <span className="w-1 rounded-full bg-emerald-400 animate-[bar-pulse-5_1.3s_ease-in-out_infinite]" />
-                  </div>
-                </div>
-              </div>
-
             </div>
           </div>
 
@@ -250,10 +205,6 @@ export default function ForgotPasswordPage() {
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Back to sign in
             </Link>
-            <div className="flex items-center gap-1.5 text-slate-400">
-              <ShieldCheck className="w-3.5 h-3.5 text-purple-600" />
-              <span>SOC2 Type II Certified</span>
-            </div>
           </div>
         </div>
 
@@ -268,13 +219,13 @@ export default function ForgotPasswordPage() {
                     Forgot password?
                   </h2>
                   <p className="text-sm text-slate-500 mt-1 font-normal">
-                    Enter your work email and we'll dispatch an instant reset link.
+                    Enter your work email and we&apos;ll dispatch an instant reset link.
                   </p>
                 </div>
 
-                <form onSubmit={handleSubmit} className="space-y-4">
+                <form onSubmit={handleSubmit} noValidate className="space-y-4">
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-700 tracking-wide">
+                    <label htmlFor="recovery-email" className="block text-xs font-semibold text-slate-700 tracking-wide">
                       Work Email
                     </label>
                     <div className="relative group">
@@ -282,8 +233,13 @@ export default function ForgotPasswordPage() {
                         <Mail className="w-4 h-4" />
                       </div>
                       <input
+                        ref={emailField}
+                        id="recovery-email"
+                        name="email"
+                        autoComplete="email"
                         type="email"
                         required
+                        readOnly={isLoading}
                         value={email}
                         onChange={(e) => setEmail(e.target.value)}
                         placeholder="alex@company.com"
@@ -320,11 +276,11 @@ export default function ForgotPasswordPage() {
                   <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200/80 text-emerald-600 flex items-center justify-center mx-auto shadow-md shadow-emerald-500/10">
                     <CheckCircle2 className="w-7 h-7" />
                   </div>
-                  <h2 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
+                  <h2 ref={confirmation} tabIndex={-1} className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
                     Check your inbox
                   </h2>
                   <p className="text-sm text-slate-500 font-normal">
-                    We sent a recovery link to:
+                    A recovery link was requested for:
                   </p>
                 </div>
 
@@ -335,13 +291,13 @@ export default function ForgotPasswordPage() {
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-start gap-3">
                   <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                   <p className="text-xs text-slate-500 leading-relaxed">
-                    Didn't receive the email? Check your spam folder or wait a moment before requesting another.
+                    Didn&apos;t receive the email? Check your spam folder or wait a moment before requesting another.
                   </p>
                 </div>
 
                 <div className="space-y-3 pt-2">
                   <button
-                    onClick={handleResend}
+                    onClick={() => void requestLink(true)}
                     disabled={isResending}
                     className="w-full py-3 px-6 rounded-2xl border border-purple-200 bg-purple-50/50 hover:bg-purple-100/60 text-purple-700 font-semibold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70"
                   >
@@ -351,7 +307,12 @@ export default function ForgotPasswordPage() {
 
                   <div className="text-center">
                     <button
-                      onClick={() => setIsSent(false)}
+                      disabled={isResending}
+                      onClick={() => {
+                        if (pending.current) return;
+                        restoreEmailFocus.current = true;
+                        setIsSent(false);
+                      }}
                       className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-purple-600 transition-colors cursor-pointer"
                     >
                       <ArrowLeft className="w-3.5 h-3.5" /> Enter a different email
@@ -366,9 +327,13 @@ export default function ForgotPasswordPage() {
 
       </div>
 
+      <p role="status" aria-label="Recovery request progress" className="sr-only">
+        {isLoading ? "Sending link…" : isResending ? "Resending link…" : ""}
+      </p>
+
       {/* Toast Notification */}
-      <div className={`fixed bottom-6 right-6 z-50 transform transition-all duration-300 flex items-center gap-3 px-5 py-4 rounded-2xl bg-slate-900 text-white shadow-2xl border border-white/10 ${toast ? 'translate-y-0 opacity-100' : 'translate-y-24 opacity-0 pointer-events-none'}`}>
-        <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm ${toast?.type === 'success' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-purple-500/20 text-purple-400'}`}>
+      <div role="status" aria-atomic="true" className={`fixed bottom-6 right-4 max-w-[calc(100%-2rem)] sm:right-6 z-50 transform transition-all duration-300 flex items-center gap-3 px-5 py-4 rounded-2xl bg-slate-900 text-white shadow-2xl border border-white/10 ${toast ? 'translate-y-0 opacity-100' : 'translate-y-24 opacity-0 pointer-events-none'}`}>
+        <div className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center text-sm ${toast?.type === 'success' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-purple-500/20 text-purple-400'}`}>
           {toast?.type === 'success' ? <Check className="w-4 h-4" /> : <Info className="w-4 h-4" />}
         </div>
         <div>

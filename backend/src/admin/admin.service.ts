@@ -1,7 +1,24 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  NotFoundException,
+  BadRequestException,
+} from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import * as schema from '../database/schema.js';
-import { eq, isNull, and } from 'drizzle-orm';
+import { asc, eq, ilike, or, sql } from 'drizzle-orm';
+import { RealtimeService } from '../common/realtime.js';
+import {
+  SystemConfigService,
+  SystemWorkspaceConfig,
+} from '../system-config/system-config.service.js';
+import { StorageService } from '../storage/storage.service.js';
+import {
+  AddTemplateDto,
+  AddThemeDto,
+  AddWallpaperDto,
+  AdminUpdateUserDto,
+  SystemSettingsDto,
+} from './dto/admin.dto.js';
 
 export interface ChatTheme {
   id: string;
@@ -36,134 +53,145 @@ export interface TemplateCategory {
   hoverTextColor: string;
 }
 
-export interface SystemWorkspaceConfig {
-  workspaceName: string;
-  logoInitial: string;
-  defaultTimezone: string;
-  defaultLanguage: string;
-  maxUploadSizeMB: number;
-  allowedExtensions: string[];
-}
-
 @Injectable()
 export class AdminService {
-  constructor(private readonly dbService: DatabaseService) {}
+  constructor(
+    private readonly dbService: DatabaseService,
+    private readonly systemConfig: SystemConfigService,
+    private readonly storage: StorageService,
+    private readonly realtime: RealtimeService,
+  ) {}
 
-  // Helper to get or seed a system setting JSON payload
-  private async getOrSeedSetting<T>(key: string, defaultPayload: T): Promise<T> {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(schema.settings)
-      .where(and(eq(schema.settings.key, key), isNull(schema.settings.userId)));
-
-    if (existing && existing.value) {
-      try {
-        return JSON.parse(existing.value) as T;
-      } catch (err) {
-        console.error(`Error parsing setting ${key}:`, err);
-      }
-    }
-
-    // Seed default value into database
-    await this.dbService.db
-      .insert(schema.settings)
-      .values({
-        key,
-        value: JSON.stringify(defaultPayload),
-        userId: null,
-      });
-
-    return defaultPayload;
+  private getOrSeedSetting<T>(key: string, defaultPayload: T): Promise<T> {
+    return this.systemConfig.get<T>(key, defaultPayload);
   }
 
-  // Helper to update a system setting JSON payload
-  private async updateSetting<T>(key: string, payload: T): Promise<T> {
-    const [existing] = await this.dbService.db
-      .select()
-      .from(schema.settings)
-      .where(and(eq(schema.settings.key, key), isNull(schema.settings.userId)));
-
-    if (existing) {
-      await this.dbService.db
-        .update(schema.settings)
-        .set({
-          value: JSON.stringify(payload),
-          updatedAt: new Date(),
-        })
-        .where(eq(schema.settings.id, existing.id));
-    } else {
-      await this.dbService.db
-        .insert(schema.settings)
-        .values({
-          key,
-          value: JSON.stringify(payload),
-          userId: null,
-        });
-    }
-
-    return payload;
+  private updateSetting<T>(key: string, payload: T): Promise<T> {
+    return this.systemConfig.set<T>(key, payload);
   }
 
   // 1. System Overview Stats
   async getOverviewStats() {
-    const allUsers = await this.dbService.db.select().from(schema.users);
-    const allChannels = await this.dbService.db.select().from(schema.channels);
-    const allTasks = await this.dbService.db.select().from(schema.tasks);
-    const allFiles = await this.dbService.db.select().from(schema.files);
-    const allProjects = await this.dbService.db.select().from(schema.projects);
+    const db = this.dbService.db;
+    const count = sql<number>`count(*)::int`;
+    const [userCounts] = await db
+      .select({
+        total: count,
+        active: sql<number>`count(*) filter (where lower(coalesce(${schema.users.status}, 'active')) = 'active')::int`,
+        admins: sql<number>`count(*) filter (where lower(coalesce(${schema.users.role}, '')) = 'admin')::int`,
+      })
+      .from(schema.users);
+    const [channelCount] = await db
+      .select({ total: count })
+      .from(schema.channels);
+    const [taskCounts] = await db
+      .select({
+        total: count,
+        completed: sql<number>`count(*) filter (where ${schema.tasks.status} in ('done', 'completed'))::int`,
+      })
+      .from(schema.tasks);
+    const [fileCounts] = await db
+      .select({
+        total: count,
+        bytes: sql<number>`coalesce(sum(${schema.files.size}), 0)::bigint`,
+      })
+      .from(schema.files);
+    const [projectCount] = await db
+      .select({ total: count })
+      .from(schema.projects);
+    const [workspaceCount] = await db
+      .select({ total: count })
+      .from(schema.workspaces);
 
-    const totalStorageBytes = allFiles.reduce((acc, f) => acc + (f.size || 0), 0);
-    const totalStorageMB = (totalStorageBytes / (1024 * 1024)).toFixed(2);
-
-    const activeUsers = allUsers.filter(u => (u.status || 'Active').toLowerCase() === 'active').length;
-    const completedTasks = allTasks.filter(t => t.status === 'completed' || t.status === 'done').length;
+    const tasksTotal = taskCounts?.total ?? 0;
+    const tasksCompleted = taskCounts?.completed ?? 0;
+    const storage = this.storage.getStatus();
 
     return {
       users: {
-        total: allUsers.length,
-        active: activeUsers,
-        admins: allUsers.filter(u => u.role === 'Admin').length,
+        total: userCounts?.total ?? 0,
+        active: userCounts?.active ?? 0,
+        admins: userCounts?.admins ?? 0,
       },
-      channels: {
-        total: allChannels.length,
-      },
+      channels: { total: channelCount?.total ?? 0 },
       tasks: {
-        total: allTasks.length,
-        completed: completedTasks,
-        completionRate: allTasks.length > 0 ? Math.round((completedTasks / allTasks.length) * 100) : 0,
+        total: tasksTotal,
+        completed: tasksCompleted,
+        completionRate:
+          tasksTotal > 0 ? Math.round((tasksCompleted / tasksTotal) * 100) : 0,
       },
       files: {
-        total: allFiles.length,
-        storageMB: totalStorageMB,
+        total: fileCounts?.total ?? 0,
+        storageMB: (Number(fileCounts?.bytes ?? 0) / (1024 * 1024)).toFixed(2),
       },
-      projects: {
-        total: allProjects.length,
-      },
+      projects: { total: projectCount?.total ?? 0 },
+      workspaces: { total: workspaceCount?.total ?? 0 },
       system: {
-        status: 'Operational',
-        uptime: '99.98%',
         serverTime: new Date().toISOString(),
-        database: 'PostgreSQL Connected',
+        uptimeSeconds: Math.round(process.uptime()),
+        nodeVersion: process.version,
+        storageProvider: storage.provider,
+        storageConfigured: storage.isConfigured,
+        uploadsEnabled:
+          storage.isConfigured || this.storage.localStorageEnabled,
       },
     };
   }
 
   // 2. User Management
-  async getUsers() {
-    const users = await this.dbService.db.select().from(schema.users);
-    return users.map(u => ({
-      id: u.id,
-      name: u.name,
-      email: u.email,
-      role: u.role || 'Member',
-      department: u.department || 'Engineering',
-      status: u.status || 'Active',
-      avatar: u.avatar,
-      createdAt: u.createdAt,
-    }));
+  /** One page of platform users, optionally filtered by name, email or department. */
+  async getUsers(options: {
+    search?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const pageSize = Math.min(Math.max(options.pageSize ?? 50, 1), 200);
+    const page = Math.max(options.page ?? 1, 1);
+    const term = options.search?.trim();
+    // % and _ are wildcards in ILIKE; match them literally.
+    const pattern = term ? `%${term.replace(/[\\%_]/g, '\\$&')}%` : undefined;
+    const where = pattern
+      ? or(
+          ilike(schema.users.name, pattern),
+          ilike(schema.users.email, pattern),
+          ilike(schema.users.department, pattern),
+        )
+      : undefined;
+
+    const [{ total }] = await this.dbService.db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(schema.users)
+      .where(where);
+    const rows = await this.dbService.db
+      .select({
+        id: schema.users.id,
+        name: schema.users.name,
+        email: schema.users.email,
+        role: schema.users.role,
+        department: schema.users.department,
+        status: schema.users.status,
+        avatar: schema.users.avatar,
+        createdAt: schema.users.createdAt,
+      })
+      .from(schema.users)
+      .where(where)
+      .orderBy(asc(schema.users.name), asc(schema.users.id))
+      .limit(pageSize)
+      .offset((page - 1) * pageSize);
+
+    return {
+      items: rows.map((u) => ({
+        ...u,
+        role: u.role || 'Member',
+        status: u.status || 'Active',
+      })),
+      total,
+      page,
+      pageSize,
+    };
   }
 
-  async updateUser(id: number, data: { role?: string; status?: string; department?: string }) {
+  async updateUser(id: number, actorId: number, data: AdminUpdateUserDto) {
     const [existing] = await this.dbService.db
       .select()
       .from(schema.users)
@@ -172,17 +200,45 @@ export class AdminService {
     if (!existing) {
       throw new NotFoundException(`User with ID ${id} not found`);
     }
+    if (
+      id === actorId &&
+      (data.role !== undefined || data.status !== undefined)
+    ) {
+      throw new BadRequestException(
+        'You cannot change your own role or status',
+      );
+    }
+    if (
+      existing.role?.toLowerCase() === 'admin' &&
+      data.role &&
+      data.role !== 'Admin'
+    ) {
+      const [admins] = await this.dbService.db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(schema.users)
+        .where(sql`lower(${schema.users.role}) = 'admin'`);
+      if ((admins?.count ?? 0) <= 1) {
+        throw new BadRequestException('The platform needs at least one admin');
+      }
+    }
 
     const [updated] = await this.dbService.db
       .update(schema.users)
       .set({
         ...(data.role ? { role: data.role } : {}),
         ...(data.status ? { status: data.status } : {}),
-        ...(data.department ? { department: data.department } : {}),
+        ...(data.department !== undefined
+          ? { department: data.department || null }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(schema.users.id, id))
       .returning();
+
+    // Suspension also ends any live chat connections that are still open.
+    if (data.status && data.status !== 'Active') {
+      this.realtime.disconnectUser(id);
+    }
 
     return {
       id: updated.id,
@@ -198,59 +254,64 @@ export class AdminService {
   async getThemes(): Promise<ChatTheme[]> {
     const defaultThemes: ChatTheme[] = [
       {
-        id: "indigo-violet",
-        name: "Cosmic Indigo",
-        gradient: "from-indigo-600 via-indigo-700 to-purple-800",
-        bgClass: "bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-800",
-        category: "Vibrant",
+        id: 'indigo-violet',
+        name: 'Cosmic Indigo',
+        gradient: 'from-indigo-600 via-indigo-700 to-purple-800',
+        bgClass:
+          'bg-gradient-to-r from-indigo-600 via-indigo-700 to-purple-800',
+        category: 'Vibrant',
       },
       {
-        id: "blue-cyan",
-        name: "Oceanic Blue",
-        gradient: "from-blue-600 via-indigo-600 to-violet-700",
-        bgClass: "bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-700",
-        category: "Cool",
+        id: 'blue-cyan',
+        name: 'Oceanic Blue',
+        gradient: 'from-blue-600 via-indigo-600 to-violet-700',
+        bgClass: 'bg-gradient-to-r from-blue-600 via-indigo-600 to-violet-700',
+        category: 'Cool',
       },
       {
-        id: "purple-pink",
-        name: "Velvet Magenta",
-        gradient: "from-indigo-700 via-purple-700 to-pink-700",
-        bgClass: "bg-gradient-to-r from-indigo-700 via-purple-700 to-pink-700",
-        category: "Warm",
+        id: 'purple-pink',
+        name: 'Velvet Magenta',
+        gradient: 'from-indigo-700 via-purple-700 to-pink-700',
+        bgClass: 'bg-gradient-to-r from-indigo-700 via-purple-700 to-pink-700',
+        category: 'Warm',
       },
       {
-        id: "emerald-teal",
-        name: "Emerald Deep",
-        gradient: "from-emerald-700 via-teal-700 to-cyan-800",
-        bgClass: "bg-gradient-to-r from-emerald-700 via-teal-700 to-cyan-800",
-        category: "Nature",
+        id: 'emerald-teal',
+        name: 'Emerald Deep',
+        gradient: 'from-emerald-700 via-teal-700 to-cyan-800',
+        bgClass: 'bg-gradient-to-r from-emerald-700 via-teal-700 to-cyan-800',
+        category: 'Nature',
       },
       {
-        id: "rose-amber",
-        name: "Sunset Ember",
-        gradient: "from-rose-600 via-orange-600 to-amber-600",
-        bgClass: "bg-gradient-to-r from-rose-600 via-orange-600 to-amber-600",
-        category: "Warm",
+        id: 'rose-amber',
+        name: 'Sunset Ember',
+        gradient: 'from-rose-600 via-orange-600 to-amber-600',
+        bgClass: 'bg-gradient-to-r from-rose-600 via-orange-600 to-amber-600',
+        category: 'Warm',
       },
       {
-        id: "slate-dark",
-        name: "Midnight Slate",
-        gradient: "from-slate-800 via-indigo-900 to-purple-900",
-        bgClass: "bg-gradient-to-r from-slate-800 via-indigo-900 to-purple-900",
-        category: "Dark",
+        id: 'slate-dark',
+        name: 'Midnight Slate',
+        gradient: 'from-slate-800 via-indigo-900 to-purple-900',
+        bgClass: 'bg-gradient-to-r from-slate-800 via-indigo-900 to-purple-900',
+        category: 'Dark',
       },
     ];
 
-    return this.getOrSeedSetting<ChatTheme[]>('system_chat_themes', defaultThemes);
+    return this.getOrSeedSetting<ChatTheme[]>(
+      'system_chat_themes',
+      defaultThemes,
+    );
   }
 
-  async addTheme(theme: Omit<ChatTheme, 'id'>): Promise<ChatTheme> {
+  async addTheme(theme: AddThemeDto): Promise<ChatTheme> {
     const themes = await this.getThemes();
+    const gradient = theme.gradient.trim().replace(/\s+/g, ' ');
     const newTheme: ChatTheme = {
       id: `theme-${Date.now()}`,
-      name: theme.name,
-      gradient: theme.gradient,
-      bgClass: theme.bgClass || `bg-gradient-to-r ${theme.gradient}`,
+      name: theme.name.trim(),
+      gradient,
+      bgClass: `bg-gradient-to-r ${gradient}`,
       category: theme.category || 'Custom',
       createdAt: new Date().toISOString(),
     };
@@ -262,7 +323,7 @@ export class AdminService {
 
   async deleteTheme(id: string) {
     const themes = await this.getThemes();
-    const filtered = themes.filter(t => t.id !== id);
+    const filtered = themes.filter((t) => t.id !== id);
     if (filtered.length === themes.length) {
       throw new NotFoundException(`Theme with ID ${id} not found`);
     }
@@ -273,19 +334,64 @@ export class AdminService {
   // 4. Board & Chat Wallpapers
   async getWallpapers(): Promise<BoardBackground[]> {
     const defaultWallpapers: BoardBackground[] = [
-      { id: 'cosmic', name: 'Deep Space Galaxy', image: '/cosmic_board_bg.jpg', desc: 'Nebula galaxy and stars', category: 'Space' },
-      { id: 'moon', name: 'Crescent Moon Night', image: '/crescent_moon_night_bg.jpg', desc: 'Starry sky over mountains', category: 'Night' },
-      { id: 'track', name: 'Athletic Sprint Track', image: '/track_sprint_bg.jpg', desc: 'Vivid blue stadium lanes', category: 'Abstract' },
-      { id: 'wood', name: 'Natural Oak Planks', image: '/wood_planks_bg.jpg', desc: 'Warm vertical timber wall', category: 'Wood' },
-      { id: 'ocean', name: 'Calm Ocean Horizon', image: '/calm_ocean_bg.jpg', desc: 'Tranquil turquoise sea', category: 'Nature' },
-      { id: 'library', name: 'Vintage Library', image: '/library_books_bg.jpg', desc: 'Classic cozy bookshelves', category: 'Interior' },
-      { id: 'desk', name: 'Modern Workspace Desk', image: '/workspace_desk_bg.jpg', desc: 'Clean laptop & coffee flat lay', category: 'Office' },
+      {
+        id: 'cosmic',
+        name: 'Deep Space Galaxy',
+        image: '/cosmic_board_bg.jpg',
+        desc: 'Nebula galaxy and stars',
+        category: 'Space',
+      },
+      {
+        id: 'moon',
+        name: 'Crescent Moon Night',
+        image: '/crescent_moon_night_bg.jpg',
+        desc: 'Starry sky over mountains',
+        category: 'Night',
+      },
+      {
+        id: 'track',
+        name: 'Athletic Sprint Track',
+        image: '/track_sprint_bg.jpg',
+        desc: 'Vivid blue stadium lanes',
+        category: 'Abstract',
+      },
+      {
+        id: 'wood',
+        name: 'Natural Oak Planks',
+        image: '/wood_planks_bg.jpg',
+        desc: 'Warm vertical timber wall',
+        category: 'Wood',
+      },
+      {
+        id: 'ocean',
+        name: 'Calm Ocean Horizon',
+        image: '/calm_ocean_bg.jpg',
+        desc: 'Tranquil turquoise sea',
+        category: 'Nature',
+      },
+      {
+        id: 'library',
+        name: 'Vintage Library',
+        image: '/library_books_bg.jpg',
+        desc: 'Classic cozy bookshelves',
+        category: 'Interior',
+      },
+      {
+        id: 'desk',
+        name: 'Modern Workspace Desk',
+        image: '/workspace_desk_bg.jpg',
+        desc: 'Clean laptop & coffee flat lay',
+        category: 'Office',
+      },
     ];
 
-    return this.getOrSeedSetting<BoardBackground[]>('system_board_backgrounds', defaultWallpapers);
+    return this.getOrSeedSetting<BoardBackground[]>(
+      'system_board_backgrounds',
+      defaultWallpapers,
+    );
   }
 
-  async addWallpaper(wallpaper: Omit<BoardBackground, 'id'>): Promise<BoardBackground> {
+  async addWallpaper(wallpaper: AddWallpaperDto): Promise<BoardBackground> {
     const wallpapers = await this.getWallpapers();
     const newWallpaper: BoardBackground = {
       id: `wp-${Date.now()}`,
@@ -303,7 +409,7 @@ export class AdminService {
 
   async deleteWallpaper(id: string) {
     const wallpapers = await this.getWallpapers();
-    const filtered = wallpapers.filter(w => w.id !== id);
+    const filtered = wallpapers.filter((w) => w.id !== id);
     if (filtered.length === wallpapers.length) {
       throw new NotFoundException(`Wallpaper with ID ${id} not found`);
     }
@@ -374,10 +480,12 @@ export class AdminService {
         id: 'operations',
         name: 'Operations & Support',
         icon: 'remote-work',
-        iconColor: 'bg-emerald-50 text-emerald-600 border border-emerald-200/80',
+        iconColor:
+          'bg-emerald-50 text-emerald-600 border border-emerald-200/80',
         iconGradient: 'from-emerald-600 to-teal-500',
         iconShadow: 'shadow-emerald-500/25',
-        cardBgGradient: 'from-emerald-500/[0.09] via-emerald-500/[0.02] to-white',
+        cardBgGradient:
+          'from-emerald-500/[0.09] via-emerald-500/[0.02] to-white',
         borderColor: 'border-emerald-200/80',
         hoverBorderColor: 'group-hover:border-emerald-400',
         hoverShadowColor: 'group-hover:shadow-emerald-500/15',
@@ -400,114 +508,127 @@ export class AdminService {
       },
     ];
 
-    return this.getOrSeedSetting<TemplateCategory[]>('system_template_categories', defaultCategories);
+    return this.getOrSeedSetting<TemplateCategory[]>(
+      'system_template_categories',
+      defaultCategories,
+    );
   }
 
   // 6. Channel & Board Starter Templates
-  async getTemplates(): Promise<any[]> {
-    const defaultTemplates: any[] = [
+  async getTemplates() {
+    const defaultTemplates = [
       {
-        id: "kanban-sprint",
-        name: "Kanban Sprint Board",
-        category: "engineering",
-        description: "Agile kanban board with backlog, in-progress, code review, and QA stages.",
-        icon: "kanban",
-        defaultTab: "Board",
-        bannerGradient: "from-indigo-600 to-violet-800",
+        id: 'kanban-sprint',
+        name: 'Kanban Sprint Board',
+        category: 'engineering',
+        description:
+          'Agile kanban board with backlog, in-progress, code review, and QA stages.',
+        icon: 'kanban',
+        defaultTab: 'Board',
+        bannerGradient: 'from-indigo-600 to-violet-800',
         templateConfig: {
-          bgImage: "/cosmic_board_bg.jpg",
-          boardName: "Sprint Backlog & Execution",
+          bgImage: '/cosmic_board_bg.jpg',
+          boardName: 'Sprint Backlog & Execution',
           columns: [
-            { id: "col-todo", title: "Backlog", cards: [] },
-            { id: "col-dev", title: "In Development", cards: [] },
-            { id: "col-review", title: "Code Review", cards: [] },
-            { id: "col-done", title: "Completed", cards: [] }
-          ]
-        }
+            { id: 'col-todo', title: 'Backlog', cards: [] },
+            { id: 'col-dev', title: 'In Development', cards: [] },
+            { id: 'col-review', title: 'Code Review', cards: [] },
+            { id: 'col-done', title: 'Completed', cards: [] },
+          ],
+        },
       },
       {
-        id: "sales-pipeline",
-        name: "Enterprise Sales Pipeline",
-        category: "business",
-        description: "Track enterprise opportunities from lead qualification to closed contracts.",
-        icon: "dollar-sign",
-        defaultTab: "Pipeline",
-        bannerGradient: "from-emerald-700 to-cyan-900",
+        id: 'sales-pipeline',
+        name: 'Enterprise Sales Pipeline',
+        category: 'business',
+        description:
+          'Track enterprise opportunities from lead qualification to closed contracts.',
+        icon: 'dollar-sign',
+        defaultTab: 'Pipeline',
+        bannerGradient: 'from-emerald-700 to-cyan-900',
         templateConfig: {
-          bgImage: "/wood_planks_bg.jpg",
-          boardName: "Enterprise Sales Pipeline",
+          bgImage: '/wood_planks_bg.jpg',
+          boardName: 'Enterprise Sales Pipeline',
           columns: [
-            { id: "col-lead", title: "Qualified Leads", cards: [] },
-            { id: "col-demo", title: "Meeting / Demo", cards: [] },
-            { id: "col-proposal", title: "Proposal Sent", cards: [] },
-            { id: "col-won", title: "Closed Won", cards: [] }
-          ]
-        }
+            { id: 'col-lead', title: 'Qualified Leads', cards: [] },
+            { id: 'col-demo', title: 'Meeting / Demo', cards: [] },
+            { id: 'col-proposal', title: 'Proposal Sent', cards: [] },
+            { id: 'col-won', title: 'Closed Won', cards: [] },
+          ],
+        },
       },
       {
-        id: "tier-list",
-        name: "Feature Tier List & Prioritization",
-        category: "project-management",
-        description: "Rank product ideas and backlog items by priority, impact, and effort.",
-        icon: "award",
-        defaultTab: "Tier Board",
-        bannerGradient: "from-blue-600 to-indigo-900",
+        id: 'tier-list',
+        name: 'Feature Tier List & Prioritization',
+        category: 'project-management',
+        description:
+          'Rank product ideas and backlog items by priority, impact, and effort.',
+        icon: 'award',
+        defaultTab: 'Tier Board',
+        bannerGradient: 'from-blue-600 to-indigo-900',
         templateConfig: {
-          bgImage: "/track_sprint_bg.jpg",
-          boardName: "Product Priority Tiers",
+          bgImage: '/track_sprint_bg.jpg',
+          boardName: 'Product Priority Tiers',
           columns: [
-            { id: "col-s", title: "S-Tier (Critical)", cards: [] },
-            { id: "col-a", title: "A-Tier (High Value)", cards: [] },
-            { id: "col-b", title: "B-Tier (Nice to Have)", cards: [] }
-          ]
-        }
+            { id: 'col-s', title: 'S-Tier (Critical)', cards: [] },
+            { id: 'col-a', title: 'A-Tier (High Value)', cards: [] },
+            { id: 'col-b', title: 'B-Tier (Nice to Have)', cards: [] },
+          ],
+        },
       },
       {
-        id: "feedback-triage",
-        name: "Customer Feedback & Bug Triage",
-        category: "operations",
-        description: "Collect user feedback, assign bug severity, and track fixes.",
-        icon: "message-square-plus",
-        defaultTab: "Triage",
-        bannerGradient: "from-amber-600 to-rose-900",
+        id: 'feedback-triage',
+        name: 'Customer Feedback & Bug Triage',
+        category: 'operations',
+        description:
+          'Collect user feedback, assign bug severity, and track fixes.',
+        icon: 'message-square-plus',
+        defaultTab: 'Triage',
+        bannerGradient: 'from-amber-600 to-rose-900',
         templateConfig: {
-          bgImage: "/crescent_moon_night_bg.jpg",
-          boardName: "Feedback & Bug Triage",
+          bgImage: '/crescent_moon_night_bg.jpg',
+          boardName: 'Feedback & Bug Triage',
           columns: [
-            { id: "col-new", title: "Incoming Feedback", cards: [] },
-            { id: "col-investigating", title: "Investigating", cards: [] },
-            { id: "col-resolved", title: "Resolved", cards: [] }
-          ]
-        }
+            { id: 'col-new', title: 'Incoming Feedback', cards: [] },
+            { id: 'col-investigating', title: 'Investigating', cards: [] },
+            { id: 'col-resolved', title: 'Resolved', cards: [] },
+          ],
+        },
       },
       {
-        id: "new-hire-onboarding",
-        name: "New Hire Onboarding Hub",
-        category: "hr",
-        description: "Structured 30-60-90 day checklist and resources for new team members.",
-        icon: "user-plus",
-        defaultTab: "Checklist",
-        bannerGradient: "from-teal-600 to-blue-800",
+        id: 'new-hire-onboarding',
+        name: 'New Hire Onboarding Hub',
+        category: 'hr',
+        description:
+          'Structured 30-60-90 day checklist and resources for new team members.',
+        icon: 'user-plus',
+        defaultTab: 'Checklist',
+        bannerGradient: 'from-teal-600 to-blue-800',
         templateConfig: {
-          bgImage: "/workspace_desk_bg.jpg",
-          boardName: "Onboarding Checklist",
+          bgImage: '/workspace_desk_bg.jpg',
+          boardName: 'Onboarding Checklist',
           columns: [
-            { id: "col-day1", title: "First Week Setup", cards: [] },
-            { id: "col-day30", title: "30-Day Checkpoint", cards: [] },
-            { id: "col-day60", title: "60-Day Milestone", cards: [] }
-          ]
-        }
-      }
+            { id: 'col-day1', title: 'First Week Setup', cards: [] },
+            { id: 'col-day30', title: '30-Day Checkpoint', cards: [] },
+            { id: 'col-day60', title: '60-Day Milestone', cards: [] },
+          ],
+        },
+      },
     ];
 
-    return this.getOrSeedSetting<any[]>('system_channel_templates', defaultTemplates);
+    return this.getOrSeedSetting<({ id: string } & Record<string, unknown>)[]>(
+      'system_channel_templates',
+      defaultTemplates,
+    );
   }
 
-  async addTemplate(template: any): Promise<any> {
+  async addTemplate(template: AddTemplateDto) {
     const templates = await this.getTemplates();
     const newTemplate = {
       ...template,
-      id: template.id || `tpl-${Date.now()}`,
+      id: `tpl-${Date.now()}`,
+      // Fields the template gallery expects on every template.
+      author: 'Workspace admin',
       createdAt: new Date().toISOString(),
     };
 
@@ -518,7 +639,7 @@ export class AdminService {
 
   async deleteTemplate(id: string) {
     const templates = await this.getTemplates();
-    const filtered = templates.filter(t => t.id !== id);
+    const filtered = templates.filter((t) => t.id !== id);
     if (filtered.length === templates.length) {
       throw new NotFoundException(`Template with ID ${id} not found`);
     }
@@ -526,40 +647,27 @@ export class AdminService {
     return { success: true };
   }
 
-  // 7. AI Query Suggestions
-  async getAiSuggestions(): Promise<string[]> {
-    const defaults = [
-      "Summarize this week's progress",
-      "What are my overdue tasks?",
-      "Generate meeting notes",
-      "Draft sprint retro summary",
-    ];
-
-    return this.getOrSeedSetting<string[]>('system_ai_suggestions', defaults);
+  // 7. Platform configuration (upload limits are enforced by FilesService)
+  getSystemSettings(): Promise<SystemWorkspaceConfig> {
+    return this.systemConfig.getWorkspaceConfig();
   }
 
-  async updateAiSuggestions(suggestions: string[]) {
-    return this.updateSetting<string[]>('system_ai_suggestions', suggestions);
-  }
-
-  // 8. Workspace System Configuration
-  async getSystemSettings(): Promise<SystemWorkspaceConfig> {
-    const defaults: SystemWorkspaceConfig = {
-      workspaceName: "Workspace",
-      logoInitial: "W",
-      defaultTimezone: "Asia/Kolkata (GMT+05:30)",
-      defaultLanguage: "English (US)",
-      maxUploadSizeMB: 25,
-      allowedExtensions: ["pdf", "fig", "png", "jpg", "jpeg", "docx", "zip", "mp4"],
-    };
-
-    return this.getOrSeedSetting<SystemWorkspaceConfig>('system_workspace_config', defaults);
-  }
-
-  async updateSystemSettings(config: Partial<SystemWorkspaceConfig>) {
+  async updateSystemSettings(config: SystemSettingsDto) {
     const current = await this.getSystemSettings();
-    const updated = { ...current, ...config };
-    return this.updateSetting<SystemWorkspaceConfig>('system_workspace_config', updated);
+    const updated: SystemWorkspaceConfig = {
+      ...current,
+      ...config,
+      ...(config.allowedExtensions
+        ? {
+            allowedExtensions: config.allowedExtensions.map((e) =>
+              e.trim().toLowerCase().replace(/^\./, ''),
+            ),
+          }
+        : {}),
+    };
+    return this.updateSetting<SystemWorkspaceConfig>(
+      'system_workspace_config',
+      updated,
+    );
   }
 }
-

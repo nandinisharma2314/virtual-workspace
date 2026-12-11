@@ -1,8 +1,40 @@
 "use client";
 
-import { avatarColors } from "@/lib/uiConstants";
-import { useEffect, useState } from "react";
+import Image from "next/image";
+import { API_URL, resolveAssetUrl } from "@/lib/apis";
 
+const PALETTE = [
+  "bg-rose-400",
+  "bg-indigo-400",
+  "bg-amber-400",
+  "bg-emerald-400",
+  "bg-sky-400",
+  "bg-purple-400",
+  "bg-teal-400",
+  "bg-orange-400",
+];
+
+/** Only photos served by the API, image data URLs or https links are shown. */
+const isSafeImage = (src?: string | null): src is string =>
+  !!src && (/^(data:image\/|https:\/\/)/i.test(src) || src.startsWith(`${API_URL}/users/`));
+
+function initialsOf(text: string) {
+  const parts = text.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function colorFor(seed: string) {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i++) hash = (hash * 31 + seed.charCodeAt(i)) | 0;
+  return PALETTE[Math.abs(hash) % PALETTE.length];
+}
+
+/**
+ * A person's photo, or their initials on a colour derived from their name. Nothing is fetched
+ * from third-party avatar services, so names never leave the app.
+ */
 export default function Avatar({
   person,
   name,
@@ -16,48 +48,27 @@ export default function Avatar({
   size?: number;
   ring?: boolean;
 }) {
-  const [currentUser, setCurrentUser] = useState<any>(null);
+  const label = name || person || "";
+  const src = resolveAssetUrl(avatar);
+  const className = `shrink-0 overflow-hidden rounded-full ${ring ? "ring-2 ring-white" : ""} flex items-center justify-center`;
 
-  useEffect(() => {
-    if (!avatar) {
-      try {
-        const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-        if (token) {
-          const user = JSON.parse(atob(token.split('.')[1]));
-          setCurrentUser(user);
-        }
-      } catch (e) {}
-    }
-  }, [avatar]);
-
-  let displayAvatar = avatar;
-
-  if (!displayAvatar && currentUser) {
-    const nameMatches = name && currentUser.name && name.toLowerCase() === currentUser.name.toLowerCase();
-    const personMatches = person && currentUser.sub && person === currentUser.sub;
-    
-    if ((nameMatches || personMatches) && currentUser.avatar) {
-      displayAvatar = currentUser.avatar;
-    }
-  }
-
-  // Always use a generated avatar if none is provided to replace text initials
-  if (!displayAvatar) {
-    const seed = encodeURIComponent(person || name || "default");
-    displayAvatar = `https://api.dicebear.com/9.x/micah/svg?seed=${seed}&backgroundColor=f3f4f6`;
+  if (isSafeImage(src)) {
+    return (
+      <div className={`${className} bg-gray-100`} style={{ width: size, height: size }} title={label || undefined}>
+        <Image unoptimized width={size} height={size} src={src} alt={label || "Avatar"} className="w-full h-full object-cover" loading="lazy" />
+      </div>
+    );
   }
 
   return (
-    <div 
-      className={`shrink-0 overflow-hidden rounded-full ${ring ? "ring-2 ring-white" : ""} bg-gray-100 flex items-center justify-center`}
-      style={{ width: size, height: size }}
-      title={name || person || "Avatar"}
+    <div
+      className={`${className} ${colorFor(label || "?")} text-white font-bold select-none`}
+      style={{ width: size, height: size, fontSize: Math.max(9, Math.round(size * 0.38)) }}
+      title={label || undefined}
+      role="img"
+      aria-label={label || "Avatar"}
     >
-      <img 
-        src={displayAvatar} 
-        alt={name || person || "Avatar"} 
-        className="w-full h-full object-cover" 
-      />
+      {initialsOf(label)}
     </div>
   );
 }

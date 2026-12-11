@@ -16,11 +16,14 @@ ENV NODE_ENV=production
 ENV PORT=3001
 
 COPY package*.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev && npm cache clean --force
 
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/drizzle ./drizzle
 
+USER node
+
 EXPOSE 3001
 
-CMD ["node", "dist/main"]
+# Apply pending database migrations, then start the API.
+CMD ["sh", "-c", "node dist/database/migrate.js && node dist/main"]

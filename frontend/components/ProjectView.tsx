@@ -1,6 +1,10 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import type { ProjectRecord } from "@/lib/projectRecords";
+import { useState, useEffect, useCallback } from "react";
+import Link from "next/link";
+import { useWorkspace } from "@/lib/WorkspaceContext";
+import { useWorkspaceTaskChanges } from "@/lib/workspaceTaskChanges";
 import ProjectHeader from "./projects/ProjectHeader";
 import ProjectBoard from "./projects/ProjectBoard";
 import ProjectDetailsPanel from "./projects/ProjectDetailsPanel";
@@ -9,38 +13,43 @@ import ProjectTimeline from "./projects/ProjectTimeline";
 import ProjectCalendar from "./projects/ProjectCalendar";
 import ProjectFiles from "./projects/ProjectFiles";
 import ProjectReports from "./projects/ProjectReports";
-import { API_URL } from "@/lib/apis";
+import ProjectSettings from "./projects/ProjectSettings";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 
 export default function ProjectView({ projectId }: { projectId?: string }) {
+  const { currentWorkspace } = useWorkspace();
   const [activeTab, setActiveTab] = useState("Board");
-  const [project, setProject] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const [project, setProject] = useState<ProjectRecord | null>(null);
+  const [loading, setLoading] = useState(Boolean(projectId));
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadProject = useCallback(async () => {
+    if (!projectId) return;
+    return fetch(`${API_URL}/projects/${projectId}`, { headers: getAuthHeaders() })
+      .then(async (res) => {
+        if (!res.ok) {
+          setLoadError(
+            res.status === 404 || res.status === 403
+              ? "This project doesn't exist or you don't have access to it."
+              : await readApiError(res, "The project could not be loaded."),
+          );
+          return;
+        }
+        setProject(await res.json());
+        setLoadError(null);
+      })
+      .catch(() => {
+        setLoadError("The project could not be loaded. Check your connection and try again.");
+      })
+      .finally(() => {
+        setLoading(false);
+      });
+  }, [projectId]);
 
   useEffect(() => {
-    const fetchProject = async () => {
-      if (!projectId) {
-        setLoading(false);
-        return;
-      }
-      try {
-        const token = localStorage.getItem("token") || document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-        const res = await fetch(`${API_URL}/projects/${projectId}`, {
-          headers: {
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-        });
-        if (res.ok) {
-          const data = await res.json();
-          setProject(data);
-        }
-      } catch (err) {
-        console.error("Failed to fetch project:", err);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchProject();
-  }, [projectId]);
+    loadProject();
+  }, [loadProject]);
+  useWorkspaceTaskChanges(projectId ? currentWorkspace?.id : undefined, loadProject);
 
   if (loading) {
     return (
@@ -50,21 +59,30 @@ export default function ProjectView({ projectId }: { projectId?: string }) {
     );
   }
 
+  if (loadError || !project) {
+    return (
+      <div className="flex-1 flex flex-col items-center justify-center gap-3 h-full w-full bg-[#FAFBFC] p-6 text-center">
+        <p className="text-[15px] font-bold text-gray-800">{loadError || "Project not found."}</p>
+        <Link href="/projects" className="rounded-xl bg-indigo-600 px-4 py-2 text-[13px] font-bold text-white hover:bg-indigo-700">
+          Back to projects
+        </Link>
+      </div>
+    );
+  }
+
   return (
     <div className="flex w-full h-full min-h-0 overflow-hidden bg-white">
-      {/* Center section: Header and Content */}
       <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden bg-[#FAFBFC]">
-        <ProjectHeader projectId={projectId} activeTab={activeTab} setActiveTab={setActiveTab} project={project} />
-        {activeTab === "Overview" && <ProjectBoard projectId={projectId} />}
+        <ProjectHeader activeTab={activeTab} setActiveTab={setActiveTab} project={project} onProjectChanged={loadProject} />
         {activeTab === "Board" && <ProjectBoard projectId={projectId} />}
         {activeTab === "List" && <ProjectList projectId={projectId} />}
         {activeTab === "Timeline" && <ProjectTimeline projectId={projectId} />}
         {activeTab === "Calendar" && <ProjectCalendar projectId={projectId} />}
-        {activeTab === "Files" && <ProjectFiles projectId={projectId ? Number(projectId) : undefined} />}
+        {activeTab === "Files" && <ProjectFiles projectId={Number(projectId)} />}
         {activeTab === "Reports" && <ProjectReports projectId={projectId} />}
+        {activeTab === "Settings" && <ProjectSettings project={project} onSaved={loadProject} />}
       </div>
 
-      {/* Right details panel */}
       <ProjectDetailsPanel projectId={projectId} project={project} />
     </div>
   );

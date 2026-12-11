@@ -1,164 +1,124 @@
 "use client";
 
+import type { ProjectRecord } from "@/lib/projectRecords";
 import { useState, useEffect } from "react";
 import Avatar from "@/components/Avatar";
-import { API_URL } from "@/lib/apis";
-import {
-  Calendar,
-  Flag,
-  CheckCircle2,
-  Circle,
-  Plus,
-  Heart,
-  FileText,
-  FileSpreadsheet,
-  FileImage,
-  FolderOpen
-} from "lucide-react";
+import { API_URL, getAuthHeaders } from "@/lib/apis";
+import { FileRecord, formatFileSize, openFile } from "@/lib/files";
+import { toast } from "@/lib/toast";
+import { projectStatusLabel } from "./projectStatus";
+import { Calendar, Flag, Users, CheckCircle2 } from "lucide-react";
 
-export default function ProjectDetailsPanel({ projectId, project }: { projectId?: string, project?: any }) {
-  const [activeTab, setActiveTab] = useState("Details");
-  const [recentFiles, setRecentFiles] = useState<any[]>([]);
-  const tabs = ["Details", "Activity", "Insights"];
+export default function ProjectDetailsPanel({ projectId, project }: { projectId?: string; project?: ProjectRecord }) {
+  const [recentFiles, setRecentFiles] = useState<FileRecord[]>([]);
 
+  // The project's own files (not the whole workspace's).
   useEffect(() => {
-    const fetchFiles = async () => {
-      try {
-        const token = localStorage.getItem("token") || document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-        if (!token) return;
-        const res = await fetch(`${API_URL}/files`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
-        if (res.ok) {
-          const data = await res.json();
-          if (Array.isArray(data)) {
-            setRecentFiles(data.slice(0, 3));
-          }
-        }
-      } catch (err) {
-        console.error("Failed to fetch project files:", err);
-      }
-    };
-    fetchFiles();
+    if (!projectId) return;
+    const controller = new AbortController();
+    fetch(`${API_URL}/files?projectId=${encodeURIComponent(projectId)}&limit=5`, { headers: getAuthHeaders(), signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (!controller.signal.aborted) setRecentFiles(Array.isArray(data) ? data : []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setRecentFiles([]);
+      });
+    return () => controller.abort();
   }, [projectId]);
 
-  const renderFileIcon = (fileName: string) => {
-    const ext = fileName.split('.').pop()?.toLowerCase() || '';
-    if (ext === "pdf") {
-      return (
-        <div className="h-7 w-7 rounded-lg bg-rose-500 text-white flex items-center justify-center text-[10px] font-black shadow-2xs shrink-0">
-          PDF
-        </div>
-      );
-    }
-    if (ext === "docx" || ext === "doc") {
-      return (
-        <div className="h-7 w-7 rounded-lg bg-blue-600 text-white flex items-center justify-center text-[10px] font-black shadow-2xs shrink-0">
-          Doc
-        </div>
-      );
-    }
-    if (["png", "jpg", "jpeg", "webp", "gif"].includes(ext)) {
-      return (
-        <div className="h-7 w-7 rounded-lg bg-purple-500 text-white flex items-center justify-center text-[10px] font-black shadow-2xs shrink-0">
-          IMG
-        </div>
-      );
-    }
-    return (
-      <div className="h-7 w-7 rounded-lg bg-gray-700 text-white flex items-center justify-center text-[10px] font-black shadow-2xs shrink-0">
-        FILE
-      </div>
-    );
-  };
+  const members: { userId: number; name: string; avatar?: string | null; role?: string }[] = project?.members ?? [];
 
   return (
-    <div className="w-[305px] lg:w-[325px] xl:w-[340px] shrink-0 bg-white flex flex-col h-full overflow-hidden border-l border-gray-200/80 text-[#111827] select-none">
-      {/* Header Tabs Row */}
-      <div className="h-12 shrink-0 border-b border-gray-200/80 px-5 flex items-center gap-6 bg-white z-10 -mb-px">
-        {tabs.map((tab) => {
-          const isActive = activeTab === tab;
-          return (
-            <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`h-full text-[13px] font-bold border-b-2 transition-all flex items-center ${
-                isActive
-                  ? "border-[#2563EB] text-[#2563EB] font-extrabold"
-                  : "border-transparent text-gray-500 hover:text-gray-800"
-              }`}
-            >
-              {tab}
-            </button>
-          );
-        })}
+    <aside className="hidden xl:flex w-[320px] shrink-0 bg-white flex-col h-full overflow-hidden border-l border-gray-200/80 text-[#111827] select-none">
+      <div className="h-12 shrink-0 border-b border-gray-200/80 px-5 flex items-center bg-white">
+        <h2 className="text-[13px] font-extrabold text-gray-900">Project details</h2>
       </div>
 
-      {/* High-Density Content Area */}
-      <div className="flex-1 min-h-0 px-4 py-3 flex flex-col justify-between overflow-y-auto gap-3 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-        
-        {/* About this project Section */}
-        <div className="shrink-0 space-y-2.5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-[13px] font-extrabold text-gray-900">
-              Project Info
-            </h3>
+      <div className="flex-1 min-h-0 px-4 py-3 flex flex-col overflow-y-auto gap-4">
+        <div className="space-y-2.5 px-0.5">
+          <div className="flex items-center gap-2.5 text-[12.5px]">
+            <Flag size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
+            <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-blue-700">
+              {projectStatusLabel(project?.status)}
+            </span>
           </div>
-
-          <div className="space-y-2 px-0.5">
+          {typeof project?.progress === "number" && (
             <div className="flex items-center gap-2.5 text-[12.5px]">
-              <Flag size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
-              <div className="flex items-center gap-1.5 font-bold text-gray-900">
-                <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-blue-700 capitalize">
-                  {project?.status || "Active"}
-                </span>
-              </div>
-            </div>
-            
-            {project?.createdAt && (
-              <div className="flex items-center gap-2.5 text-[12.5px]">
-                <Calendar size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
-                <div className="flex items-center gap-1.5 font-bold text-gray-900">
-                  <span className="text-gray-500 text-[11px] font-medium">Created:</span>
-                  <span className="text-[12px]">{new Date(project.createdAt).toLocaleDateString()}</span>
+              <CheckCircle2 size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
+              <div className="flex-1">
+                <div className="flex justify-between text-[11.5px] font-semibold text-gray-600">
+                  <span>{project.completedTasks ?? 0} of {project.totalTasks ?? 0} tasks done</span>
+                  <span>{project.progress}%</span>
+                </div>
+                <div className="mt-1 h-1.5 w-full rounded-full bg-gray-100 overflow-hidden">
+                  <div className="h-full bg-emerald-500" style={{ width: `${project.progress}%` }} />
                 </div>
               </div>
-            )}
-          </div>
+            </div>
+          )}
+          {project?.createdAt && (
+            <div className="flex items-center gap-2.5 text-[12.5px]">
+              <Calendar size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
+              <span className="text-gray-500 text-[11px] font-medium">Created</span>
+              <span className="text-[12px] font-bold">{new Date(project.createdAt).toLocaleDateString()}</span>
+            </div>
+          )}
         </div>
 
         <div className="h-px bg-gray-100 w-full shrink-0" />
 
-        {/* Recent Files Section */}
-        <div className="shrink-0">
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="text-[12.5px] font-extrabold text-gray-900">
-              Recent Files
-            </h3>
-          </div>
+        <div>
+          <h3 className="mb-2 flex items-center gap-1.5 text-[12.5px] font-extrabold text-gray-900">
+            <Users size={14} className="text-gray-400" /> Members ({members.length})
+          </h3>
+          {members.length === 0 ? (
+            <p className="text-xs text-gray-400">No members assigned yet.</p>
+          ) : (
+            <ul className="space-y-1.5">
+              {members.slice(0, 8).map((m) => (
+                <li key={m.userId} className="flex items-center gap-2">
+                  <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} />
+                  <span className="flex-1 truncate text-[12px] font-semibold text-gray-800">{m.name}</span>
+                  {m.role && <span className="text-[10.5px] font-semibold text-gray-400 capitalize">{m.role}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="h-px bg-gray-100 w-full shrink-0" />
+
+        <div>
+          <h3 className="text-[12.5px] font-extrabold text-gray-900 mb-2">Recent files</h3>
           {recentFiles.length > 0 ? (
             <div className="space-y-1.5">
               {recentFiles.map((rf) => (
-                <div key={rf.id} className="flex items-center gap-2.5 p-1 rounded-xl hover:bg-gray-50/80 transition-colors cursor-pointer">
-                  {renderFileIcon(rf.name)}
+                <button
+                  key={rf.id}
+                  onClick={async () => {
+                    const failure = await openFile(rf.id);
+                    if (failure) toast.error(failure);
+                  }}
+                  className="w-full text-left flex items-center gap-2.5 p-1 rounded-xl hover:bg-gray-50/80 transition-colors"
+                >
+                  <div className="h-7 w-7 rounded-lg bg-gray-700 text-white flex items-center justify-center text-[9px] font-black shrink-0 uppercase">
+                    {(rf.name.split(".").pop() || "file").slice(0, 4)}
+                  </div>
                   <div className="min-w-0 flex-1">
-                    <span className="block text-[12px] font-extrabold text-gray-900 truncate leading-tight">
-                      {rf.name}
-                    </span>
+                    <span className="block text-[12px] font-extrabold text-gray-900 truncate leading-tight">{rf.name}</span>
                     <span className="block text-[11px] text-gray-400 font-medium truncate mt-0.5">
-                      {rf.createdAt ? new Date(rf.createdAt).toLocaleDateString() : ""}
+                      {formatFileSize(rf.size)} · {new Date(rf.createdAt).toLocaleDateString()}
                     </span>
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           ) : (
-            <div className="text-center py-4 text-xs text-gray-400">
-              No files uploaded yet
-            </div>
+            <p className="text-xs text-gray-400">No files uploaded to this project yet.</p>
           )}
         </div>
       </div>
-    </div>
+    </aside>
   );
 }

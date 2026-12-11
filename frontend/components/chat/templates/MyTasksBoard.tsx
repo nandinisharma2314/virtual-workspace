@@ -1,101 +1,34 @@
 "use client";
 
+import type { DashboardData } from "@/lib/dashboardTypes";
 import React, { useState, useEffect, useRef } from 'react';
+import { openSocket } from "@/lib/socket";
+import { useTemplateStorageKey } from './templateStorage';
 
 // Icons & template data
 import { 
-  Plus, CheckCircle2, Trash2, ArrowRight, ArrowLeft,
-  Sparkles, Search, MoreHorizontal, Layout, 
-  X, Check, Filter, User, Star, Share2, Zap, Eye, AlignLeft,
-  Paperclip, Inbox, Calendar, FolderKanban, CheckSquare2,
-  ChevronDown, ExternalLink, LayoutGrid, Bell, HelpCircle,
+  Plus, Trash2, ArrowRight, ArrowLeft,
+  Search, MoreHorizontal, Layout,
+  X, Check, Filter, Star, Eye, AlignLeft,
+  Paperclip, Inbox, Calendar, FolderKanban, ChevronDown, ExternalLink, Bell, HelpCircle,
   Image as ImageIcon, ArrowLeft as BackArrow,
   FileText, GitMerge, AtSign, CheckCircle2 as CheckCircleIcon, CheckSquare
 } from 'lucide-react';
-import { ChannelTemplate, channelTemplates } from '@/lib/templateConfig';
-import { InboxItem } from '@/lib/inboxTypes';
+import { TaskCard, TaskColumn, TemplateTaskDraft, ChannelTemplate, channelTemplates } from '@/lib/templateConfig';
+import { InboxItem, DbNotification, toInboxItem } from '@/lib/inboxTypes';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import { io } from 'socket.io-client';
 import Image from 'next/image';
-import { API_URL } from '@/lib/apis';
+import { API_URL, getAuthHeaders, resolveAssetUrl } from '@/lib/apis';
 import { toast, confirmDialog } from '@/lib/toast';
 import { useBoardBackgrounds, DEFAULT_BOARD_BACKGROUNDS } from "@/lib/useAdminData";
 
-// ─── Adapt a raw DB notification into the rich InboxItem shape ───────────────
-function adaptDbNotification(dbNotif: any, index: number): InboxItem {
-  const dateObj = new Date(dbNotif.createdAt);
-  const timeString = dateObj.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  let tag: InboxItem['tag'] = 'System';
-  let tagStyle = { bg: 'bg-gray-100', text: 'text-gray-700', border: 'border-gray-200/60' };
-  let iconType: InboxItem['iconType'] = 'system';
-  let title = `New ${dbNotif.type} Notification`;
-  let aiSuggestedAction: InboxItem['aiSuggestedAction'] = {
-    title: 'AI Suggested Action', reason: 'Based on real-time data.',
-    buttonLabel: 'View Details', confidence: 'High',
-  };
-  const contentLower = dbNotif.content?.toLowerCase() || '';
-  if (contentLower.includes('mention') || dbNotif.type === 'Mention') {
-    tag = 'Mention'; tagStyle = { bg: 'bg-blue-50', text: 'text-blue-600', border: 'border-blue-200/60' }; iconType = 'avatar';
-  } else if (contentLower.includes('task') || dbNotif.type === 'Task') {
-    tag = 'High'; tagStyle = { bg: 'bg-rose-50', text: 'text-rose-600', border: 'border-rose-200/60' }; iconType = 'check'; title = 'Task Assignment';
-  } else if (contentLower.includes('meet') || dbNotif.type === 'Meeting') {
-    tag = 'Meeting'; tagStyle = { bg: 'bg-indigo-50', text: 'text-indigo-600', border: 'border-indigo-200/60' }; iconType = 'meeting'; title = 'Upcoming Meeting';
-    aiSuggestedAction = { title: 'Join Google Meet', reason: 'Meeting starting soon.', buttonLabel: 'Join Google Meet', confidence: 'Very High', actionUrl: 'https://meet.google.com' };
-  } else if (contentLower.includes('file') || dbNotif.type === 'File') {
-    tag = 'File'; tagStyle = { bg: 'bg-amber-50', text: 'text-amber-600', border: 'border-amber-200/60' }; iconType = 'file'; title = 'File Shared';
-  }
-  const projects = [
-    { name: 'Mobile App', dotColor: 'bg-pink-500' },
-    { name: 'Marketing Campaign', dotColor: 'bg-orange-500' },
-  ];
-  const priorities = [
-    { label: 'High', color: 'text-rose-600', dotClass: 'bg-rose-500' },
-    { label: 'Medium', color: 'text-amber-500', dotClass: 'bg-amber-500' },
-    { label: 'Low', color: 'text-emerald-600', dotClass: 'bg-emerald-500' },
-  ];
-  return {
-    id: dbNotif.id.toString(), title, subtitle: `Type: ${dbNotif.type}`,
-    preview: (dbNotif.content || '').substring(0, 60) + '...', time: timeString,
-    dateGroup: 'Today', unread: !dbNotif.isRead, tag, tagStyle, iconType,
-    avatarPerson: 'avi', senderName: 'System',
-    channel: { name: '# general', project: 'System' },
-    project: projects[index % projects.length],
-    priority: priorities[index % priorities.length],
-    fullMessage: dbNotif.content, aiSuggestedAction,
-  };
-}
-
 export const BOARD_BACKGROUNDS = DEFAULT_BOARD_BACKGROUNDS;
-
-export interface TaskCard {
-  id: string;
-  title: string;
-  cover?: string;
-  isTemplate?: boolean;
-  checklist?: string;
-  checklistDone?: string;
-  hasDesc?: boolean;
-  hasEye?: boolean;
-  attachments?: number;
-  assignee?: string;
-  tag?: string;
-  priority?: 'High' | 'Medium' | 'Low' | string;
-  date?: string;
-  status?: string;
-}
-
-export interface TaskColumn {
-  id: string;
-  title: string;
-  color?: string;
-  cards: TaskCard[];
-}
 
 interface MyTasksBoardProps {
   template: ChannelTemplate;
   subTab?: 'board' | 'overview';
-  onAddTask?: (task: any) => void;
+  onAddTask?: (task: TemplateTaskDraft) => void;
   onSwitchTab?: (tab: string) => void;
   onBackToDashboard?: () => void;
   onSwitchTemplate?: (templateId: string) => void;
@@ -103,12 +36,11 @@ interface MyTasksBoardProps {
 
 export default function MyTasksBoard({
   template,
-  subTab = 'board',
   onAddTask,
-  onSwitchTab,
   onBackToDashboard,
   onSwitchTemplate
 }: MyTasksBoardProps) {
+  const storageKey = useTemplateStorageKey();
   const router = useRouter();
   const dynamicBackgrounds = useBoardBackgrounds();
 
@@ -147,70 +79,53 @@ export default function MyTasksBoard({
   };
 
   // --- Real-time Notifications (for bell icon) ---
-  const [notifications, setNotifications] = useState<any[]>([]);
+  const [notifications, setNotifications] = useState<DbNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const notificationsRef = useRef<HTMLDivElement>(null);
 
   // --- Rich Inbox Items (same as real /inbox page) ---
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
-  const [inboxTab, setInboxTab] = useState<'All' | 'Unread' | 'Tasks' | 'Meetings' | 'Files'>('All');
+  const [inboxTab, setInboxTab] = useState<'All' | 'Unread' | 'Tasks' | 'Meetings' | 'Files' | 'Channels'>('All');
   const [selectedInboxId, setSelectedInboxId] = useState<string>('');
 
   const inboxFilteredItems = inboxItems.filter(item => {
     if (inboxTab === 'Unread') return item.unread;
-    if (inboxTab === 'Tasks') return item.tag === 'High' || item.title.toLowerCase().includes('task');
-    if (inboxTab === 'Meetings') return item.tag === 'Meeting';
-    if (inboxTab === 'Files') return item.tag === 'File';
-    return true;
+    if (inboxTab === 'All') return true;
+    return item.category === inboxTab;
   });
 
   const renderInboxIcon = (item: InboxItem) => {
-    if (item.iconType === 'avatar' || item.iconType === 'task-avatar') {
-      return (
-        <div className="relative shrink-0 h-8 w-8 flex items-center justify-center">
-          <div className="h-8 w-8 rounded-full bg-indigo-500/20 text-indigo-300 flex items-center justify-center text-[11px] font-bold">
-            {item.senderName?.[0] || 'U'}
-          </div>
-          <span className="absolute -bottom-0.5 -right-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-blue-600 text-white ring-1 ring-[#1a1f2e]">
-            <AtSign size={8} strokeWidth={3} />
-          </span>
-        </div>
-      );
-    }
-    if (item.iconType === 'check' || item.iconType === 'approval') {
+    if (item.category === 'Tasks') {
       return <div className="h-8 w-8 shrink-0 rounded-full bg-emerald-500/20 text-emerald-400 flex items-center justify-center"><CheckCircleIcon size={16} /></div>;
     }
-    if (item.iconType === 'meeting') {
+    if (item.category === 'Meetings') {
       return <div className="h-8 w-8 shrink-0 rounded-xl bg-indigo-500/20 text-indigo-300 flex items-center justify-center"><Calendar size={15} /></div>;
     }
-    if (item.iconType === 'file') {
+    if (item.category === 'Files') {
       return <div className="h-8 w-8 shrink-0 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center"><FileText size={15} /></div>;
     }
-    if (item.iconType === 'ai') {
-      return <div className="h-8 w-8 shrink-0 rounded-full bg-gradient-to-tr from-blue-600 to-indigo-600 text-white flex items-center justify-center"><Sparkles size={15} /></div>;
+    if (item.category === 'Channels') {
+      return <div className="h-8 w-8 shrink-0 rounded-xl bg-blue-500/15 text-blue-300 flex items-center justify-center"><AtSign size={14} /></div>;
     }
     return <div className="h-8 w-8 shrink-0 rounded-full bg-white/10 text-white/50 flex items-center justify-center"><GitMerge size={14} /></div>;
   };
 
   const markInboxItemRead = async (id: string) => {
-    const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-    // Only call API for DB items (numeric IDs)
-    if (!isNaN(Number(id)) && token) {
-      await fetch(`${API_URL}/user-notifications/${id}/read`, {
-        method: 'PATCH', headers: { Authorization: `Bearer ${token}` }
-      }).catch(() => {});
-    }
+    const res = await fetch(`${API_URL}/user-notifications/${id}/read`, {
+      method: 'PATCH', headers: getAuthHeaders()
+    }).catch(() => null);
+    if (!res?.ok) return;
     setInboxItems(prev => prev.map(i => i.id === id ? { ...i, unread: false } : i));
+    setNotifications(prev => prev.map(n => (String(n.id) === id ? { ...n, isRead: true } : n)));
+    setUnreadCount(prev => Math.max(0, prev - 1));
   };
 
   const markAllInboxRead = async () => {
-    const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-    if (token) {
-      await fetch(`${API_URL}/user-notifications/mark-all-read`, {
-        method: 'PATCH', headers: { Authorization: `Bearer ${token}` }
-      }).catch(() => {});
-    }
+    const res = await fetch(`${API_URL}/user-notifications/mark-all-read`, {
+      method: 'PATCH', headers: getAuthHeaders()
+    }).catch(() => null);
+    if (!res?.ok) return;
     setInboxItems(prev => prev.map(i => ({ ...i, unread: false })));
     setUnreadCount(0);
     setNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
@@ -221,18 +136,12 @@ export default function MyTasksBoard({
   useEffect(() => {
     const fetchNotifications = async () => {
       try {
-        const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-        if (!token) return;
-        const res = await fetch(`${API_URL}/user-notifications?_t=${Date.now()}`, {
-          headers: { Authorization: `Bearer ${token}` }
-        });
+        const res = await fetch(`${API_URL}/user-notifications`, { headers: getAuthHeaders() });
         if (res.ok) {
-          const data = await res.json();
+          const data: DbNotification[] = await res.json();
           setNotifications(data);
-          setUnreadCount(data.filter((n: any) => !n.isRead).length);
-          // Also populate rich inbox items
-          const mapped = data.map((d: any, i: number) => adaptDbNotification(d, i));
-          setInboxItems(mapped);
+          setUnreadCount(data.filter((n) => !n.isRead).length);
+          setInboxItems(data.map(toInboxItem));
         }
       } catch (e) {
         console.warn('Notifications fetch failed', e);
@@ -241,17 +150,11 @@ export default function MyTasksBoard({
     fetchNotifications();
     const interval = setInterval(fetchNotifications, 30000);
 
-    const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-    let userId = null;
-    if (token) {
-      try { userId = JSON.parse(atob(token.split('.')[1])).sub; } catch (e) {}
-    }
-    const socket = io(API_URL, { auth: { token }, query: { userId } });
-    socket.on('new_notification', (notification) => {
+    const socket = openSocket();
+    socket.on('new_notification', (notification: DbNotification) => {
       setNotifications(prev => [notification, ...prev]);
       setUnreadCount(prev => prev + 1);
-      // Also add to rich inbox
-      setInboxItems(prev => [adaptDbNotification(notification, prev.length), ...prev]);
+      setInboxItems(prev => [toInboxItem(notification), ...prev]);
     });
 
     return () => {
@@ -260,29 +163,8 @@ export default function MyTasksBoard({
     };
   }, []);
 
-  const markAllAsRead = async () => {
-    try {
-      const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-      await fetch(`${API_URL}/user-notifications/mark-all-read`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setNotifications(notifications.map(n => ({ ...n, isRead: true })));
-      setUnreadCount(0);
-    } catch (e) {}
-  };
-
-  const markAsRead = async (id: number) => {
-    try {
-      const token = document.cookie.split('; ').find(row => row.startsWith('token='))?.split('=')[1];
-      await fetch(`${API_URL}/user-notifications/${id}/read`, {
-        method: 'PATCH',
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setNotifications(notifications.map(n => (n.id === id ? { ...n, isRead: true } : n)));
-      setUnreadCount(prev => Math.max(0, prev - 1));
-    } catch (e) {}
-  };
+  const markAllAsRead = markAllInboxRead;
+  const markAsRead = (id: number) => markInboxItemRead(String(id));
 
   // Close notification panel on outside click
   useEffect(() => {
@@ -298,99 +180,28 @@ export default function MyTasksBoard({
   // Load board columns
   const [columns, setColumns] = useState<TaskColumn[]>(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(`template_${template.id}_columns`);
+      const saved = localStorage.getItem(storageKey(template.id, "columns"));
       if (saved) {
-        try { return JSON.parse(saved); } catch (e) {}
+        try { return JSON.parse(saved); } catch {}
       }
     }
     return template.templateConfig?.columns || [
-      {
-        id: "col-future",
-        title: "Future Town Halls",
-        cards: [
-          { id: "c-1", title: "hi" },
-          { id: "c-2", title: "hiiiiiii" },
-          { id: "c-3", title: "Instructions for joining the Town Hall Remotely", cover: "/remote_laptop_cover.jpg" },
-          { id: "c-4", title: "The Schedule", hasDesc: true },
-          { id: "c-5", title: "Town Hall Announcements", isTemplate: true, checklist: "0/3" }
-        ]
-      },
-      {
-        id: "col-announcements",
-        title: "Announcements / Questions",
-        cards: [
-          { id: "c-6", title: "Introducing: Andre", hasDesc: true, hasEye: true, assignee: "NS" },
-          { id: "c-7", title: "Town Hall Announcements", checklist: "0/3" },
-          { id: "c-8", title: "End-of-year Review for Sales" },
-          { id: "c-9", title: "What is Support?", cover: "/support_cover.jpg" }
-        ]
-      },
-      {
-        id: "col-th-12",
-        title: "Town Hall 12/10",
-        cards: [
-          { id: "c-10", title: "Town Hall Announcements", checklistDone: "3/3" },
-          { id: "c-11", title: "Company Update" },
-          { id: "c-12", title: "Social Media Campaign Data Analysis", cover: "/social_media_cover.jpg", attachments: 1 },
-          { id: "c-13", title: "Product Update" }
-        ]
-      },
-      {
-        id: "col-th-11",
-        title: "Town Hall 11/12",
-        cards: [
-          { id: "c-14", title: "Town Hall Announcements", checklistDone: "3/3" },
-          { id: "c-15", title: "Introducing: Laura", hasDesc: true },
-          { id: "c-16", title: "Company Goal Update", cover: "/goal_staircase_cover.jpg" },
-          { id: "c-17", title: "Product Offsite", hasDesc: true }
-        ]
-      },
-      {
-        id: "col-minutes",
-        title: "Minutes",
-        cards: [
-          { id: "c-18", title: "Town Hall 10/8", hasDesc: true },
-          { id: "c-19", title: "Town Hall 9/10", hasDesc: true }
-        ]
-      }
+      { id: "col-todo", title: "To Do", cards: [] },
+      { id: "col-doing", title: "In Progress", cards: [] },
+      { id: "col-done", title: "Done", cards: [] },
     ];
   });
 
   // Board Title State
   const [boardTitle, setBoardTitle] = useState(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(`template_${template.id}_title`);
+      const saved = localStorage.getItem(storageKey(template.id, "title"));
       if (saved) return saved;
     }
-    return template.templateConfig?.boardName || template.name || "hi";
+    return template.templateConfig?.boardName || template.name || "My Board";
   });
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [isStarred, setIsStarred] = useState(false);
-
-  // Synchronize when template prop updates
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(`template_${template.id}_columns`);
-      if (saved) {
-        try {
-          setColumns(JSON.parse(saved));
-          return;
-        } catch (e) {}
-      }
-    }
-    setColumns(template.templateConfig?.columns || []);
-  }, [template.id]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(`template_${template.id}_title`);
-      if (saved) {
-        setBoardTitle(saved);
-        return;
-      }
-    }
-    setBoardTitle(template.templateConfig?.boardName || template.name || "hi");
-  }, [template.id, template.name]);
 
   // Card addition state
   const [addingColId, setAddingColId] = useState<string | null>(null);
@@ -405,9 +216,9 @@ export default function MyTasksBoard({
   const [isFilterOpen, setIsFilterOpen] = useState(false);
 
   // Active floating dock tab
-  const [floatingTab, setFloatingTab] = useState<'inbox' | 'planner' | 'board' | 'switch'>('board');
   const [isSwitcherOpen, setIsSwitcherOpen] = useState(false);
-  const [switcherTab, setSwitcherTab] = useState<'templates' | 'backgrounds'>('templates');
+  // Switching templates is only offered where the host (a chat channel) can apply it.
+  const [switcherTab, setSwitcherTab] = useState<'templates' | 'backgrounds'>(onSwitchTemplate ? 'templates' : 'backgrounds');
 
   // Panel open states
   const [isInboxPanelOpen, setIsInboxPanelOpen] = useState(false);
@@ -417,15 +228,15 @@ export default function MyTasksBoard({
   const [plannedCards, setPlannedCards] = useState<Record<string, { cardId: string; colId: string; title: string }[]>>(() => {
     if (typeof window !== 'undefined') {
       try {
-        const saved = localStorage.getItem(`template_${template.id}_planned`);
+        const saved = localStorage.getItem(storageKey(template.id, "planned"));
         if (saved) return JSON.parse(saved);
-      } catch (e) {}
+      } catch {}
     }
     return {};
   });
 
   // Calendar data from backend
-  const [backendCalendarData, setBackendCalendarData] = useState<any[]>([]);
+  const [backendCalendarData, setBackendCalendarData] = useState<DashboardData["calendarData"]>([]);
 
   useEffect(() => {
     const fetchCalendar = async () => {
@@ -450,7 +261,7 @@ export default function MyTasksBoard({
   const savePlanned = (updated: typeof plannedCards) => {
     setPlannedCards(updated);
     if (typeof window !== 'undefined') {
-      localStorage.setItem(`template_${template.id}_planned`, JSON.stringify(updated));
+      localStorage.setItem(storageKey(template.id, "planned"), JSON.stringify(updated));
     }
   };
 
@@ -475,7 +286,9 @@ export default function MyTasksBoard({
     return days;
   };
   const weekDays = getWeekDays();
-  const formatDateKey = (d: Date) => d.toISOString().split('T')[0];
+  // Local calendar day (toISOString would use UTC and put cards on the wrong day).
+  const formatDateKey = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const dayNames = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
@@ -485,31 +298,16 @@ export default function MyTasksBoard({
   // Board Background state (syncs with template.templateConfig.bgImage)
   const [boardBg, setBoardBg] = useState<string>(() => {
     if (typeof window !== 'undefined') {
-      const custom = localStorage.getItem(`template_${template.id}_bg`);
-      console.log("[DEBUG] useState init for template", template.id, "custom:", custom);
+      const custom = localStorage.getItem(storageKey(template.id, "bg"));
       if (custom) return custom;
     }
-    console.log("[DEBUG] useState init returning default:", template.templateConfig?.bgImage);
     return template.templateConfig?.bgImage || "/cosmic_board_bg.jpg";
   });
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const custom = localStorage.getItem(`template_${template.id}_bg`);
-      console.log("[DEBUG] useEffect running for template", template.id, "custom:", custom);
-      if (custom) {
-        setBoardBg(custom);
-        return;
-      }
-    }
-    console.log("[DEBUG] useEffect setting default:", template.templateConfig?.bgImage);
-    setBoardBg(template.templateConfig?.bgImage || "/cosmic_board_bg.jpg");
-  }, [template.id, template.templateConfig?.bgImage]);
 
   const handleSelectBg = (bgUrl: string) => {
     setBoardBg(bgUrl);
     if (typeof window !== 'undefined') {
-      localStorage.setItem(`template_${template.id}_bg`, bgUrl);
+      localStorage.setItem(storageKey(template.id, "bg"), bgUrl);
     }
   };
 
@@ -518,15 +316,15 @@ export default function MyTasksBoard({
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(`template_${template.id}_columns`, JSON.stringify(columns));
+      localStorage.setItem(storageKey(template.id, "columns"), JSON.stringify(columns));
     }
-  }, [columns, template.id]);
+  }, [columns, template.id, storageKey]);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(`template_${template.id}_title`, boardTitle);
+      localStorage.setItem(storageKey(template.id, "title"), boardTitle);
     }
-  }, [boardTitle, template.id]);
+  }, [boardTitle, template.id, storageKey]);
 
   const handleAddCard = (colId: string) => {
     if (!newCardTitle.trim()) return;
@@ -707,9 +505,11 @@ export default function MyTasksBoard({
               title="Notifications"
             >
               <Bell size={16} />
-              <span className="absolute right-0.5 top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-500 text-[8px] font-bold text-white ring-1 ring-[#1a1f2e]">
-                {unreadCount > 0 ? (unreadCount > 9 ? '9+' : unreadCount) : '1'}
-              </span>
+              {unreadCount > 0 && (
+                <span className="absolute right-0.5 top-0.5 flex h-3.5 w-3.5 items-center justify-center rounded-full bg-rose-500 text-[8px] font-bold text-white ring-1 ring-[#1a1f2e]">
+                  {unreadCount > 9 ? '9+' : unreadCount}
+                </span>
+              )}
             </button>
 
             {isNotificationsOpen && (
@@ -759,8 +559,8 @@ export default function MyTasksBoard({
 
           {/* Real user avatar */}
           {currentUser?.avatar ? (
-            <img
-              src={currentUser.avatar}
+            <Image unoptimized width={28} height={28}
+              src={resolveAssetUrl(currentUser.avatar) ?? currentUser.avatar}
               alt={currentUser.name}
               className="w-7 h-7 rounded-full object-cover border border-white/20 shadow-sm cursor-pointer"
               title={`${currentUser.name} (${currentUser.role || 'Member'})`}
@@ -829,8 +629,8 @@ export default function MyTasksBoard({
         <div className="flex items-center gap-2">
           {/* Real user avatar in board subheader */}
           {currentUser?.avatar ? (
-            <img
-              src={currentUser.avatar}
+            <Image unoptimized width={28} height={28}
+              src={resolveAssetUrl(currentUser.avatar) ?? currentUser.avatar}
               alt={currentUser?.name}
               className="w-7 h-7 rounded-full object-cover border border-white/20 shadow-sm"
               title={`${currentUser?.name} (${currentUser?.role || 'Member'})`}
@@ -845,16 +645,13 @@ export default function MyTasksBoard({
             </div>
           )}
 
-          {/* Live Sync */}
-          <button className="hidden md:flex items-center gap-1.5 px-2.5 py-1 hover:bg-white/15 rounded text-[12.5px] font-medium text-white/90 transition-colors">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
-            <span>Live Sync</span>
-          </button>
-
-          {/* Automation Lightning Icon */}
-          <button className="p-1.5 hover:bg-white/15 rounded text-white/80 hover:text-white transition-colors" title="Automation">
-            <Zap size={16} />
-          </button>
+          {/* This board lives in the browser, not on the server. */}
+          <span
+            className="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[12px] font-medium text-white/70"
+            title="Template boards in channels are saved in this browser only and aren't shared with teammates."
+          >
+            Saved on this device
+          </span>
 
           {/* Filter Button */}
           <button 
@@ -865,19 +662,6 @@ export default function MyTasksBoard({
             <span>Filter</span>
           </button>
 
-          {/* Share Button */}
-          <button 
-            onClick={() => {
-              if (typeof window !== 'undefined') {
-                navigator.clipboard.writeText(window.location.href);
-                toast.success("Board link copied to clipboard!");
-              }
-            }}
-            className="flex items-center gap-1.5 px-2.5 py-1 hover:bg-white/15 rounded text-[12.5px] font-medium text-white/90 transition-colors cursor-pointer"
-          >
-            <Share2 size={13} strokeWidth={2.5} />
-            <span>Share</span>
-          </button>
 
           {/* Change Background Button */}
           <button 
@@ -998,7 +782,7 @@ export default function MyTasksBoard({
                     {/* Card Cover Image (if present) */}
                     {card.cover && (
                       <div className="-mx-2.5 -mt-2.5 mb-2 rounded-t-lg overflow-hidden h-32 bg-black/50">
-                        <img 
+                        <Image unoptimized width={512} height={176}
                           src={card.cover} 
                           alt={card.title} 
                           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300" 
@@ -1245,12 +1029,10 @@ export default function MyTasksBoard({
 
             {/* Filter Tabs */}
             <div className="flex items-center gap-1 px-4 py-2 border-b border-white/8 overflow-x-auto [scrollbar-width:none]">
-              {(['All', 'Unread', 'Tasks', 'Meetings', 'Files'] as const).map(tab => {
+              {(['All', 'Unread', 'Tasks', 'Meetings', 'Files', 'Channels'] as const).map(tab => {
                 const count = tab === 'All' ? inboxItems.length
                   : tab === 'Unread' ? inboxItems.filter(i => i.unread).length
-                  : tab === 'Tasks' ? inboxItems.filter(i => i.tag === 'High' || i.title.toLowerCase().includes('task')).length
-                  : tab === 'Meetings' ? inboxItems.filter(i => i.tag === 'Meeting').length
-                  : inboxItems.filter(i => i.tag === 'File').length;
+                  : inboxItems.filter(i => i.category === tab).length;
                 return (
                   <button
                     key={tab}
@@ -1312,14 +1094,11 @@ export default function MyTasksBoard({
                         }`}>{item.title}</h4>
                         <span className="text-[10.5px] text-white/35 font-semibold shrink-0">{item.time}</span>
                       </div>
-                      <p className={`text-[11px] truncate ${
-                        item.subtitle.includes('#') ? 'text-indigo-400 font-semibold' : 'text-white/45 font-medium'
-                      }`}>{item.subtitle}</p>
-                      <p className="text-[11px] text-white/30 line-clamp-1 mt-0.5">{item.preview}</p>
+                      <p className="text-[11px] text-white/45 line-clamp-2 mt-0.5">{item.content}</p>
                     </div>
-                    {/* Tag badge */}
-                    <span className={`shrink-0 ${item.tagStyle.bg} ${item.tagStyle.text} border ${item.tagStyle.border} px-1.5 py-0.5 rounded text-[10px] font-extrabold`}>
-                      {item.tag}
+                    {/* Category badge */}
+                    <span className="shrink-0 bg-white/10 text-white/70 border border-white/15 px-1.5 py-0.5 rounded text-[10px] font-extrabold">
+                      {item.category}
                     </span>
                   </div>
                 );
@@ -1544,7 +1323,6 @@ export default function MyTasksBoard({
           {/* Inbox */}
           <button
             onClick={() => {
-              setFloatingTab('inbox');
               setIsInboxPanelOpen(prev => !prev);
               setIsPlannerPanelOpen(false);
             }}
@@ -1564,7 +1342,6 @@ export default function MyTasksBoard({
           {/* Planner */}
           <button
             onClick={() => {
-              setFloatingTab('planner');
               setIsPlannerPanelOpen(prev => !prev);
               setIsInboxPanelOpen(false);
             }}
@@ -1579,7 +1356,6 @@ export default function MyTasksBoard({
           {/* Board (Active highlighted with indigo) */}
           <button
             onClick={() => {
-              setFloatingTab('board');
               setIsInboxPanelOpen(false);
               setIsPlannerPanelOpen(false);
             }}
@@ -1610,7 +1386,7 @@ export default function MyTasksBoard({
           <div className="bg-[#22272B] border border-white/10 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col text-white animate-in zoom-in-95 duration-150">
             {selectedCard.card.cover && (
               <div className="h-44 w-full bg-black/50 overflow-hidden">
-                <img src={selectedCard.card.cover} alt="" className="w-full h-full object-cover" />
+                <Image unoptimized width={512} height={176} src={selectedCard.card.cover} alt="" className="w-full h-full object-cover" />
               </div>
             )}
             <div className="p-5 space-y-4">
@@ -1638,32 +1414,6 @@ export default function MyTasksBoard({
                 </div>
               )}
 
-              {/* Checklist Section */}
-              <div className="space-y-2 pt-2 border-t border-white/10">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-white/80 flex items-center gap-1.5">
-                    <CheckSquare2 size={15} className="text-[#579DFF]" />
-                    Checklist
-                  </span>
-                  <span className="text-[11px] font-bold text-white/60">
-                    {selectedCard.card.checklistDone || selectedCard.card.checklist || "0/3"}
-                  </span>
-                </div>
-                <div className="space-y-1.5 text-xs text-white/80">
-                  <div className="flex items-center gap-2 p-2 rounded bg-white/5">
-                    <input type="checkbox" defaultChecked={!!selectedCard.card.checklistDone} className="rounded" />
-                    <span>Send out calendar invite to team</span>
-                  </div>
-                  <div className="flex items-center gap-2 p-2 rounded bg-white/5">
-                    <input type="checkbox" defaultChecked={!!selectedCard.card.checklistDone} className="rounded" />
-                    <span>Attach town hall slide deck</span>
-                  </div>
-                  <div className="flex items-center gap-2 p-2 rounded bg-white/5">
-                    <input type="checkbox" defaultChecked={!!selectedCard.card.checklistDone} className="rounded" />
-                    <span>Record minutes and post recording link</span>
-                  </div>
-                </div>
-              </div>
             </div>
 
             <div className="px-5 py-3 bg-[#1D2125] flex justify-end gap-2 border-t border-white/10">
@@ -1699,6 +1449,7 @@ export default function MyTasksBoard({
 
             {/* Tabs: Templates vs Backgrounds */}
             <div className="flex items-center gap-2 p-1 bg-white/5 rounded-xl border border-white/10 shrink-0">
+              {onSwitchTemplate && (
               <button
                 onClick={() => setSwitcherTab('templates')}
                 className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
@@ -1710,6 +1461,7 @@ export default function MyTasksBoard({
                 <Layout size={13} />
                 <span>Templates ({channelTemplates.length})</span>
               </button>
+              )}
               <button
                 onClick={() => setSwitcherTab('backgrounds')}
                 className={`flex-1 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
@@ -1724,7 +1476,7 @@ export default function MyTasksBoard({
             </div>
 
             {/* Tab 1: Templates List */}
-            {switcherTab === 'templates' && (
+            {switcherTab === 'templates' && onSwitchTemplate && (
               <div className="space-y-1.5 overflow-y-auto flex-1 pr-1 custom-scrollbar">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-white/40 px-1 py-0.5">
                   Select a Template (Each has its own unique background)
@@ -1739,17 +1491,7 @@ export default function MyTasksBoard({
                       key={t.id}
                       onClick={() => {
                         setIsSwitcherOpen(false);
-                        if (typeof window !== 'undefined') {
-                          localStorage.setItem('active_board_template', t.id);
-                          if (t.templateConfig?.columns) {
-                            localStorage.setItem(`template_${t.id}_columns`, JSON.stringify(t.templateConfig.columns));
-                          }
-                        }
-                        if (onSwitchTemplate) {
-                          onSwitchTemplate(t.id);
-                        } else {
-                          window.location.reload();
-                        }
+                        onSwitchTemplate?.(t.id);
                       }}
                       className={`w-full text-left p-2.5 rounded-xl border transition-all flex items-center justify-between cursor-pointer group ${
                         isCurrent 
@@ -1775,7 +1517,7 @@ export default function MyTasksBoard({
                             )}
                           </div>
                           <p className="text-[10.5px] text-white/50 truncate mt-0.5">
-                            {t.tagline || `${t.starterTasks?.length || 4} tasks`}
+                            {t.tagline || `${t.templateConfig?.columns?.length ?? 0} columns`}
                           </p>
                         </div>
                       </div>
@@ -1841,9 +1583,6 @@ export default function MyTasksBoard({
                 <button
                   onClick={() => {
                     setIsSwitcherOpen(false);
-                    if (typeof window !== 'undefined') {
-                      localStorage.removeItem('active_board_template');
-                    }
                     if (onBackToDashboard) onBackToDashboard();
                     else router.push('/boards');
                   }}
@@ -1851,7 +1590,7 @@ export default function MyTasksBoard({
                 >
                   <div className="flex items-center gap-2">
                     <Layout size={13} className="text-gray-400" />
-                    <span>Product Roadmap (Default Kanban)</span>
+                    <span>Close this board</span>
                   </div>
                   <ArrowRight size={13} className="text-white/40" />
                 </button>

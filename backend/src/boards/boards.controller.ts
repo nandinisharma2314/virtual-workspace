@@ -1,3 +1,4 @@
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import {
   Controller,
   Get,
@@ -8,186 +9,113 @@ import {
   Param,
   UseGuards,
   Req,
-  Query,
-  Headers,
-  ParseIntPipe,
-  ForbiddenException,
-  BadRequestException,
   HttpCode,
-  HttpStatus,
 } from '@nestjs/common';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
 import { BoardsService } from './boards.service.js';
-import { CreateBoardDto, UpdateBoardDto, CreateBoardListDto, UpdateBoardListDto, MoveCardDto } from './dto/boards.dto.js';
+import {
+  CreateBoardDto,
+  UpdateBoardDto,
+  CreateBoardListDto,
+  UpdateBoardListDto,
+  MoveCardDto,
+} from './dto/boards.dto.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
+import { RequirePermission } from '../workspaces/decorators/require-permission.decorator.js';
+import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
+import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
+import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
 
+/** Routes with a board id act on that board's workspace after checking the caller's access. */
 @Controller('boards')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, WorkspaceGuard)
 export class BoardsController {
-  constructor(
-    private readonly boardsService: BoardsService,
-    private readonly workspacesService: WorkspacesService,
-  ) {}
+  constructor(private readonly boardsService: BoardsService) {}
 
   @Post()
-  async create(
+  @RequirePermission('boards:create')
+  create(
     @Body() dto: CreateBoardDto,
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
   ) {
-    const userId = req.user.sub;
-    const rawWsId = dto.workspaceId || wsIdHeader;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    if (!workspaceId) {
-      throw new BadRequestException('Workspace ID is required (in body or x-workspace-id header)');
-    }
-    dto.workspaceId = workspaceId;
-
-    const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-    if (!auth.isOwner && !auth.permissions.includes('boards:create')) {
-      throw new ForbiddenException('You do not have permission to create boards in this workspace');
-    }
-
-    return this.boardsService.createBoard(userId, dto);
+    return this.boardsService.createBoard(req.user.sub, workspace, dto);
   }
 
   @Get()
-  async findAll(
-    @Req() req: any,
-    @Headers('x-workspace-id') wsIdHeader?: string,
-    @Query('workspaceId') wsIdQuery?: string,
+  @RequireWorkspace()
+  findAll(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
   ) {
-    const userId = req.user.sub;
-    const rawWsId = wsIdHeader || wsIdQuery;
-    const workspaceId = rawWsId && !isNaN(Number(rawWsId)) ? Number(rawWsId) : undefined;
-    if (!workspaceId) {
-      throw new BadRequestException('Workspace ID is required (in query or x-workspace-id header)');
-    }
-
-    const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-    const hasReadAll = auth.isOwner || auth.permissions.includes('boards:read_all');
-
-    return this.boardsService.findAllBoards(workspaceId, userId, hasReadAll);
+    return this.boardsService.findAllBoards(workspace, req.user.sub);
   }
 
   @Get(':id')
-  async findOne(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const board = await this.boardsService.findOneBoard(id);
-    if (board?.workspaceId) {
-      // Validate workspace membership
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, board.workspaceId);
-    }
-    return board;
+  findOne(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.boardsService.getBoard(id, req.user.sub);
   }
 
   @Patch(':id')
-  async update(
-    @Param('id', ParseIntPipe) id: number,
+  update(
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: UpdateBoardDto,
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const board = await this.boardsService.findOneBoard(id);
-    if (board?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, board.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('boards:edit')) {
-        throw new ForbiddenException('You do not have permission to edit this board');
-      }
-    }
-    return this.boardsService.updateBoard(id, dto);
+    return this.boardsService.updateBoard(id, req.user.sub, dto);
   }
 
   @Delete(':id')
-  async remove(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const board = await this.boardsService.findOneBoard(id);
-    if (board?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, board.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('boards:delete')) {
-        throw new ForbiddenException('You do not have permission to delete this board');
-      }
-    }
-    return this.boardsService.deleteBoard(id);
+  remove(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.boardsService.deleteBoard(id, req.user.sub);
   }
 
   // --- Board Lists (Columns) ---
 
   @Post(':id/lists')
-  async createList(
-    @Param('id', ParseIntPipe) id: number,
+  createList(
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: CreateBoardListDto,
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const board = await this.boardsService.findOneBoard(id);
-    if (board?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, board.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('boards:edit')) {
-        throw new ForbiddenException('You do not have permission to add lists to this board');
-      }
-    }
-    return this.boardsService.createList(id, dto);
+    return this.boardsService.createList(id, req.user.sub, dto);
   }
 
   @Patch(':id/lists/:listId')
-  async updateList(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('listId', ParseIntPipe) listId: number,
+  updateList(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('listId', ParseIdPipe) listId: number,
     @Body() dto: UpdateBoardListDto,
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const board = await this.boardsService.findOneBoard(id);
-    if (board?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, board.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('boards:edit')) {
-        throw new ForbiddenException('You do not have permission to update lists on this board');
-      }
-    }
-    return this.boardsService.updateList(id, listId, dto);
+    return this.boardsService.updateList(id, listId, req.user.sub, dto);
   }
 
   @Delete(':id/lists/:listId')
-  async removeList(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('listId', ParseIntPipe) listId: number,
-    @Req() req: any,
+  removeList(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('listId', ParseIdPipe) listId: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const board = await this.boardsService.findOneBoard(id);
-    if (board?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, board.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('boards:edit')) {
-        throw new ForbiddenException('You do not have permission to delete lists on this board');
-      }
-    }
-    return this.boardsService.deleteList(id, listId);
+    return this.boardsService.deleteList(id, listId, req.user.sub);
   }
 
   // --- Moving Cards between Lists ---
 
   @HttpCode(200)
   @Patch(':id/cards/move')
-  async moveCard(
-    @Param('id', ParseIntPipe) id: number,
+  moveCard(
+    @Param('id', ParseIdPipe) id: number,
     @Body() dto: MoveCardDto,
-    @Req() req: any,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const board = await this.boardsService.findOneBoard(id);
-    if (board?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, board.workspaceId);
-      const canEdit =
-        auth.isOwner ||
-        auth.permissions.includes('boards:edit') ||
-        auth.permissions.includes('tasks:edit_all') ||
-        auth.permissions.includes('tasks:edit_assigned') ||
-        auth.permissions.includes('tasks:edit');
-      if (!canEdit) {
-        throw new ForbiddenException('You do not have permission to move cards on this board');
-      }
-    }
-    return this.boardsService.moveCard(id, dto, userId);
+    return this.boardsService.moveCard(id, dto, req.user.sub);
   }
 }

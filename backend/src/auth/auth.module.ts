@@ -31,4 +31,4 @@ import { MailModule } from '../mail/mail.module.js';
   providers: [AuthService],
   exports: [JwtModule],
 })
-export class AuthModule { }
+export class AuthModule {}

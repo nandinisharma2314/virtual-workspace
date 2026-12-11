@@ -1,27 +1,46 @@
-import { IsString, IsOptional, IsNumber, IsArray } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  MaxLength,
+  ValidateIf,
+} from 'class-validator';
+import { Trim } from '../../common/validation.js';
+import { PROJECT_STATUSES } from './create-project.dto.js';
 
 export class UpdateProjectDto {
+  @Trim()
   @IsString()
   @IsOptional()
+  @MaxLength(255)
   name?: string;
 
   @IsString()
   @IsOptional()
+  @MaxLength(5000)
   description?: string;
 
-  @IsNumber()
+  // null removes the team
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
   @IsOptional()
-  teamId?: number;
+  teamId?: number | null;
 
-  @IsNumber()
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
   @IsOptional()
-  managerId?: number;
+  managerId?: number | null;
 
   @IsArray()
+  @ArrayMaxSize(500)
+  @IsInt({ each: true })
   @IsOptional()
   assignedUserIds?: number[];
 
-  @IsString()
+  @IsIn(PROJECT_STATUSES)
   @IsOptional()
   status?: string;
 }

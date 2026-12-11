@@ -1,17 +1,46 @@
 "use client";
 
 import React, { useState, useEffect } from 'react';
-import { Play, Plus, AlertCircle, CheckCircle2, Sliders, ExternalLink, Send, Clock, User, Filter, ShieldAlert, Sparkles, X } from 'lucide-react';
-import { ChannelTemplate } from '@/lib/templateConfig';
+import { useTemplateStorageKey } from './templateStorage';
+import { Play, Plus, AlertCircle, Send, Clock, User, ShieldAlert, Sparkles, X } from 'lucide-react';
+import type { ChannelTemplate, TemplateTaskDraft } from '@/lib/templateConfig';
 
 interface FeedbackIntakeTabProps {
   template: ChannelTemplate;
   subTab?: 'feedback-instructions' | 'triage-queue';
-  onAddTask?: (task: any) => void;
+  onAddTask?: (task: TemplateTaskDraft) => void;
   onSwitchTab?: (tab: string) => void;
 }
 
+type TriageIssue = {
+  id: string;
+  title: string;
+  details?: string;
+  type: string;
+  priority: string;
+  status: string;
+  author: string;
+  createdAt?: string;
+  /** Free-text time from older versions ("Just now"). */
+  time?: string;
+};
+
+/** T-101, T-102, ... continuing after the highest number already used. */
+function nextIssueId(issues: TriageIssue[]) {
+  const highest = issues.reduce((max, issue) => {
+    const n = Number(/^T-(\d+)$/.exec(issue.id)?.[1]);
+    return Number.isFinite(n) && n > max ? n : max;
+  }, 100);
+  return `T-${highest + 1}`;
+}
+
+function issueTime(issue: TriageIssue) {
+  if (!issue.createdAt) return issue.time || '';
+  return new Date(issue.createdAt).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 export default function FeedbackIntakeTab({ template, subTab = 'feedback-instructions', onAddTask, onSwitchTab }: FeedbackIntakeTabProps) {
+  const storageKey = useTemplateStorageKey();
   const [isSubmitModalOpen, setIsSubmitModalOpen] = useState(false);
   const [feedbackTitle, setFeedbackTitle] = useState('');
   const [feedbackType, setFeedbackType] = useState<'Bug' | 'Feature' | 'Enhancement' | 'UX'>('Bug');
@@ -19,25 +48,11 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
   const [feedbackDetails, setFeedbackDetails] = useState('');
   const [filterType, setFilterType] = useState<string>('all');
 
-  const [automations, setAutomations] = useState(() => {
+  const [triageIssues, setTriageIssues] = useState<TriageIssue[]>(() => {
     if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(`template_${template.id}_automations`);
+      const saved = localStorage.getItem(storageKey(template.id, "issues"));
       if (saved) {
-        try { return JSON.parse(saved); } catch (e) {}
-      }
-    }
-    return template.templateConfig?.automations || [
-      { id: "a1", name: "Auto-assign High priority bugs to Tech Lead", active: true },
-      { id: "a2", name: "Send instant Slack ping when urgent ticket submitted", active: true },
-      { id: "a3", name: "Auto-close triaged feedback after 14 days of no response", active: false },
-    ];
-  });
-
-  const [triageIssues, setTriageIssues] = useState(() => {
-    if (typeof window !== 'undefined') {
-      const saved = localStorage.getItem(`template_${template.id}_issues`);
-      if (saved) {
-        try { return JSON.parse(saved); } catch (e) {}
+        try { return JSON.parse(saved); } catch {}
       }
     }
     return template.templateConfig?.triageIssues || [];
@@ -45,36 +60,27 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      localStorage.setItem(`template_${template.id}_automations`, JSON.stringify(automations));
+      localStorage.setItem(storageKey(template.id, "issues"), JSON.stringify(triageIssues));
     }
-  }, [automations, template.id]);
-
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      localStorage.setItem(`template_${template.id}_issues`, JSON.stringify(triageIssues));
-    }
-  }, [triageIssues, template.id]);
-
-  const toggleAutomation = (id: string) => {
-    setAutomations((prev: any[]) => prev.map(a => a.id === id ? { ...a, active: !a.active } : a));
-  };
+  }, [triageIssues, template.id, storageKey]);
 
   const handleUpdateStatus = (issueId: string, newStatus: string) => {
-    setTriageIssues((prev: any[]) => prev.map(issue => issue.id === issueId ? { ...issue, status: newStatus } : issue));
+    setTriageIssues((prev) => prev.map(issue => issue.id === issueId ? { ...issue, status: newStatus } : issue));
   };
 
   const handleSubmitFeedback = (e: React.FormEvent) => {
     e.preventDefault();
     if (!feedbackTitle.trim()) return;
 
-    const newIssue = {
-      id: `T-${Math.floor(100 + Math.random() * 900)}`,
+    const newIssue: TriageIssue = {
+      id: nextIssueId(triageIssues),
       title: feedbackTitle.trim(),
+      details: feedbackDetails.trim() || undefined,
       type: feedbackType,
       priority: feedbackPriority,
       status: 'Incoming',
-      author: 'You (Local User)',
-      time: 'Just now'
+      author: 'You',
+      createdAt: new Date().toISOString(),
     };
 
     setTriageIssues([newIssue, ...triageIssues]);
@@ -83,10 +89,10 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
       onAddTask({
         id: `task-${newIssue.id}`,
         title: `[${newIssue.type.toUpperCase()}] ${newIssue.title}`,
+        description: newIssue.details,
         status: 'todo',
         priority: feedbackPriority === 'Critical' ? 'High' : feedbackPriority,
         tag: newIssue.type,
-        date: 'Today'
       });
     }
 
@@ -95,14 +101,14 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
     setIsSubmitModalOpen(false);
   };
 
-  const filteredIssues = triageIssues.filter((issue: any) => {
+  const filteredIssues = triageIssues.filter((issue) => {
     if (filterType === 'all') return true;
     return issue.type.toLowerCase() === filterType.toLowerCase() || issue.status.toLowerCase() === filterType.toLowerCase();
   });
 
   if (subTab === 'triage-queue') {
     return (
-      <div className="flex-1 overflow-y-auto bg-gray-50/50 p-6 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex-1 overflow-y-auto bg-gray-50/50 p-6">
         <div className="max-w-5xl mx-auto space-y-6">
           {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -110,7 +116,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
               <h2 className="text-xl font-extrabold text-gray-900 flex items-center gap-2">
                 <AlertCircle className="text-blue-600" size={22} /> Feedback Triage Queue
               </h2>
-              <p className="text-xs text-gray-500 mt-1">Review incoming reports, change status, and triage into engineering sprint tasks</p>
+              <p className="text-xs text-gray-500 mt-1">Review incoming reports and update their status · saved on this device</p>
             </div>
             <div className="flex items-center gap-3">
               <button
@@ -124,7 +130,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
 
           {/* Filter Pills */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {['all', 'Bug', 'Feature', 'UX', 'Incoming', 'Investigating', 'Triaged', 'Resolved'].map((type) => (
+            {['all', 'Bug', 'Feature', 'Enhancement', 'UX', 'Incoming', 'Investigating', 'Triaged', 'Resolved'].map((type) => (
               <button
                 key={type}
                 onClick={() => setFilterType(type)}
@@ -140,7 +146,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
           {/* Issue Cards */}
           <div className="space-y-3">
             {filteredIssues.length > 0 ? (
-              filteredIssues.map((issue: any) => (
+              filteredIssues.map((issue) => (
                 <div
                   key={issue.id}
                   className="bg-white rounded-xl border border-gray-200/80 p-4 shadow-2xs hover:shadow-md transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-4"
@@ -160,10 +166,17 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
                       </span>
                     </div>
                     <h4 className="text-sm font-bold text-gray-900 leading-snug">{issue.title}</h4>
+                    {issue.details && (
+                      <p className="text-xs text-gray-600 leading-relaxed whitespace-pre-line line-clamp-3">{issue.details}</p>
+                    )}
                     <div className="flex items-center gap-3 text-xs text-gray-500">
                       <span className="flex items-center gap-1"><User size={12} /> {issue.author}</span>
-                      <span>•</span>
-                      <span className="flex items-center gap-1"><Clock size={12} /> {issue.time}</span>
+                      {issueTime(issue) && (
+                        <>
+                          <span>•</span>
+                          <span className="flex items-center gap-1"><Clock size={12} /> {issueTime(issue)}</span>
+                        </>
+                      )}
                     </div>
                   </div>
 
@@ -189,7 +202,9 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
             ) : (
               <div className="text-center py-12 bg-white rounded-2xl border border-dashed border-gray-200 text-gray-400">
                 <AlertCircle size={32} className="mx-auto mb-2 opacity-50" />
-                <p className="text-sm font-medium text-gray-600">No issues found matching "{filterType}"</p>
+                <p className="text-sm font-medium text-gray-600">
+                  {triageIssues.length === 0 ? 'No feedback yet.' : `No issues match \u201c${filterType}\u201d.`}
+                </p>
               </div>
             )}
           </div>
@@ -232,7 +247,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
                 <label className="font-bold text-gray-700 block mb-1">Category</label>
                 <select
                   value={feedbackType}
-                  onChange={(e: any) => setFeedbackType(e.target.value)}
+                  onChange={(e) => setFeedbackType(e.target.value as typeof feedbackType)}
                   className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 font-medium"
                 >
                   <option value="Bug">Bug Report</option>
@@ -245,7 +260,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
                 <label className="font-bold text-gray-700 block mb-1">Severity</label>
                 <select
                   value={feedbackPriority}
-                  onChange={(e: any) => setFeedbackPriority(e.target.value)}
+                  onChange={(e) => setFeedbackPriority(e.target.value as typeof feedbackPriority)}
                   className="w-full bg-gray-50 border border-gray-200 rounded-lg p-2 font-medium"
                 >
                   <option value="Critical">Critical</option>
@@ -287,7 +302,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
   }
 
   return (
-    <div className="flex-1 overflow-y-auto bg-gray-50/50 p-8 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+    <div className="flex-1 overflow-y-auto bg-gray-50/50 p-8">
       <div className="max-w-4xl mx-auto space-y-6">
         {/* Hero Card */}
         <div className="bg-gradient-to-r from-blue-700 via-indigo-800 to-purple-900 rounded-2xl p-8 text-white shadow-md relative overflow-hidden">
@@ -297,7 +312,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
             </span>
             <h1 className="text-3xl font-extrabold tracking-tight">Feedback Instructions & Workflow</h1>
             <p className="mt-2 text-white/90 text-sm max-w-xl leading-relaxed">
-              Looking to submit or manage customer requests and bug tickets? Welcome! You're in the right place.
+              Looking to submit or manage customer requests and bug tickets? Welcome! You&apos;re in the right place.
             </p>
             <div className="mt-6 flex flex-wrap gap-4">
               <button
@@ -324,7 +339,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
             </div>
             <div>
               <h3 className="font-extrabold text-[#1164A3] text-base">Need to submit a feedback? Use this workflow.</h3>
-              <p className="text-xs text-blue-800/80 mt-0.5">Automations instantly route bugs to engineering and alert the team.</p>
+              <p className="text-xs text-blue-800/80 mt-0.5">New reports land in the triage queue with their category and severity.</p>
             </div>
           </div>
           <button
@@ -333,32 +348,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
           >
             Submit Feedback
           </button>
-        </div>
-
-        {/* Automated Workflow Rules */}
-        <div className="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs space-y-4">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
-              <Sliders size={18} className="text-indigo-600" /> Channel Triage Automations
-            </h3>
-            <span className="text-xs text-gray-500">{automations.filter((a: any) => a.active).length} active rules</span>
-          </div>
-          <div className="space-y-2.5">
-            {automations.map((automation: any) => (
-              <div
-                key={automation.id}
-                className="flex items-center justify-between p-3.5 rounded-xl bg-gray-50 border border-gray-100 hover:border-gray-200 transition-colors"
-              >
-                <span className="text-xs font-semibold text-gray-800">{automation.name}</span>
-                <button
-                  onClick={() => toggleAutomation(automation.id)}
-                  className={`w-11 h-6 rounded-full transition-colors relative cursor-pointer ${automation.active ? 'bg-indigo-600' : 'bg-gray-300'}`}
-                >
-                  <span className={`block w-4 h-4 bg-white rounded-full shadow-sm transition-transform absolute top-1 ${automation.active ? 'left-6' : 'left-1'}`} />
-                </button>
-              </div>
-            ))}
-          </div>
         </div>
 
         {/* 3 Steps */}
@@ -376,7 +365,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
           <div className="bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
             <div className="w-8 h-8 rounded-lg bg-orange-100 text-orange-700 flex items-center justify-center font-bold mb-3 text-xs">3</div>
             <h4 className="font-bold text-gray-900 text-sm mb-1">Resolve & notify</h4>
-            <p className="text-xs text-gray-500 leading-relaxed">Automate status updates to keep customers informed every step.</p>
+            <p className="text-xs text-gray-500 leading-relaxed">Update the status as work moves so everyone can see where each request stands.</p>
           </div>
         </div>
       </div>

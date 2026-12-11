@@ -3,6 +3,7 @@
 import React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { APP_URL } from "@/lib/apis";
 import {
   LayoutDashboard,
   Palette,
@@ -37,9 +38,6 @@ export default function AdminSidebar() {
             <p className="text-[10px] font-bold text-indigo-600 uppercase tracking-wider">Workspace Ops</p>
           </div>
         </div>
-        <span className="bg-indigo-50 text-indigo-700 text-[10px] font-black px-2 py-0.5 rounded-full border border-indigo-200/60">
-          v1.0
-        </span>
       </div>
 
       {/* Navigation Links */}
@@ -72,14 +70,13 @@ export default function AdminSidebar() {
       {/* Bottom Switch to Main App */}
       <div className="p-3 border-t border-gray-100/80">
         <a
-          href="https://virtual-workspace-g8w6.vercel.app"
+          href={APP_URL}
           target="_blank"
           rel="noopener noreferrer"
           className="flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-bold text-gray-700 hover:bg-gray-50 hover:text-indigo-600 border border-gray-200/80 shadow-2xs transition-all"
         >
           <div className="flex items-center gap-2">
-            <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-            <span>Main Workspace</span>
+            <span>Open Main Workspace</span>
           </div>
           <ExternalLink size={14} className="text-gray-400" />
         </a>

@@ -1,28 +1,41 @@
 "use client";
 
 import React from 'react';
-import { ChannelTemplate } from '@/lib/templateConfig';
+import type { ChannelTemplate, TemplateTaskDraft } from '@/lib/templateConfig';
 import MyTasksBoard from './MyTasksBoard';
 import FeedbackIntakeTab from './FeedbackIntakeTab';
 import NewHireOnboardingTab from './NewHireOnboardingTab';
 import TierListTab from './TierListTab';
 import SalesPipelineTab from './SalesPipelineTab';
+import { TemplateStorageProvider } from './templateStorage';
 
 interface TemplateTabRendererProps {
   template: ChannelTemplate;
   activeTab: string;
   onSwitchTab?: (tab: string) => void;
-  onAddTask?: (task: any) => void;
+  onAddTask?: (task: TemplateTaskDraft) => void;
   onBackToDashboard?: () => void;
+  onSwitchTemplate?: (templateId: string) => void;
+  /** Keeps each channel's template data separate (e.g. "ws5:c-design"). */
+  storageScope?: string;
 }
 
-export default function TemplateTabRenderer({
+export default function TemplateTabRenderer({ storageScope = "", ...props }: TemplateTabRendererProps) {
+  return (
+    <TemplateStorageProvider value={storageScope}>
+      <TemplateTabContent key={JSON.stringify([storageScope, props.template.id])} {...props} />
+    </TemplateStorageProvider>
+  );
+}
+
+function TemplateTabContent({
   template,
   activeTab,
   onSwitchTab,
   onAddTask,
   onBackToDashboard,
-}: TemplateTabRendererProps) {
+  onSwitchTemplate,
+}: Omit<TemplateTabRendererProps, "storageScope">) {
   const normTab = (activeTab || '').toLowerCase();
 
   // If the active tab is Board or template is my-tasks, render the full Trello board
@@ -34,6 +47,7 @@ export default function TemplateTabRenderer({
         onAddTask={onAddTask}
         onSwitchTab={onSwitchTab}
         onBackToDashboard={onBackToDashboard}
+        onSwitchTemplate={onSwitchTemplate}
       />
     );
   }
@@ -104,13 +118,15 @@ export default function TemplateTabRenderer({
     );
   }
 
-  // Default fallback if unknown template tab
+  // Templates without a dedicated view (e.g. standups, training, admin-created ones) are boards.
   return (
-    <div className="flex-1 flex items-center justify-center bg-[#FAFBFC] p-8">
-      <div className="text-center max-w-sm">
-        <h3 className="text-gray-900 font-bold text-base">{activeTab}</h3>
-        <p className="text-xs text-gray-500 mt-1">This section is loaded from the {template.name} template.</p>
-      </div>
-    </div>
+    <MyTasksBoard
+      template={template}
+      subTab="board"
+      onAddTask={onAddTask}
+      onSwitchTab={onSwitchTab}
+      onBackToDashboard={onBackToDashboard}
+      onSwitchTemplate={onSwitchTemplate}
+    />
   );
 }

@@ -1,10 +1,19 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
-import { toast } from "@/lib/toast";
-import { Plus, Trash2, Edit3, X } from "lucide-react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
+import Avatar from "@/components/Avatar";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
+import { toast, confirmDialog } from "@/lib/toast";
+import { Plus, Trash2, Edit3, X, UserPlus } from "lucide-react";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+
+interface TeamMember {
+  userId: number;
+  name: string;
+  email: string;
+  avatar?: string | null;
+  role?: string | null;
+}
 
 interface Team {
   id: number;
@@ -14,6 +23,8 @@ interface Team {
   leadId: number | null;
   managerId: number | null;
   createdAt: string;
+  members: TeamMember[];
+  memberCount: number;
 }
 
 interface WorkspaceMember {
@@ -22,60 +33,134 @@ interface WorkspaceMember {
   email: string;
 }
 
+function isTeam(value: unknown): value is Team {
+  return typeof value === "object" && value !== null &&
+    "id" in value && typeof value.id === "number" &&
+    "name" in value && typeof value.name === "string" &&
+    "members" in value && Array.isArray(value.members);
+}
+
 export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
   const { currentWorkspace, can } = useWorkspace();
   const workspaceId = currentWorkspace?.id;
-  const canManageTeams = Boolean(currentWorkspace?.isOwner) || can("teams:manage");
+  const canManageTeams = can("teams:manage");
   const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState(false);
+  const [loadedWorkspaceId, setLoadedWorkspaceId] = useState<number | null>(null);
+  const loadController = useRef<AbortController | null>(null);
+  const stateWorkspaceId = useRef(workspaceId);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const teamModalRef = useRef<HTMLDivElement>(null);
   const [editingTeam, setEditingTeam] = useState<Team | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [leadId, setLeadId] = useState<number | "">("");
   const [managerId, setManagerId] = useState<number | "">("");
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  const loadTeams = async () => {
-    if (!workspaceId) return;
-    setLoading(true);
-    try {
-      const res = await fetch(`${API_URL}/teams?workspaceId=${workspaceId}`, {
-        headers: getAuthHeaders(),
-      });
-      if (res.ok) {
-        const data = await res.json();
-        setTeams(data);
-      } else {
-        toast.error("Failed to load teams");
-      }
-    } catch (err) {
-      toast.error("Error loading teams");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const [memberToAdd, setMemberToAdd] = useState<number | "">("");
 
   useEffect(() => {
-    loadTeams();
-  }, [workspaceId]);
+    if (!isModalOpen) return;
+    const modal = teamModalRef.current;
+    if (!modal) return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const focusableElements = () => Array.from(
+      modal.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')
+    ).filter((element) => !element.hidden && element.getAttribute("aria-hidden") !== "true");
+    focusableElements()[0]?.focus();
 
-  const handleOpenModal = (team?: Team) => {
-    if (!canManageTeams) return;
-    if (team) {
-      setEditingTeam(team);
-      setName(team.name);
-      setDescription(team.description || "");
-      setLeadId(team.leadId || "");
-      setManagerId(team.managerId || "");
-    } else {
+    const handleModalKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setIsModalOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const elements = focusableElements();
+      const first = elements[0];
+      const last = elements.at(-1);
+      if (!first || !last) return;
+      if (event.shiftKey && (document.activeElement === first || !modal.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !modal.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    modal.addEventListener("keydown", handleModalKeyDown);
+    return () => {
+      modal.removeEventListener("keydown", handleModalKeyDown);
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    };
+  }, [isModalOpen]);
+
+  const loadTeams = useCallback(async () => {
+    loadController.current?.abort();
+    if (!workspaceId) {
+      setLoading(false);
+      setLoadedWorkspaceId(null);
+      setLoadError(false);
+      return;
+    }
+    const requestedWorkspaceId = workspaceId;
+    const controller = new AbortController();
+    loadController.current = controller;
+    if (stateWorkspaceId.current !== requestedWorkspaceId) {
+      stateWorkspaceId.current = requestedWorkspaceId;
+      setIsModalOpen(false);
       setEditingTeam(null);
       setName("");
       setDescription("");
       setLeadId("");
       setManagerId("");
+      setMemberToAdd("");
     }
+    setLoading(true);
+    setLoadedWorkspaceId(null);
+    setLoadError(false);
+    try {
+      const res = await fetch(`${API_URL}/teams`, {
+        headers: getAuthHeaders({ "x-workspace-id": String(requestedWorkspaceId) }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(await readApiError(res, "Failed to load teams"));
+      const data: unknown = await res.json();
+      if (!Array.isArray(data) || !data.every(isTeam)) {
+        throw new Error("The teams response was invalid");
+      }
+      if (controller.signal.aborted) return;
+      setTeams(data);
+      setEditingTeam((prev) => (prev ? data.find((team) => team.id === prev.id) ?? null : prev));
+      setLoadedWorkspaceId(requestedWorkspaceId);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      console.error("Failed to load teams:", error);
+      setLoadError(true);
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+      if (loadController.current === controller) loadController.current = null;
+    }
+  }, [workspaceId]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadTeams(), 0);
+    return () => {
+      window.clearTimeout(timer);
+      loadController.current?.abort();
+    };
+  }, [loadTeams]);
+
+  const handleOpenModal = (team?: Team) => {
+    if (!canManageTeams) return;
+    setEditingTeam(team ?? null);
+    setName(team?.name ?? "");
+    setDescription(team?.description ?? "");
+    setLeadId(team?.leadId ?? "");
+    setManagerId(team?.managerId ?? "");
+    setMemberToAdd("");
     setIsModalOpen(true);
   };
 
@@ -85,72 +170,108 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
 
     setIsSubmitting(true);
     try {
-      const url = editingTeam
-        ? `${API_URL}/teams/${editingTeam.id}`
-        : `${API_URL}/teams`;
-      const method = editingTeam ? "PATCH" : "POST";
-
-      const res = await fetch(url, {
-        method,
-        headers: {
-          "Content-Type": "application/json",
-          ...getAuthHeaders(),
-        },
+      const res = await fetch(editingTeam ? `${API_URL}/teams/${editingTeam.id}` : `${API_URL}/teams`, {
+        method: editingTeam ? "PATCH" : "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           name: name.trim(),
-          description: description.trim() || undefined,
-          workspaceId,
+          // An empty description clears it when editing.
+          description: description.trim(),
           leadId: leadId ? Number(leadId) : null,
           managerId: managerId ? Number(managerId) : null,
         }),
       });
 
-      if (res.ok) {
-        toast.success(editingTeam ? "Team updated!" : "Team created!");
-        setIsModalOpen(false);
-        loadTeams();
-      } else {
-        const data = await res.json();
-        toast.error(data.message || "Failed to save team");
+      if (!res.ok) {
+        toast.error(await readApiError(res, "Failed to save team"));
+        return;
       }
-    } catch (err) {
+      toast.success(editingTeam ? "Team updated" : "Team created");
+      setIsModalOpen(false);
+      loadTeams();
+    } catch {
       toast.error("Error saving team");
     } finally {
       setIsSubmitting(false);
     }
   };
 
-  const handleDelete = async (teamId: number) => {
-    if (!canManageTeams) return;
-    if (!confirm("Are you sure you want to delete this team?")) return;
-    try {
-      const res = await fetch(`${API_URL}/teams/${teamId}`, {
-        method: "DELETE",
-        headers: getAuthHeaders(),
-      });
-      if (res.ok) {
-        toast.success("Team deleted");
-        loadTeams();
-      } else {
-        toast.error("Failed to delete team");
-      }
-    } catch (err) {
-      toast.error("Error deleting team");
+  const addMember = async () => {
+    if (!editingTeam || !memberToAdd) return;
+    const res = await fetch(`${API_URL}/teams/${editingTeam.id}/members`, {
+      method: "POST",
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ userId: Number(memberToAdd) }),
+    });
+    if (!res.ok) {
+      toast.error(await readApiError(res, "Couldn't add the member"));
+      return;
     }
+    setMemberToAdd("");
+    loadTeams();
   };
 
-  if (loading) {
-    return <div className="p-8 text-center text-gray-500">Loading teams...</div>;
+  const removeMember = async (userId: number) => {
+    if (!editingTeam) return;
+    const res = await fetch(`${API_URL}/teams/${editingTeam.id}/members/${userId}`, {
+      method: "DELETE",
+      headers: getAuthHeaders(),
+    });
+    if (!res.ok) {
+      toast.error(await readApiError(res, "Couldn't remove the member"));
+      return;
+    }
+    loadTeams();
+  };
+
+  const handleDelete = (team: Team) => {
+    if (!canManageTeams) return;
+    confirmDialog({
+      title: "Delete team",
+      message: `"${team.name}" will be deleted. Its projects, channels and meetings are kept.`,
+      variant: "danger",
+      confirmText: "Delete team",
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`${API_URL}/teams/${team.id}`, {
+            method: "DELETE",
+            headers: getAuthHeaders(),
+          });
+          if (res.ok) {
+            toast.success("Team deleted");
+            loadTeams();
+          } else {
+            toast.error(await readApiError(res, "Failed to delete team"));
+          }
+        } catch {
+          toast.error("Error deleting team");
+        }
+      },
+    });
+  };
+
+  if (loading || loadedWorkspaceId !== workspaceId) {
+    return <div role="status" className="p-8 text-center text-gray-500">Loading teams...</div>;
   }
+  if (loadError) {
+    return (
+      <div className="rounded-2xl border border-rose-200 bg-white p-8 text-center" role="alert">
+        <p className="text-sm text-rose-700">Teams could not be loaded.</p>
+        <button type="button" onClick={() => void loadTeams()} className="mt-3 rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Retry</button>
+      </div>
+    );
+  }
+
+  const fieldClass =
+    "w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100";
+  const nonMembers = editingTeam ? members.filter((m) => !editingTeam.members.some((tm) => tm.userId === m.userId)) : [];
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
         <div>
           <h2 className="text-base font-black text-gray-900 tracking-tight">Teams Management</h2>
-          <p className="text-xs text-gray-500 font-medium mt-0.5">
-            Create teams, assign leads and managers.
-          </p>
+          <p className="text-xs text-gray-500 font-medium mt-0.5">Create teams, add their members and assign leads and managers.</p>
         </div>
         {canManageTeams && (
           <button
@@ -162,6 +283,8 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
           </button>
         )}
       </div>
+
+      {teams.length === 0 && <p className="text-center text-sm text-gray-500 py-8">No teams yet.</p>}
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
         {teams.map((team) => {
@@ -175,9 +298,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
             >
               <div>
                 <h3 className="text-base font-extrabold text-gray-900">{team.name}</h3>
-                <p className="mt-1 text-xs text-gray-500 font-medium leading-relaxed min-h-[36px]">
-                  {team.description || "No description provided."}
-                </p>
+                <p className="mt-1 text-xs text-gray-500 font-medium leading-relaxed min-h-[36px]">{team.description || "No description provided."}</p>
 
                 <div className="mt-4 pt-3 border-t border-gray-100 flex flex-col gap-2">
                   <div className="flex justify-between items-center text-xs">
@@ -187,6 +308,18 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                   <div className="flex justify-between items-center text-xs">
                     <span className="text-gray-400 font-bold">Reporting Manager:</span>
                     <span className="font-semibold text-gray-800">{manager ? manager.name : "Unassigned"}</span>
+                  </div>
+                  <div className="flex justify-between items-center text-xs">
+                    <span className="text-gray-400 font-bold">Members:</span>
+                    <span className="flex items-center -space-x-1.5">
+                      {team.members.slice(0, 5).map((m) => (
+                        <span key={m.userId} title={m.name}>
+                          <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} ring />
+                        </span>
+                      ))}
+                      {team.memberCount === 0 && <span className="font-semibold text-gray-800">None yet</span>}
+                      {team.memberCount > 5 && <span className="pl-2.5 font-bold text-gray-500">+{team.memberCount - 5}</span>}
+                    </span>
                   </div>
                 </div>
               </div>
@@ -201,9 +334,10 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                     <span>Edit Team</span>
                   </button>
                   <button
-                    onClick={() => handleDelete(team.id)}
+                    onClick={() => handleDelete(team)}
                     className="flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 transition-colors cursor-pointer p-1 rounded-lg hover:bg-rose-50"
                     title="Delete team"
+                    aria-label={`Delete ${team.name}`}
                   >
                     <Trash2 size={14} />
                   </button>
@@ -216,71 +350,92 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
 
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden">
-            <div className="bg-gray-50 px-6 py-5 border-b border-gray-100 flex justify-between items-center">
-              <h3 className="text-lg font-black text-gray-900">
-                {editingTeam ? "Edit Team" : "Create Team"}
-              </h3>
+          <div ref={teamModalRef} role="dialog" aria-modal="true" aria-labelledby="team-dialog-title" tabIndex={-1} className="bg-white rounded-3xl shadow-2xl w-full max-w-md max-h-[92vh] overflow-hidden flex flex-col">
+            <div className="bg-gray-50 px-6 py-5 border-b border-gray-100 flex justify-between items-center shrink-0">
+              <h3 id="team-dialog-title" className="text-lg font-black text-gray-900">{editingTeam ? "Edit Team" : "Create Team"}</h3>
               <button
                 onClick={() => setIsModalOpen(false)}
                 className="text-gray-400 hover:text-gray-600 bg-gray-100 hover:bg-gray-200 p-1.5 rounded-full transition-colors cursor-pointer"
+                aria-label="Close"
               >
                 <X size={16} />
               </button>
             </div>
-            <form onSubmit={handleSave} className="p-6">
+            <form onSubmit={handleSave} className="p-6 overflow-y-auto">
               <div className="space-y-4">
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Team Name *</label>
-                  <input
-                    type="text"
-                    required
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100"
-                    placeholder="e.g. Frontend Engineering"
-                  />
+                  <label htmlFor="team-name" className="block text-xs font-bold text-gray-700 mb-1">Team Name *</label>
+                  <input id="team-name" type="text" required maxLength={255} value={name} onChange={(e) => setName(e.target.value)} className={fieldClass} placeholder="e.g. Frontend Engineering" />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Description</label>
-                  <input
-                    type="text"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100"
-                    placeholder="Short description"
-                  />
+                  <label htmlFor="team-description" className="block text-xs font-bold text-gray-700 mb-1">Description</label>
+                  <input id="team-description" type="text" maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} className={fieldClass} placeholder="Short description" />
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Team Lead</label>
-                  <select
-                    value={leadId}
-                    onChange={(e) => setLeadId(e.target.value ? Number(e.target.value) : "")}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 cursor-pointer"
-                  >
+                  <label htmlFor="team-lead" className="block text-xs font-bold text-gray-700 mb-1">Team Lead</label>
+                  <select id="team-lead" value={leadId} onChange={(e) => setLeadId(e.target.value ? Number(e.target.value) : "")} className={`${fieldClass} cursor-pointer`}>
                     <option value="">Unassigned</option>
                     {members.map((m) => (
-                      <option key={m.userId} value={m.userId}>
-                        {m.name} ({m.email})
-                      </option>
+                      <option key={m.userId} value={m.userId}>{m.name} ({m.email})</option>
                     ))}
                   </select>
                 </div>
                 <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">Reporting Manager</label>
-                  <select
-                    value={managerId}
-                    onChange={(e) => setManagerId(e.target.value ? Number(e.target.value) : "")}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 cursor-pointer"
-                  >
+                  <label htmlFor="team-manager" className="block text-xs font-bold text-gray-700 mb-1">Reporting Manager</label>
+                  <select id="team-manager" value={managerId} onChange={(e) => setManagerId(e.target.value ? Number(e.target.value) : "")} className={`${fieldClass} cursor-pointer`}>
                     <option value="">Unassigned</option>
                     {members.map((m) => (
-                      <option key={m.userId} value={m.userId}>
-                        {m.name} ({m.email})
-                      </option>
+                      <option key={m.userId} value={m.userId}>{m.name} ({m.email})</option>
                     ))}
                   </select>
                 </div>
+
+                {editingTeam ? (
+                  <div className="pt-2 border-t border-gray-100">
+                    <span className="block text-xs font-bold text-gray-700 mb-2">Members ({editingTeam.memberCount})</span>
+                    <ul className="space-y-1.5 mb-3 max-h-40 overflow-y-auto">
+                      {editingTeam.members.map((m) => (
+                        <li key={m.userId} className="flex items-center gap-2">
+                          <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} />
+                          <span className="flex-1 truncate text-[13px] font-semibold text-gray-800">{m.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => removeMember(m.userId)}
+                            className="p-1 text-gray-400 hover:text-rose-600 rounded-md hover:bg-rose-50"
+                            aria-label={`Remove ${m.name} from the team`}
+                          >
+                            <X size={13} />
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {nonMembers.length > 0 && (
+                      <div className="flex gap-2">
+                        <select
+                          value={memberToAdd}
+                          onChange={(e) => setMemberToAdd(e.target.value ? Number(e.target.value) : "")}
+                          className={`${fieldClass} py-2 cursor-pointer`}
+                          aria-label="Add a member"
+                        >
+                          <option value="">Add a member…</option>
+                          {nonMembers.map((m) => (
+                            <option key={m.userId} value={m.userId}>{m.name}</option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={addMember}
+                          disabled={!memberToAdd}
+                          className="shrink-0 flex items-center gap-1 rounded-xl bg-indigo-50 px-3 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50"
+                        >
+                          <UserPlus size={14} /> Add
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-[11.5px] text-gray-400">You can add members after creating the team.</p>
+                )}
               </div>
               <div className="mt-8 flex justify-end gap-3">
                 <button

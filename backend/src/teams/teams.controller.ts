@@ -1,78 +1,104 @@
-import { Controller, Get, Post, Body, Patch, Param, Delete, UseGuards, Req, Query, ParseIntPipe, ForbiddenException } from '@nestjs/common';
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
+import {
+  Controller,
+  Get,
+  Post,
+  Body,
+  Patch,
+  Param,
+  Delete,
+  UseGuards,
+  Req,
+} from '@nestjs/common';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
 import { TeamsService } from './teams.service.js';
-import { CreateTeamDto } from './dto/create-team.dto.js';
+import { CreateTeamDto, TeamMemberDto } from './dto/create-team.dto.js';
 import { UpdateTeamDto } from './dto/update-team.dto.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
+import { RequirePermission } from '../workspaces/decorators/require-permission.decorator.js';
+import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
+import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
+import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
 
 @Controller('teams')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, WorkspaceGuard)
 export class TeamsController {
-  constructor(
-    private readonly teamsService: TeamsService,
-    private readonly workspacesService: WorkspacesService,
-  ) {}
+  constructor(private readonly teamsService: TeamsService) {}
 
   @Post()
-  async create(@Body() createTeamDto: CreateTeamDto, @Req() req: any) {
-    const userId = req.user.sub;
-    const wsHeader = req.headers['x-workspace-id'];
-    if (!createTeamDto.workspaceId && wsHeader && !isNaN(Number(wsHeader))) {
-      createTeamDto.workspaceId = Number(wsHeader);
-    }
-
-    if (createTeamDto.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, createTeamDto.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('teams:manage')) {
-        throw new ForbiddenException('You do not have permission to create teams in this workspace');
-      }
-    }
-
-    return this.teamsService.create(createTeamDto);
+  @RequirePermission('teams:manage')
+  create(
+    @Body() dto: CreateTeamDto,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+  ) {
+    return this.teamsService.create(dto, workspace.id);
   }
 
   @Get()
-  async findAll(@Req() req: any, @Query('workspaceId') wsQuery?: string) {
-    const userId = req.user.sub;
-    const wsHeader = req.headers['x-workspace-id'];
-    const rawWs = wsQuery || wsHeader;
-    const workspaceId = rawWs && !isNaN(Number(rawWs)) ? Number(rawWs) : undefined;
-
-    if (workspaceId) {
-      await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-    }
-
-    return this.teamsService.findAll(workspaceId);
+  @RequireWorkspace()
+  findAll(@CurrentWorkspace() workspace: WorkspaceAccess) {
+    return this.teamsService.findAll(workspace.id);
   }
 
   @Get(':id')
-  findOne(@Param('id', ParseIntPipe) id: number) {
+  async findOne(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    await this.teamsService.getTeamAccess(id, req.user.sub);
     return this.teamsService.findOne(id);
   }
 
   @Patch(':id')
-  async update(@Param('id', ParseIntPipe) id: number, @Body() updateTeamDto: UpdateTeamDto, @Req() req: any) {
-    const userId = req.user.sub;
-    const team = await this.teamsService.findOne(id);
-    if (team?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, team.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('teams:manage')) {
-        throw new ForbiddenException('You do not have permission to edit this team');
-      }
-    }
-    return this.teamsService.update(id, updateTeamDto);
+  async update(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateTeamDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const { access } = await this.teamsService.getTeamAccess(
+      id,
+      req.user.sub,
+      'teams:manage',
+    );
+    return this.teamsService.update(id, access.id, dto);
+  }
+
+  @Post(':id/members')
+  async addMember(
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: TeamMemberDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const { access } = await this.teamsService.getTeamAccess(
+      id,
+      req.user.sub,
+      'teams:manage',
+    );
+    return this.teamsService.addMember(
+      id,
+      access.id,
+      dto.userId,
+      dto.role?.trim() || 'member',
+    );
+  }
+
+  @Delete(':id/members/:userId')
+  async removeMember(
+    @Param('id', ParseIdPipe) id: number,
+    @Param('userId', ParseIdPipe) userId: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    await this.teamsService.getTeamAccess(id, req.user.sub, 'teams:manage');
+    return this.teamsService.removeMember(id, userId);
   }
 
   @Delete(':id')
-  async remove(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const team = await this.teamsService.findOne(id);
-    if (team?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, team.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('teams:manage')) {
-        throw new ForbiddenException('You do not have permission to delete this team');
-      }
-    }
+  async remove(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    await this.teamsService.getTeamAccess(id, req.user.sub, 'teams:manage');
     return this.teamsService.remove(id);
   }
 }

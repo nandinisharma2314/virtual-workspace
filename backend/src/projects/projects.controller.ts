@@ -1,3 +1,4 @@
+import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
 import {
   Controller,
   Get,
@@ -8,144 +9,115 @@ import {
   Delete,
   UseGuards,
   Req,
-  Query,
-  ParseIntPipe,
-  ForbiddenException,
 } from '@nestjs/common';
+import { ParseIdPipe } from '../common/parse-id.pipe.js';
 import { ProjectsService } from './projects.service.js';
-import { CreateProjectDto } from './dto/create-project.dto.js';
+import {
+  AssignProjectMemberDto,
+  CreateProjectDto,
+} from './dto/create-project.dto.js';
 import { UpdateProjectDto } from './dto/update-project.dto.js';
 import { AuthGuard } from '../auth/auth.guard.js';
-import { WorkspacesService } from '../workspaces/workspaces.service.js';
+import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
+import { RequirePermission } from '../workspaces/decorators/require-permission.decorator.js';
+import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
+import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
+import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
 
 @Controller('projects')
-@UseGuards(AuthGuard)
+@UseGuards(AuthGuard, WorkspaceGuard)
 export class ProjectsController {
-  constructor(
-    private readonly projectsService: ProjectsService,
-    private readonly workspacesService: WorkspacesService,
-  ) {}
+  constructor(private readonly projectsService: ProjectsService) {}
 
   @Post()
-  async create(@Body() createProjectDto: CreateProjectDto, @Req() req: any) {
-    const userId = req.user.sub;
-    const wsHeader = req.headers['x-workspace-id'];
-    if (!createProjectDto.workspaceId && wsHeader && !isNaN(Number(wsHeader))) {
-      createProjectDto.workspaceId = Number(wsHeader);
-    }
-
-    if (createProjectDto.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(
-        userId,
-        createProjectDto.workspaceId,
-      );
-      if (!auth.isOwner && !auth.permissions.includes('projects:create')) {
-        throw new ForbiddenException('You do not have permission to create projects in this workspace');
-      }
-    }
-
-    return this.projectsService.create(createProjectDto, userId);
+  @RequirePermission('projects:create')
+  create(
+    @Body() dto: CreateProjectDto,
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+  ) {
+    return this.projectsService.create(dto, req.user.sub, workspace);
   }
 
   @Get()
-  async findAll(@Req() req: any, @Query('workspaceId') wsQuery?: string) {
-    const userId = req.user.sub;
-    const wsHeader = req.headers['x-workspace-id'];
-    const rawWs = wsQuery || wsHeader;
-    const workspaceId = rawWs && !isNaN(Number(rawWs)) ? Number(rawWs) : undefined;
-
-    let hasReadAll = true;
-    if (workspaceId) {
-      try {
-        const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, workspaceId);
-        hasReadAll = auth.isOwner || auth.permissions.includes('projects:read_all');
-      } catch (e) {
-        hasReadAll = false;
-      }
-    }
-
-    return this.projectsService.findAll(workspaceId, userId, hasReadAll);
+  @RequireWorkspace()
+  findAll(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+  ) {
+    return this.projectsService.findAll(workspace, req.user.sub);
   }
 
   @Get(':id')
-  async findOne(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const project = await this.projectsService.findOne(id);
-    if (!project) return null;
-    if (project.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, project.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('projects:read_all')) {
-        const isMember = project.members?.some((m: any) => m.userId === userId) || project.managerId === userId;
-        if (!isMember) {
-          throw new ForbiddenException('You do not have access to this project');
-        }
-      }
-    }
-    return project;
+  async findOne(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const { access } = await this.projectsService.getProjectAccess(
+      id,
+      req.user.sub,
+    );
+    return this.projectsService.findOne(id, access, req.user.sub);
   }
 
   @Patch(':id')
   async update(
-    @Param('id', ParseIntPipe) id: number,
-    @Body() updateProjectDto: UpdateProjectDto,
-    @Req() req: any,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateProjectDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const project = await this.projectsService.findOne(id);
-    if (project?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, project.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('projects:edit')) {
-        throw new ForbiddenException('You do not have permission to edit this project');
-      }
-    }
-    return this.projectsService.update(id, updateProjectDto);
+    const { access } = await this.projectsService.getProjectAccess(
+      id,
+      req.user.sub,
+      'projects:edit',
+    );
+    return this.projectsService.update(id, access, req.user.sub, dto);
   }
 
   @Post(':id/members')
   async assignMember(
-    @Param('id', ParseIntPipe) id: number,
-    @Body('userId', ParseIntPipe) targetUserId: number,
-    @Body('role') role: string | undefined,
-    @Req() req: any,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: AssignProjectMemberDto,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const project = await this.projectsService.findOne(id);
-    if (project?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, project.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('projects:assign')) {
-        throw new ForbiddenException('You do not have permission to assign members to this project');
-      }
-    }
-    return this.projectsService.assignMember(id, targetUserId, role);
+    const { access } = await this.projectsService.getProjectAccess(
+      id,
+      req.user.sub,
+      'projects:assign',
+    );
+    return this.projectsService.assignMember(
+      id,
+      access,
+      req.user.sub,
+      dto.userId,
+      dto.role?.trim() || 'member',
+    );
   }
 
   @Delete(':id/members/:userId')
   async removeMember(
-    @Param('id', ParseIntPipe) id: number,
-    @Param('userId', ParseIntPipe) targetUserId: number,
-    @Req() req: any,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('userId', ParseIdPipe) targetUserId: number,
+    @Req() req: AuthenticatedRequest,
   ) {
-    const userId = req.user.sub;
-    const project = await this.projectsService.findOne(id);
-    if (project?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, project.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('projects:assign')) {
-        throw new ForbiddenException('You do not have permission to remove members from this project');
-      }
-    }
+    await this.projectsService.getProjectAccess(
+      id,
+      req.user.sub,
+      'projects:assign',
+    );
     return this.projectsService.removeMember(id, targetUserId);
   }
 
   @Delete(':id')
-  async remove(@Param('id', ParseIntPipe) id: number, @Req() req: any) {
-    const userId = req.user.sub;
-    const project = await this.projectsService.findOne(id);
-    if (project?.workspaceId) {
-      const auth = await this.workspacesService.getUserPermissionsInWorkspace(userId, project.workspaceId);
-      if (!auth.isOwner && !auth.permissions.includes('projects:delete')) {
-        throw new ForbiddenException('You do not have permission to delete this project');
-      }
-    }
-    return this.projectsService.remove(id);
+  async remove(
+    @Param('id', ParseIdPipe) id: number,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    const { access } = await this.projectsService.getProjectAccess(
+      id,
+      req.user.sub,
+      'projects:delete',
+    );
+    return this.projectsService.remove(id, access.id);
   }
 }

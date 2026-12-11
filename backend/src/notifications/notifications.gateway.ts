@@ -2,59 +2,49 @@ import {
   WebSocketGateway,
   WebSocketServer,
   OnGatewayConnection,
-  OnGatewayDisconnect,
+  OnGatewayInit,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
 import { JwtService } from '@nestjs/jwt';
+import { DatabaseService } from '../database/database.service.js';
+import { RealtimeService, sessionRoom, userRoom } from '../common/realtime.js';
+import { corsOrigin } from '../config/cors.js';
+import {
+  AuthenticatedSocketData,
+  createSocketAuthMiddleware,
+} from '../chat/socket-auth.js';
 
-@WebSocketGateway({
-  cors: {
-    origin: '*',
-  },
-})
-export class NotificationsGateway implements OnGatewayConnection, OnGatewayDisconnect {
+@WebSocketGateway({ cors: { origin: corsOrigin, credentials: true } })
+export class NotificationsGateway
+  implements OnGatewayInit, OnGatewayConnection
+{
   @WebSocketServer()
   server: Server;
 
-  constructor(private readonly jwtService: JwtService) {}
+  constructor(
+    private readonly jwtService: JwtService,
+    private readonly dbService: DatabaseService,
+    private readonly realtime: RealtimeService,
+  ) {}
+
+  afterInit(server: Server) {
+    const authenticate = createSocketAuthMiddleware(
+      this.jwtService,
+      this.dbService,
+    );
+    server.use((socket, next) => void authenticate(socket, next));
+  }
 
   async handleConnection(client: Socket) {
-    try {
-      // Extract token from auth payload, authorization header, or query parameters
-      const token = client.handshake.auth?.token || 
-                    client.handshake.headers?.authorization?.split(' ')[1] || 
-                    client.handshake.query?.token;
-                    
-      if (!token) {
-        client.disconnect();
-        return;
-      }
-      
-      if (!process.env.JWT_SECRET) {
-        throw new Error('JWT_SECRET environment variable is required');
-      }
-
-      // Verify JWT
-      const payload = await this.jwtService.verifyAsync(token, {
-        secret: process.env.JWT_SECRET
-      });
-      
-      // Trust the user ID from the token payload (usually in 'sub' property based on auth.service.ts)
-      const userId = payload.sub;
-      if (userId) {
-        client.join(`user_${userId}`);
-      }
-    } catch (error) {
-      // Invalid token
+    const { userId, sessionId } = client.data as AuthenticatedSocketData;
+    if (!userId || !sessionId) {
       client.disconnect();
+      return;
     }
+    await client.join([userRoom(userId), sessionRoom(sessionId)]);
   }
 
-  handleDisconnect(client: Socket) {
-    // Optional: add disconnect logic if needed
-  }
-
-  sendNotificationToUser(userId: number, notification: any) {
-    this.server.to(`user_${userId}`).emit('new_notification', notification);
+  sendNotificationToUser(userId: number, notification: unknown) {
+    this.realtime.emitToUsers([userId], 'new_notification', notification);
   }
 }

@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import {
   X,
-  Play,
   Link2,
   List as ListIcon,
   RefreshCw,
@@ -9,10 +8,8 @@ import {
   Sparkles,
   ArrowLeft,
   ArrowRight,
-  ExternalLink,
   Home,
   FolderKanban,
-  Users,
   CheckCircle2,
   Kanban,
   Building2,
@@ -25,8 +22,9 @@ import {
 } from 'lucide-react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { channelTemplates, ChannelTemplate, templateCategories } from '../../lib/templateConfig';
-import { API_URL } from '@/lib/apis';
+import { ChannelTemplate, templateCategories } from '../../lib/templateConfig';
+import { API_URL, getAuthHeaders } from '@/lib/apis';
+import { useTemplates } from '@/lib/useTemplates';
 import EmptyBoardState from '../boards/EmptyBoardState';
 
 interface TemplateModalProps {
@@ -50,14 +48,11 @@ export default function TemplateModal({
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(initialTemplateId || null);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
-  const [dynamicTemplates, setDynamicTemplates] = useState<ChannelTemplate[]>(channelTemplates);
+  const dynamicTemplates = useTemplates();
   const [dynamicCategories, setDynamicCategories] = useState(templateCategories);
+  const [boards, setBoards] = useState<{ id: number; title: string; bgGradient?: string | null }[]>([]);
 
   useEffect(() => {
-    fetch(`${API_URL}/admin/templates`)
-      .then(res => res.ok ? res.json() : null)
-      .then(data => { if (Array.isArray(data) && data.length > 0) setDynamicTemplates(data); })
-      .catch(() => {});
     fetch(`${API_URL}/admin/categories`)
       .then(res => res.ok ? res.json() : null)
       .then(data => { if (Array.isArray(data) && data.length > 0) setDynamicCategories(data); })
@@ -65,11 +60,21 @@ export default function TemplateModal({
   }, []);
 
   useEffect(() => {
+    if (!isOpen || activeSection !== 'boards') return;
+    fetch(`${API_URL}/boards`, { headers: getAuthHeaders() })
+      .then(res => (res.ok ? res.json() : []))
+      .then(data => setBoards(Array.isArray(data) ? data : []))
+      .catch(() => setBoards([]));
+  }, [isOpen, activeSection]);
+
+  const [previousOpening, setPreviousOpening] = useState({ isOpen, initialTemplateId });
+  if (previousOpening.isOpen !== isOpen || previousOpening.initialTemplateId !== initialTemplateId) {
+    setPreviousOpening({ isOpen, initialTemplateId });
     if (isOpen && initialTemplateId) {
       setSelectedTemplateId(initialTemplateId);
-      setView('detail');
+      setView("detail");
     }
-  }, [isOpen, initialTemplateId]);
+  }
 
   const selectedTemplate = dynamicTemplates.find(t => t.id === selectedTemplateId) || dynamicTemplates[0];
 
@@ -231,14 +236,6 @@ export default function TemplateModal({
                 )}
               </div>
 
-              <div className="pt-3 border-t border-gray-200/60 text-[11px] text-gray-400 px-2 flex items-center justify-between">
-                <span className="font-semibold text-gray-600 flex items-center gap-1.5">
-                  <Sparkles size={12} className="text-indigo-600" /> Quick Add
-                </span>
-                <span className="text-[10px] bg-indigo-50 text-indigo-700 font-bold px-1.5 py-0.5 rounded">
-                  v2.0
-                </span>
-              </div>
             </div>
 
             {/* Modal Main Content */}
@@ -248,6 +245,23 @@ export default function TemplateModal({
                   <div className="flex items-center justify-between mb-6">
                     <h2 className="text-lg font-bold text-gray-900">Your Current Boards</h2>
                   </div>
+                  {boards.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {boards.map(b => (
+                        <button
+                          key={b.id}
+                          onClick={() => {
+                            onClose();
+                            router.push(`/boards?id=${b.id}`);
+                          }}
+                          className="flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-3 text-left hover:border-indigo-300 hover:shadow-sm"
+                        >
+                          <span className={`h-8 w-8 shrink-0 rounded-lg bg-gradient-to-tr ${b.bgGradient || 'from-indigo-600 to-purple-600'}`} />
+                          <span className="truncate text-sm font-bold text-gray-900">{b.title}</span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
                   <div className="flex-1">
                     <EmptyBoardState
                       onCreateBoard={() => {
@@ -256,6 +270,7 @@ export default function TemplateModal({
                       }}
                     />
                   </div>
+                  )}
                 </div>
               ) : (
                 <div className="max-w-4xl mx-auto space-y-6">
@@ -379,12 +394,7 @@ export default function TemplateModal({
                               </p>
 
                               {/* Card Footer */}
-                              <div className="flex items-center justify-between text-xs text-gray-500 pt-2.5 mt-auto border-t border-gray-100">
-                                <div className="flex items-center text-[11px] font-medium text-gray-400">
-                                  <Users size={12} className="mr-1" />
-                                  <span>{template.uses}</span>
-                                </div>
-
+                              <div className="flex items-center justify-end text-xs text-gray-500 pt-2.5 mt-auto border-t border-gray-100">
                                 <div className="flex items-center gap-1.5">
                                   <button
                                     onClick={() => {
@@ -439,7 +449,7 @@ export default function TemplateModal({
                 }}
               />
 
-              <div className="p-5 relative z-10 flex items-center justify-between">
+              <div className="p-5 pr-16 relative z-10 flex flex-wrap items-center justify-between gap-2">
                 <button
                   onClick={() => setView('gallery')}
                   className="bg-white/20 hover:bg-white/30 text-white rounded-xl px-3 py-1.5 transition-colors flex items-center gap-1.5 text-xs font-bold backdrop-blur-md"
@@ -467,8 +477,6 @@ export default function TemplateModal({
                   <span className="bg-white/20 px-2 py-0.5 rounded-md backdrop-blur-md capitalize">
                     {selectedTemplate.category}
                   </span>
-                  <span>•</span>
-                  <span>{selectedTemplate.uses} active teams</span>
                 </div>
                 <h1 className="text-2xl sm:text-3xl font-black text-white tracking-tight">
                   {selectedTemplate.name}
@@ -502,26 +510,11 @@ export default function TemplateModal({
                     {/* Left: Video / Graphic Preview */}
                     <div className="w-full md:w-1/2 shrink-0">
                       <div className="rounded-xl overflow-hidden shadow-xs border border-gray-200 relative group cursor-pointer aspect-video bg-gray-50 flex items-center justify-center">
-                        {selectedTemplate.videoPlaceholder ? (
-                          <Image
-                            src={selectedTemplate.videoPlaceholder}
-                            alt="Video"
-                            fill
-                            className="object-cover"
-                          />
-                        ) : (
-                          <div className={`w-full h-full bg-gradient-to-br ${selectedTemplate.bannerGradient || 'from-indigo-600 to-purple-600'} flex items-center justify-center p-6 text-white text-center`}>
-                            <div>
-                              <Layout size={36} className="mx-auto mb-2 opacity-80" />
-                              <span className="font-bold text-sm block">{selectedTemplate.name}</span>
-                              <span className="text-xs opacity-75">{selectedTemplate.defaultTab} View</span>
-                            </div>
-                          </div>
-                        )}
-                        {/* Play button */}
-                        <div className="absolute inset-0 bg-black/20 flex items-center justify-center group-hover:bg-black/30 transition-colors">
-                          <div className="w-12 h-12 bg-indigo-600 rounded-full flex items-center justify-center text-white shadow-lg transform group-hover:scale-110 transition-transform">
-                            <Play size={18} fill="currentColor" className="ml-0.5" />
+                        <div className={`w-full h-full bg-gradient-to-br ${selectedTemplate.bannerGradient || 'from-indigo-600 to-purple-600'} flex items-center justify-center p-6 text-white text-center`}>
+                          <div>
+                            <Layout size={36} className="mx-auto mb-2 opacity-80" />
+                            <span className="font-bold text-sm block">{selectedTemplate.name}</span>
+                            <span className="text-xs opacity-75">{selectedTemplate.defaultTab} View</span>
                           </div>
                         </div>
                       </div>
@@ -556,7 +549,7 @@ export default function TemplateModal({
                       ) : (
                         <div className="text-center py-6 text-gray-400 text-xs">
                           <CheckCircle2 size={24} className="mx-auto mb-2 text-emerald-500" />
-                          <span>Includes default automated checklist and cards.</span>
+                          <span>This template has no setup steps.</span>
                         </div>
                       )}
                     </div>
@@ -576,9 +569,9 @@ export default function TemplateModal({
                           Tabs: {selectedTemplate.customTabs.map(t => t.name).join(' & ')}
                         </span>
                       )}
-                      {selectedTemplate.starterTasks && (
+                      {(selectedTemplate.templateConfig?.columns?.length ?? 0) > 0 && (
                         <span className="px-2.5 py-1 rounded-lg bg-white font-bold text-amber-700 shadow-2xs border border-amber-100/80">
-                          {selectedTemplate.starterTasks.length} Pre-configured Tasks
+                          {selectedTemplate.templateConfig.columns?.length} board columns
                         </span>
                       )}
                       {selectedTemplate.badge && (

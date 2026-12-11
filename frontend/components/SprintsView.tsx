@@ -1,75 +1,62 @@
 "use client";
 
 import { useState, useEffect, useCallback } from "react";
-import {
-  Search,
-  Plus,
-  Filter,
-  MoreHorizontal,
-  Play,
-  CheckCircle2,
-  Zap,
-  LayoutGrid,
-  List as ListIcon,
-  AlertCircle,
-  Clock,
-  X,
-  Calendar as CalendarIcon,
-  Target,
-  ArrowRight,
-  ChevronDown,
-  Layers,
-  Sparkles,
-  Bookmark,
-} from "lucide-react";
+import { Plus, Play, CheckCircle2, Zap, LayoutGrid, List as ListIcon, X } from "lucide-react";
 import Avatar from "./Avatar";
-import { API_URL, getAuthHeaders, getActiveWorkspaceId } from "@/lib/apis";
+import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
+import ErrorState from "./ErrorState";
+import { useWorkspaceTaskChanges } from "@/lib/workspaceTaskChanges";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { toast } from "@/lib/toast";
+import { TASK_STATUSES, TaskRecord, TaskStatus, normalizeTaskStatus, updateTaskStatus } from "@/lib/tasks";
+import { toDateInputValue } from "./meetings/MeetingFormModal";
 import CardDetailModal from "./boards/CardDetailModal";
-import { motion, AnimatePresence } from "framer-motion";
 
-function normalizeStatus(status?: string): string {
-  if (!status) return "todo";
-  const s = status.toLowerCase().trim();
-  if (s === "inprogress" || s === "in_progress" || s === "in-progress") return "in_progress";
-  if (s === "done" || s === "completed") return "completed";
-  if (s === "review" || s === "in_review") return "review";
-  return "todo";
-}
+type SprintRecord = {
+  id: number;
+  name: string;
+  status: string;
+  goal?: string | null;
+  startDate?: string | null;
+  endDate?: string | null;
+  completedPoints: number;
+  totalPoints: number;
+};
+type SprintTask = TaskRecord & { sprintId?: number | null; storyPoints?: number | null; issueType?: string | null };
 
-const columns = [
-  { key: "todo", title: "To Do", bg: "bg-gray-50", accent: "bg-gray-400" },
-  { key: "in_progress", title: "In Progress", bg: "bg-blue-50", accent: "bg-blue-500" },
-  { key: "review", title: "In Review", bg: "bg-amber-50", accent: "bg-amber-500" },
-  { key: "completed", title: "Done", bg: "bg-emerald-50", accent: "bg-emerald-500" },
-];
+const columns = TASK_STATUSES.map((s) => ({ key: s.id, title: s.label, accent: s.dotClass }));
+
+/** Sprint dates are calendar dates stored at UTC midnight. */
+const formatSprintDate = (iso?: string | null) =>
+  iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }) : null;
+
+const points = (t: { storyPoints?: number | null }) => t.storyPoints ?? 0;
 
 export default function SprintsView() {
   const { currentWorkspace, can } = useWorkspace();
-  const canManageSprints = Boolean(currentWorkspace?.isOwner) || can("sprints:manage");
-  const canCreateTask = Boolean(currentWorkspace?.isOwner) || can("tasks:create");
+  const canManageSprints = can("sprints:manage");
+  const canCreateTask = can("tasks:create");
+  const canMoveTasks = can("tasks:edit_all") || can("tasks:edit_assigned");
+  const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
 
-  const [sprints, setSprints] = useState<any[]>([]);
+  const [sprints, setSprints] = useState<SprintRecord[]>([]);
   const [activeSprintId, setActiveSprintId] = useState<string>("");
-  const [workspaceTasks, setWorkspaceTasks] = useState<any[]>([]);
-  const [backlogTasks, setBacklogTasks] = useState<any[]>([]);
+  const [workspaceTasks, setWorkspaceTasks] = useState<SprintTask[]>([]);
+  const [backlogTasks, setBacklogTasks] = useState<SprintTask[]>([]);
   const [activeTab, setActiveTab] = useState<"board" | "backlog">("board");
 
   // Modals
   const [isCreateSprintModalOpen, setIsCreateSprintModalOpen] = useState(false);
   const [isStartSprintModalOpen, setIsStartSprintModalOpen] = useState(false);
   const [isCompleteSprintModalOpen, setIsCompleteSprintModalOpen] = useState(false);
-  const [sprintToStart, setSprintToStart] = useState<any>(null);
+  const [sprintToStart, setSprintToStart] = useState<SprintRecord | null>(null);
 
   // Forms
   const [newSprintName, setNewSprintName] = useState("");
   const [newSprintGoal, setNewSprintGoal] = useState("");
   const [startSprintGoal, setStartSprintGoal] = useState("");
-  const [startSprintDuration, setStartSprintDuration] = useState("2 weeks");
-  const [startSprintStartDate, setStartSprintStartDate] = useState(new Date().toISOString().split("T")[0]);
-  const [startSprintEndDate, setStartSprintEndDate] = useState(
-    new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString().split("T")[0]
-  );
+  const [startSprintStartDate, setStartSprintStartDate] = useState(() => toDateInputValue(new Date()));
+  const [startSprintEndDate, setStartSprintEndDate] = useState(() => toDateInputValue(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)));
   const [completeSprintRollover, setCompleteSprintRollover] = useState<string>("backlog");
 
   // Quick Issue Creation
@@ -82,56 +69,67 @@ export default function SprintsView() {
 
   // Team members
   const [teamMembers, setTeamMembers] = useState<{ id: number; name: string; avatar?: string; email: string }[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   const loadSprintsAndTasks = useCallback(async () => {
-    const wsId = currentWorkspace?.id || getActiveWorkspaceId();
+    const wsId = currentWorkspace?.id;
     if (!wsId) return;
-    const headers = getAuthHeaders({ "x-workspace-id": String(wsId) });
+    const headers = getAuthHeaders();
 
-    try {
-      const [membersRes, sprintsRes, tasksRes, backlogRes] = await Promise.all([
+    return Promise.all([
         fetch(`${API_URL}/workspaces/${wsId}/members`, { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch(`${API_URL}/sprints?workspaceId=${wsId}`, { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch(`${API_URL}/tasks?workspaceId=${wsId}`, { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch(`${API_URL}/sprints/backlog?workspaceId=${wsId}`, { headers }).then((r) => (r.ok ? r.json() : [])),
-      ]);
-
-      const normalizedMembers = Array.isArray(membersRes)
-        ? membersRes.map((m: any) => ({
-            id: m.userId || m.id,
-            name: m.name,
-            avatar: m.avatar,
-            email: m.email,
-          }))
-        : [];
-      setTeamMembers(normalizedMembers);
-
-      if (Array.isArray(sprintsRes)) {
-        setSprints(sprintsRes);
-        // Find active sprint, or fallback to first planned sprint
-        const active = sprintsRes.find((s: any) => s.status === "active") || sprintsRes[0];
-        if (active) {
-          setActiveSprintId(String(active.id));
-        } else {
-          setActiveSprintId("");
+        fetch(`${API_URL}/sprints`, { headers }),
+        fetch(`${API_URL}/tasks`, { headers }).then((r) => (r.ok ? r.json() : [])),
+        fetch(`${API_URL}/sprints/backlog`, { headers }).then((r) => (r.ok ? r.json() : [])),
+      ])
+      .then(async ([membersRes, sprintsResponse, tasksRes, backlogRes]) => {
+        // Without the sprint list the page would wrongly say there are no sprints.
+        if (!sprintsResponse.ok) {
+          setLoadError(await readApiError(sprintsResponse, "Sprints could not be loaded."));
+          return;
         }
-      }
+        const sprintsRes = await sprintsResponse.json();
+        setLoadError(null);
 
-      if (Array.isArray(tasksRes)) {
-        setWorkspaceTasks(tasksRes);
-      }
+        const normalizedMembers = Array.isArray(membersRes)
+          ? membersRes.map((m: { id?: number; userId: number; name: string; avatar?: string; email: string }) => ({
+              id: m.userId ?? m.id,
+              name: m.name,
+              avatar: m.avatar,
+              email: m.email,
+            }))
+          : [];
+        setTeamMembers(normalizedMembers);
 
-      if (Array.isArray(backlogRes)) {
-        setBacklogTasks(backlogRes);
-      }
-    } catch (e) {
-      console.error("Failed to load sprints and tasks:", e);
-    }
+        if (Array.isArray(sprintsRes)) {
+          setSprints(sprintsRes);
+          // Keep the sprint the user is looking at; otherwise show the running sprint, or the next planned one.
+          setActiveSprintId((current) => {
+            if (current && sprintsRes.some((s: SprintRecord) => String(s.id) === current)) return current;
+            const preferred =
+              sprintsRes.find((s: SprintRecord) => s.status === "active") ?? sprintsRes.find((s: SprintRecord) => s.status === "planned");
+            return preferred ? String(preferred.id) : "";
+          });
+        }
+
+        if (Array.isArray(tasksRes)) {
+          setWorkspaceTasks(tasksRes);
+        }
+
+        if (Array.isArray(backlogRes)) {
+          setBacklogTasks(backlogRes);
+        }
+      })
+      .catch((e) => {
+        console.error("Failed to load sprints and tasks:", e);
+        setLoadError(NETWORK_ERROR_MESSAGE);
+      });
   }, [currentWorkspace?.id]);
 
   useEffect(() => {
     loadSprintsAndTasks();
   }, [loadSprintsAndTasks]);
+  useWorkspaceTaskChanges(currentWorkspace?.id, loadSprintsAndTasks);
 
   const activeSprint = sprints.find((s) => String(s.id) === activeSprintId);
 
@@ -141,7 +139,7 @@ export default function SprintsView() {
   );
 
   const boardColumns = columns.map((col) => {
-    const tasks = activeSprintTasks.filter((t) => normalizeStatus(t.status) === col.key);
+    const tasks = activeSprintTasks.filter((t) => normalizeTaskStatus(t.status) === col.key);
     return {
       ...col,
       tasks,
@@ -152,24 +150,27 @@ export default function SprintsView() {
     e.preventDefault();
     if (!newSprintName.trim()) return;
     try {
-      const wsId = currentWorkspace?.id || getActiveWorkspaceId();
       const res = await fetch(`${API_URL}/sprints`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           name: newSprintName.trim(),
           goal: newSprintGoal.trim() || undefined,
-          workspaceId: wsId ? Number(wsId) : undefined,
         }),
       });
-      if (res.ok) {
-        setIsCreateSprintModalOpen(false);
-        setNewSprintName("");
-        setNewSprintGoal("");
-        loadSprintsAndTasks();
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The sprint could not be created"));
+        return;
       }
+      const created = await res.json();
+      setIsCreateSprintModalOpen(false);
+      setNewSprintName("");
+      setNewSprintGoal("");
+      setActiveSprintId(String(created.id));
+      loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
+      toast.error("The sprint could not be created");
     }
   };
 
@@ -183,17 +184,21 @@ export default function SprintsView() {
         body: JSON.stringify({
           startDate: startSprintStartDate,
           endDate: startSprintEndDate,
-          goal: startSprintGoal.trim() || sprintToStart.goal,
+          goal: startSprintGoal.trim(),
         }),
       });
-      if (res.ok) {
-        setIsStartSprintModalOpen(false);
-        setSprintToStart(null);
-        setActiveTab("board");
-        loadSprintsAndTasks();
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The sprint could not be started"));
+        return;
       }
+      setIsStartSprintModalOpen(false);
+      setActiveSprintId(String(sprintToStart.id));
+      setSprintToStart(null);
+      setActiveTab("board");
+      loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
+      toast.error("The sprint could not be started");
     }
   };
 
@@ -209,27 +214,47 @@ export default function SprintsView() {
           rolloverToSprintId: rolloverTarget,
         }),
       });
-      if (res.ok) {
-        setIsCompleteSprintModalOpen(false);
-        loadSprintsAndTasks();
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The sprint could not be completed"));
+        return;
       }
+      setIsCompleteSprintModalOpen(false);
+      toast.success(`${activeSprint.name} completed`);
+      setActiveSprintId("");
+      loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
+      toast.error("The sprint could not be completed");
     }
   };
 
   const handleAssignTaskToSprint = async (taskId: number, sprintId: number | null) => {
     try {
-      await fetch(`${API_URL}/sprints/${sprintId || 0}/tasks`, {
+      // Sprint 0 means "move back to the backlog".
+      const res = await fetch(`${API_URL}/sprints/${sprintId || 0}/tasks`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({
-          taskIds: [taskId],
-        }),
+        body: JSON.stringify({ taskIds: [taskId] }),
       });
+      if (!res.ok) toast.error(await readApiError(res, "The issue could not be moved"));
       loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
+      toast.error("The issue could not be moved");
+    }
+  };
+
+  const moveTaskToStatus = async (taskId: number, status: TaskStatus) => {
+    const task = workspaceTasks.find((t) => t.id === taskId);
+    if (!task || normalizeTaskStatus(task.status) === status) return;
+    const previous = task.status;
+    setWorkspaceTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status } : t)));
+    const failure = await updateTaskStatus(taskId, status);
+    if (failure) {
+      setWorkspaceTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: previous } : t)));
+      toast.error(failure);
+    } else {
+      loadSprintsAndTasks();
     }
   };
 
@@ -239,23 +264,25 @@ export default function SprintsView() {
       return;
     }
     try {
-      const wsId = currentWorkspace?.id || getActiveWorkspaceId();
-      await fetch(`${API_URL}/tasks`, {
+      const res = await fetch(`${API_URL}/tasks`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           title: quickTitle.trim(),
           sprintId: targetSprintId || undefined,
-          workspaceId: wsId ? Number(wsId) : undefined,
           issueType: "story",
-          storyPoints: 3,
         }),
       });
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The issue could not be created"));
+        return;
+      }
       setQuickTitle("");
       setQuickSprintTarget(null);
       loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
+      toast.error("The issue could not be created");
     }
   };
 
@@ -269,8 +296,8 @@ export default function SprintsView() {
               <Zap size={18} />
             </div>
             <div>
-              <h2 className="text-base font-black text-gray-900 tracking-tight">Agile Sprints</h2>
-              <p className="text-[11px] text-gray-400 font-medium">Jira-style sprint lifecycles & backlog management</p>
+              <h2 className="text-base font-black text-gray-900 tracking-tight">Sprints</h2>
+              <p className="text-[11px] text-gray-400 font-medium">Plan sprints and manage the backlog</p>
             </div>
           </div>
 
@@ -282,7 +309,7 @@ export default function SprintsView() {
                 activeTab === "board" ? "bg-white text-gray-900 shadow-xs" : "text-gray-500 hover:text-gray-900"
               }`}
             >
-              <LayoutGrid size={13} /> Active Sprint Board
+              <LayoutGrid size={13} /> Sprint Board
             </button>
             <button
               onClick={() => setActiveTab("backlog")}
@@ -318,13 +345,28 @@ export default function SprintsView() {
       </div>
 
       {/* View Mode 1: Active Sprint Board */}
-      {activeTab === "board" && (
+      {loadError && (
+        <ErrorState message={loadError} onRetry={loadSprintsAndTasks} className="flex-1 rounded-2xl border border-gray-200/80" />
+      )}
+
+      {!loadError && activeTab === "board" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Active Sprint Summary Banner */}
+          {/* Sprint Summary Banner */}
           {activeSprint ? (
-            <div className="flex items-center justify-between bg-indigo-50/50 border border-indigo-100/80 rounded-2xl px-4 py-2.5 mb-4 shrink-0">
-              <div className="flex items-center gap-3">
-                <span className="text-xs font-extrabold text-indigo-900">{activeSprint.name}</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/50 border border-indigo-100/80 rounded-2xl px-4 py-2.5 mb-4 shrink-0">
+              <div className="flex flex-wrap items-center gap-3">
+                <select
+                  value={activeSprintId}
+                  onChange={(e) => setActiveSprintId(e.target.value)}
+                  aria-label="Sprint"
+                  className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-extrabold text-indigo-900"
+                >
+                  {sprints.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} ({s.status})
+                    </option>
+                  ))}
+                </select>
                 <span
                   className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
                     activeSprint.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-gray-100 text-gray-600"
@@ -340,14 +382,20 @@ export default function SprintsView() {
               </div>
 
               <div className="flex items-center gap-3 text-xs font-semibold text-gray-500">
-                <span>Total Points: {activeSprint.totalPoints || 0}</span>
-                <span>Completed: {activeSprint.completedPoints || 0}</span>
+                {(activeSprint.startDate || activeSprint.endDate) && (
+                  <span>
+                    {formatSprintDate(activeSprint.startDate) ?? "?"} – {formatSprintDate(activeSprint.endDate) ?? "?"}
+                  </span>
+                )}
+                <span>Points: {activeSprint.completedPoints || 0} / {activeSprint.totalPoints || 0} done</span>
               </div>
             </div>
           ) : (
             <div className="p-8 text-center bg-gray-50 rounded-2xl border border-gray-100 mb-4">
-              <p className="text-sm font-bold text-gray-600">No active sprint running.</p>
-              <p className="text-xs text-gray-400 mt-1">Switch to the Backlog tab to start a sprint or create new issues.</p>
+              <p className="text-sm font-bold text-gray-600">No sprint selected.</p>
+              <p className="text-xs text-gray-400 mt-1">
+                {sprints.length > 0 ? "Open the Backlog tab to start a planned sprint." : "Create a sprint to plan your next iteration."}
+              </p>
             </div>
           )}
 
@@ -356,7 +404,15 @@ export default function SprintsView() {
             {boardColumns.map((col) => (
               <div
                 key={col.key}
-                className="bg-gray-50/80 rounded-2xl p-3 border border-gray-100 flex flex-col justify-between min-h-0"
+                onDragOver={(e) => {
+                  if (draggedTaskId !== null) e.preventDefault();
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (draggedTaskId !== null) moveTaskToStatus(draggedTaskId, col.key);
+                  setDraggedTaskId(null);
+                }}
+                className="bg-gray-50/80 rounded-2xl p-3 border border-gray-100 flex flex-col justify-between min-h-[200px] lg:min-h-0"
               >
                 {/* Column Header */}
                 <div className="flex items-center justify-between px-1 mb-2.5 shrink-0">
@@ -371,9 +427,12 @@ export default function SprintsView() {
 
                 {/* Cards */}
                 <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1">
-                  {col.tasks.map((task: any) => (
+                  {col.tasks.map((task) => (
                     <div
                       key={task.id}
+                      draggable={canMoveTasks}
+                      onDragStart={() => setDraggedTaskId(task.id)}
+                      onDragEnd={() => setDraggedTaskId(null)}
                       onClick={() => {
                         setSelectedTaskId(task.id);
                         setIsCardModalOpen(true);
@@ -392,7 +451,7 @@ export default function SprintsView() {
                         >
                           {task.issueType || "story"}
                         </span>
-                        {task.storyPoints !== undefined && (
+                        {task.storyPoints != null && (
                           <span className="text-[9px] font-bold text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded">
                             {task.storyPoints} pts
                           </span>
@@ -406,9 +465,9 @@ export default function SprintsView() {
                       <div className="flex items-center justify-between pt-1 border-t border-gray-50 text-[10px] text-gray-400">
                         <span>#{task.id}</span>
                         {task.assigneeName && (
-                          <div className="w-5 h-5 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-[9px]">
-                            {task.assigneeName.slice(0, 2).toUpperCase()}
-                          </div>
+                          <span title={task.assigneeName}>
+                            <Avatar name={task.assigneeName} avatar={task.assigneeAvatar ?? undefined} size={20} />
+                          </span>
                         )}
                       </div>
                     </div>
@@ -421,15 +480,12 @@ export default function SprintsView() {
       )}
 
       {/* View Mode 2: Jira Backlog View */}
-      {activeTab === "backlog" && (
+      {!loadError && activeTab === "backlog" && (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-6 pr-1">
           {/* Sprints List (Planned & Active Sprints) */}
           {sprints.map((sprint) => {
             const sprintTasks = workspaceTasks.filter((t) => t.sprintId === sprint.id);
-            const sprintPoints = sprintTasks.reduce(
-              (acc, t) => acc + (t.storyPoints || t.estimatedHours || 0),
-              0
-            );
+            const sprintPoints = sprintTasks.reduce((acc, t) => acc + points(t), 0);
 
             return (
               <div key={sprint.id} className="bg-white border border-gray-200/90 rounded-2xl p-4 shadow-2xs space-y-3">
@@ -513,9 +569,9 @@ export default function SprintsView() {
                           {t.storyPoints || 0} pts
                         </span>
                         {t.assigneeName && (
-                          <div className="w-5 h-5 rounded-full bg-indigo-100 text-indigo-700 font-bold flex items-center justify-center text-[9px]">
-                            {t.assigneeName.slice(0, 2).toUpperCase()}
-                          </div>
+                          <span title={t.assigneeName}>
+                            <Avatar name={t.assigneeName} avatar={t.assigneeAvatar ?? undefined} size={20} />
+                          </span>
                         )}
                       </div>
                     </div>
@@ -568,7 +624,7 @@ export default function SprintsView() {
                 <h3 className="text-sm font-extrabold text-gray-900">Backlog</h3>
                 <span className="text-xs font-bold text-gray-400">
                   ({backlogTasks.length} issues ·{" "}
-                  {backlogTasks.reduce((acc, t) => acc + (t.storyPoints || t.estimatedHours || 0), 0)} points)
+                  {backlogTasks.reduce((acc, t) => acc + points(t), 0)} points)
                 </span>
               </div>
             </div>
@@ -616,11 +672,13 @@ export default function SprintsView() {
                         <option value="" disabled>
                           Move to Sprint...
                         </option>
-                        {sprints.map((s) => (
-                          <option key={s.id} value={s.id}>
-                            {s.name}
-                          </option>
-                        ))}
+                        {sprints
+                          .filter((s) => s.status !== "completed")
+                          .map((s) => (
+                            <option key={s.id} value={s.id}>
+                              {s.name}
+                            </option>
+                          ))}
                       </select>
                     )}
 
@@ -819,9 +877,9 @@ export default function SprintsView() {
 
             <p className="text-xs text-gray-600 leading-relaxed">
               This sprint contains{" "}
-              <strong>{activeSprintTasks.filter((t) => normalizeStatus(t.status) === "completed").length}</strong> completed
+              <strong>{activeSprintTasks.filter((t) => normalizeTaskStatus(t.status) === "done").length}</strong> completed
               issues and{" "}
-              <strong>{activeSprintTasks.filter((t) => normalizeStatus(t.status) !== "completed").length}</strong> open
+              <strong>{activeSprintTasks.filter((t) => normalizeTaskStatus(t.status) !== "done").length}</strong> open
               issues.
             </p>
 

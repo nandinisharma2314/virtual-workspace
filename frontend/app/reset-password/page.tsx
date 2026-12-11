@@ -1,15 +1,19 @@
 "use client";
 
-import { useState, Suspense, FormEvent } from "react";
+import { useState, Suspense, FormEvent, useEffect, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Lock, Eye, EyeOff, Shield, CheckCircle2, AlertCircle } from "lucide-react";
-import { API_URL } from "@/lib/apis";
+import { API_URL, readApiError } from "@/lib/apis";
 
 function ResetPasswordForm() {
   const searchParams = useSearchParams();
   const token = searchParams.get("token") || "";
+  return <ResetPasswordAttempt key={token} token={token} />;
+}
+
+function ResetPasswordAttempt({ token }: { token: string }) {
   const router = useRouter();
 
   const [showPassword, setShowPassword] = useState(false);
@@ -19,10 +23,20 @@ function ResetPasswordForm() {
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const pending = useRef(false);
+  const confirmationHeading = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (!isSuccess) return;
+    confirmationHeading.current?.focus();
+    const timer = setTimeout(() => router.replace("/login"), 3_000);
+    return () => clearTimeout(timer);
+  }, [isSuccess, router]);
 
   // Strength score based on requirements
+  const meetsMinimumLength = Array.from(password).length >= 8;
   const reqs = [
-    password.length >= 8,
+    meetsMinimumLength,
     /[A-Z]/.test(password),
     /[0-9]/.test(password),
     /[^A-Za-z0-9]/.test(password),
@@ -31,6 +45,7 @@ function ResetPasswordForm() {
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (pending.current) return;
     setError("");
 
     if (!token) {
@@ -38,8 +53,13 @@ function ResetPasswordForm() {
       return;
     }
 
-    if (password.length < 8) {
+    if (!meetsMinimumLength) {
       setError("Password must be at least 8 characters long.");
+      return;
+    }
+
+    if (new TextEncoder().encode(password).length > 72) {
+      setError("Password must be at most 72 bytes. Some characters use more than one byte.");
       return;
     }
 
@@ -48,6 +68,7 @@ function ResetPasswordForm() {
       return;
     }
 
+    pending.current = true;
     setIsLoading(true);
 
     try {
@@ -55,18 +76,19 @@ function ResetPasswordForm() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token, password }),
+        signal: AbortSignal.timeout(20_000),
       });
 
       if (res.ok) {
         setIsSuccess(true);
-        setTimeout(() => router.push("/login"), 3000);
+
       } else {
-        const data = await res.json();
-        setError(data.message || "Failed to reset password. The link may have expired.");
+        setError(await readApiError(res, "Failed to reset password. The link may have expired."));
       }
     } catch {
       setError("Network error occurred. Please check your connection.");
     } finally {
+      pending.current = false;
       setIsLoading(false);
     }
   };
@@ -153,8 +175,8 @@ function ResetPasswordForm() {
                   <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200/80 text-emerald-600 flex items-center justify-center mx-auto shadow-md shadow-emerald-500/10">
                     <CheckCircle2 className="w-7 h-7" />
                   </div>
-                  <div className="space-y-1.5">
-                    <h2 className="text-xl font-bold text-slate-900 tracking-tight">
+                  <div role="status" className="space-y-1.5">
+                    <h2 ref={confirmationHeading} tabIndex={-1} className="text-xl font-bold text-slate-900 tracking-tight">
                       Password Reset!
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-500">
@@ -175,7 +197,7 @@ function ResetPasswordForm() {
                   
                   {/* Error Notification */}
                   {error && (
-                    <div className="p-3 rounded-xl bg-red-50 border border-red-200/80 text-red-600 text-xs font-medium flex items-center gap-2 shadow-sm">
+                    <div role="alert" id="reset-error" className="p-3 rounded-xl bg-red-50 border border-red-200/80 text-red-600 text-xs font-medium flex items-center gap-2 shadow-sm">
                       <AlertCircle className="w-4 h-4 shrink-0" />
                       <span>{error}</span>
                     </div>
@@ -183,7 +205,7 @@ function ResetPasswordForm() {
 
                   {/* New Password */}
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-slate-800">
+                    <label htmlFor="new-password" className="block text-xs font-semibold text-slate-800">
                       New password
                     </label>
                     <div className="relative group">
@@ -191,8 +213,13 @@ function ResetPasswordForm() {
                         <Lock className="w-4 h-4" />
                       </div>
                       <input
+                        id="new-password"
+                        name="new-password"
+                        autoComplete="new-password"
+                        aria-describedby={error ? "reset-error" : undefined}
                         type={showPassword ? "text" : "password"}
                         required
+                        readOnly={isLoading}
                         value={password}
                         onChange={(e) => {
                           setPassword(e.target.value);
@@ -203,6 +230,7 @@ function ResetPasswordForm() {
                       />
                       <button
                         type="button"
+                        aria-label={showPassword ? "Hide new password" : "Show new password"}
                         onClick={() => setShowPassword(!showPassword)}
                         className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
                       >
@@ -235,7 +263,7 @@ function ResetPasswordForm() {
 
                   {/* Confirm New Password */}
                   <div className="space-y-1.5 pt-0.5">
-                    <label className="block text-xs font-semibold text-slate-800">
+                    <label htmlFor="confirm-password" className="block text-xs font-semibold text-slate-800">
                       Confirm new password
                     </label>
                     <div className="relative group">
@@ -243,8 +271,13 @@ function ResetPasswordForm() {
                         <Lock className="w-4 h-4" />
                       </div>
                       <input
+                        id="confirm-password"
+                        name="confirm-password"
+                        autoComplete="new-password"
+                        aria-describedby={error ? "reset-error" : undefined}
                         type={showConfirmPassword ? "text" : "password"}
                         required
+                        readOnly={isLoading}
                         value={confirmPassword}
                         onChange={(e) => {
                           setConfirmPassword(e.target.value);
@@ -255,6 +288,7 @@ function ResetPasswordForm() {
                       />
                       <button
                         type="button"
+                        aria-label={showConfirmPassword ? "Hide confirmation password" : "Show confirmation password"}
                         onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                         className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-slate-400 hover:text-slate-600 transition-colors cursor-pointer"
                       >
@@ -267,9 +301,13 @@ function ResetPasswordForm() {
                   <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 flex items-start gap-3">
                     <Shield className="w-4 h-4 text-purple-600 mt-0.5 shrink-0" />
                     <p className="text-[11px] sm:text-xs text-slate-600 font-normal leading-relaxed">
-                      Use a strong password (min. 12 chars, mix of upper, lower, special, numbers).
+                      Use at least 8 characters; a mix of upper and lower case, numbers and symbols is stronger.
                     </p>
                   </div>
+
+                  <p role="status" aria-label="Password reset progress" className="sr-only">
+                    {isLoading ? "Resetting password…" : ""}
+                  </p>
 
                   {/* Submit Button Matching Mockup */}
                   <button

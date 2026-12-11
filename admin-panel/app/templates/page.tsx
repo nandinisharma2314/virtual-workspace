@@ -1,26 +1,32 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useCallback, useState, useEffect } from "react";
 import AdminTopbar from "@/components/AdminTopbar";
-import { API_URL, getAuthHeaders } from "@/lib/apis";
+import { AdminSessionChangedError, adminFetch, adminGet, readApiError, type ApiResult } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
-import {
-  FolderKanban,
-  Plus,
-  Trash2,
-  RefreshCw,
-  Sparkles,
-  Check,
-  X,
-  Loader2,
-  Layers,
-  Layout,
-  Tag,
-} from "lucide-react";
+import { FolderKanban, Plus, Trash2, RefreshCw, X, Loader2 } from "lucide-react";
+
+type TemplateColumn = { id: string; title: string };
+type StarterTemplate = {
+  id: string;
+  name: string;
+  category?: string;
+  description?: string;
+  defaultTab?: string;
+  bannerGradient?: string;
+  templateConfig?: { columns?: TemplateColumn[] };
+};
+type TemplateCategory = { id: string; name: string };
+
+const fetchTemplates = () =>
+  Promise.all([
+    adminGet<StarterTemplate[]>("/admin/templates", "The templates could not be loaded."),
+    adminGet<TemplateCategory[]>("/admin/categories", "The template categories could not be loaded."),
+  ]);
 
 export default function AdminTemplatesPage() {
-  const [templates, setTemplates] = useState<any[]>([]);
-  const [categories, setCategories] = useState<any[]>([]);
+  const [templates, setTemplates] = useState<StarterTemplate[]>([]);
+  const [categories, setCategories] = useState<TemplateCategory[]>([]);
   const [loading, setLoading] = useState(true);
 
   // Modal State
@@ -33,32 +39,30 @@ export default function AdminTemplatesPage() {
   const [columnsInput, setColumnsInput] = useState("To Do, In Progress, Review, Done");
   const [saving, setSaving] = useState(false);
 
-  const fetchTemplates = async () => {
-    try {
-      setLoading(true);
-      const [resTemplates, resCategories] = await Promise.all([
-        fetch(`${API_URL}/admin/templates`, { headers: getAuthHeaders() }),
-        fetch(`${API_URL}/admin/categories`, { headers: getAuthHeaders() }),
-      ]);
-
-      if (resTemplates.ok) {
-        const tpls = await resTemplates.json();
-        setTemplates(Array.isArray(tpls) ? tpls : []);
-      }
-      if (resCategories.ok) {
-        const cats = await resCategories.json();
-        setCategories(Array.isArray(cats) ? cats : []);
-      }
-    } catch (err) {
-      toast.error("Failed to load templates from database.");
-    } finally {
-      setLoading(false);
-    }
-  };
+  const applyTemplates = useCallback(([tpls, cats]: [ApiResult<StarterTemplate[]>, ApiResult<TemplateCategory[]>]) => {
+    if (tpls.ok) setTemplates(Array.isArray(tpls.data) ? tpls.data : []);
+    if (cats.ok) setCategories(Array.isArray(cats.data) ? cats.data : []);
+    const failed = [tpls, cats].find((r) => !r.ok);
+    if (failed && !failed.ok && failed.error) toast.error(failed.error);
+    setLoading(false);
+  }, []);
 
   useEffect(() => {
-    fetchTemplates();
-  }, []);
+    let cancelled = false;
+    void fetchTemplates().then((results) => {
+      if (!cancelled) applyTemplates(results);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [applyTemplates]);
+
+  const loadTemplates = () => fetchTemplates().then(applyTemplates);
+
+  const refresh = () => {
+    setLoading(true);
+    void loadTemplates();
+  };
 
   const handleCreateTemplate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -71,8 +75,13 @@ export default function AdminTemplatesPage() {
     try {
       const columns = columnsInput
         .split(",")
-        .map((c, i) => ({ id: `col-${i + 1}`, title: c.trim(), cards: [] }))
-        .filter((c) => c.title.length > 0);
+        .map((c) => c.trim())
+        .filter(Boolean)
+        .map((title, i) => ({ id: `col-${i + 1}`, title, cards: [] }));
+      if (columns.length === 0) {
+        toast.warning("Add at least one column.");
+        return;
+      }
 
       const payload = {
         name: name.trim(),
@@ -88,24 +97,17 @@ export default function AdminTemplatesPage() {
         },
       };
 
-      const res = await fetch(`${API_URL}/admin/templates`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          ...getAuthHeaders(),
-        },
-        body: JSON.stringify(payload),
-      });
+      const res = await adminFetch("/admin/templates", { method: "POST", body: JSON.stringify(payload) });
 
       if (res.ok) {
-        toast.success("Starter template created successfully in PostgreSQL!");
+        toast.success("Template created.");
         setIsModalOpen(false);
-        fetchTemplates();
+        void loadTemplates();
       } else {
-        const data = await res.json().catch(() => null);
-        toast.error(data?.message || "Failed to create template.");
+        toast.error(await readApiError(res, "The template could not be created."));
       }
-    } catch (err) {
+    } catch (error) {
+      if (error instanceof AdminSessionChangedError) return;
       toast.error("Network error while creating template.");
     } finally {
       setSaving(false);
@@ -115,22 +117,20 @@ export default function AdminTemplatesPage() {
   const handleDeleteTemplate = (id: string, templateName: string) => {
     confirmDialog({
       title: "Delete Starter Template",
-      message: `Are you sure you want to delete "${templateName}"? Users will no longer be able to select it when creating channels or boards.`,
+      message: `Delete "${templateName}"? It will no longer be offered when creating boards. Boards already created from it are not affected.`,
       type: "danger",
       confirmText: "Delete",
       onConfirm: async () => {
         try {
-          const res = await fetch(`${API_URL}/admin/templates/${id}`, {
-            method: "DELETE",
-            headers: getAuthHeaders(),
-          });
+          const res = await adminFetch(`/admin/templates/${encodeURIComponent(id)}`, { method: "DELETE" });
           if (res.ok) {
-            toast.success("Template deleted from database.");
-            fetchTemplates();
+            toast.success(`"${templateName}" deleted.`);
+            void loadTemplates();
           } else {
-            toast.error("Failed to delete template.");
+            toast.error(await readApiError(res, "The template could not be deleted."));
           }
-        } catch (err) {
+        } catch (error) {
+          if (error instanceof AdminSessionChangedError) return;
           toast.error("Network error while deleting template.");
         }
       },
@@ -145,13 +145,14 @@ export default function AdminTemplatesPage() {
         {/* Actions Bar */}
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-black text-gray-900">Database Templates Catalog</h2>
-            <p className="text-xs text-gray-500 font-medium">Available for all workspace users to bootstrap boards</p>
+            <h2 className="text-sm font-black text-gray-900">Templates Catalog</h2>
+            <p className="text-xs text-gray-500 font-medium">Offered to every workspace when creating a board; the columns become the board&apos;s lists</p>
           </div>
 
           <div className="flex items-center gap-3">
             <button
-              onClick={fetchTemplates}
+              onClick={refresh}
+              aria-label="Refresh"
               disabled={loading}
               className="p-2 rounded-xl bg-white border border-gray-200/80 text-gray-500 hover:text-gray-900 hover:bg-gray-50 shadow-2xs transition-colors cursor-pointer"
             >
@@ -179,7 +180,7 @@ export default function AdminTemplatesPage() {
         {loading ? (
           <div className="py-24 flex items-center justify-center text-gray-400 gap-2">
             <Loader2 className="animate-spin" size={20} />
-            <span className="text-sm font-semibold">Loading templates from PostgreSQL...</span>
+            <span className="text-sm font-semibold">Loading templates...</span>
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
@@ -207,7 +208,7 @@ export default function AdminTemplatesPage() {
                         Preconfigured Columns ({columns.length})
                       </span>
                       <div className="flex flex-wrap gap-1.5">
-                        {columns.slice(0, 4).map((col: any, idx: number) => (
+                        {columns.slice(0, 4).map((col, idx) => (
                           <span
                             key={idx}
                             className="bg-gray-100 text-gray-700 text-[10.5px] font-semibold px-2 py-0.5 rounded-md"
@@ -215,6 +216,9 @@ export default function AdminTemplatesPage() {
                             {col.title}
                           </span>
                         ))}
+                        {columns.length > 4 && (
+                          <span className="text-gray-400 text-[10.5px] font-semibold px-1 py-0.5">+{columns.length - 4} more</span>
+                        )}
                       </div>
                     </div>
 

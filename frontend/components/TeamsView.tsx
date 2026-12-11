@@ -29,10 +29,57 @@ const departmentOf = (m: Member) => m.department?.trim() || NO_DEPARTMENT;
 const roleTitle = (m: Member) => m.customRoleLabel || m.roleName || "Member";
 
 function Modal({ isOpen, onClose, title, children }: { isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialog = dialogRef.current;
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+    ) ?? []);
+    focusable()[0]?.focus();
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const elements = focusable();
+      if (elements.length === 0) {
+        event.preventDefault();
+        dialog?.focus();
+        return;
+      }
+      const first = elements[0];
+      const last = elements[elements.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      previouslyFocused?.focus();
+    };
+  }, [isOpen]);
+
   if (!isOpen) return null;
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="bg-white rounded-2xl w-full max-w-sm overflow-hidden shadow-xl animate-in fade-in zoom-in-95 duration-200"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
@@ -145,58 +192,112 @@ export default function TeamsView() {
   const [currentUserId] = useState<number | null>(() => decodeToken(getAuthToken())?.sub ?? null);
   const [members, setMembers] = useState<Member[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
+  const [membersWorkspaceId, setMembersWorkspaceId] = useState<number | null>(null);
+  const [rolesWorkspaceId, setRolesWorkspaceId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeDept, setActiveDept] = useState(ALL);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "suspended">("all");
+  const requestVersion = useRef(0);
+  const activeRead = useRef<AbortController | null>(null);
 
   const canInvite = can("members:invite");
   const canEditMembers = can("members:assign_role");
   const canRemoveMembers = can("members:remove");
 
   const fetchMembers = useCallback(async () => {
-    if (!workspaceId) return;
-    return Promise.all([
-        fetch(`${API_URL}/workspaces/${workspaceId}/members`, { headers: getAuthHeaders() }),
-        fetch(`${API_URL}/workspaces/${workspaceId}/roles`, { headers: getAuthHeaders() }),
-      ])
-      .then(async ([membersRes, rolesRes]) => {
-        if (!membersRes.ok) {
-          setLoadError(await readApiError(membersRes, "Members could not be loaded."));
-          return;
-        }
-        const data = await membersRes.json();
-        setLoadError(null);
-        setMembers(
-          (Array.isArray(data) ? data : []).map((u: Omit<Member, "id"> & { userId: number }) => ({
-            id: u.userId,
-            name: u.name,
-            email: u.email,
-            avatar: u.avatar,
-            department: u.department,
-            status: u.status,
-            roleId: u.roleId,
-            roleName: u.roleName,
-            customRoleLabel: u.customRoleLabel,
-          })),
-        );
-        if (rolesRes.ok) {
-          const roleData = await rolesRes.json();
-          setRoles(Array.isArray(roleData) ? roleData : []);
-        }
-      })
-      .catch((err) => {
-        console.error("Error loading workspace members:", err);
-        setLoadError(NETWORK_ERROR_MESSAGE);
-      })
-      .finally(() => {
-        setLoading(false);
+    const requestId = ++requestVersion.current;
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
+    setLoading(true);
+    setLoadError(null);
+    if (!workspaceId) {
+      setMembers([]);
+      setRoles([]);
+      setMembersWorkspaceId(null);
+      setRolesWorkspaceId(null);
+      setLoading(false);
+      return;
+    }
+
+    try {
+      const [membersRes, rolesRes] = await Promise.all([
+        fetch(`${API_URL}/workspaces/${workspaceId}/members`, { headers: getAuthHeaders(), signal: controller.signal }),
+        fetch(`${API_URL}/workspaces/${workspaceId}/roles`, { headers: getAuthHeaders(), signal: controller.signal }),
+      ]);
+      if (requestId !== requestVersion.current || controller.signal.aborted) return;
+      if (!membersRes.ok) {
+        setLoadError(await readApiError(membersRes, "Members could not be loaded."));
+        setMembers([]);
+        setMembersWorkspaceId(null);
+        return;
+      }
+      const data: unknown = await membersRes.json();
+      if (requestId !== requestVersion.current || controller.signal.aborted) return;
+      if (!Array.isArray(data) || !data.every((item) => {
+        if (typeof item !== "object" || item === null) return false;
+        const member = item as Record<string, unknown>;
+        return Number.isInteger(member.userId) && typeof member.name === "string" &&
+          typeof member.email === "string" && typeof member.status === "string";
+      })) {
+        setLoadError("Members could not be loaded because the response was invalid.");
+        setMembers([]);
+        setMembersWorkspaceId(null);
+        return;
+      }
+      const nextMembers = data.map((item) => {
+        const user = item as Record<string, unknown>;
+        return {
+          id: user.userId as number,
+          name: user.name as string,
+          email: user.email as string,
+          avatar: typeof user.avatar === "string" ? user.avatar : null,
+          department: typeof user.department === "string" ? user.department : null,
+          status: user.status as string,
+          roleId: typeof user.roleId === "number" ? user.roleId : null,
+          roleName: typeof user.roleName === "string" ? user.roleName : null,
+          customRoleLabel: typeof user.customRoleLabel === "string" ? user.customRoleLabel : null,
+        } satisfies Member;
       });
+      setMembers(nextMembers);
+      setMembersWorkspaceId(workspaceId);
+      if (rolesRes.ok) {
+        const roleData: unknown = await rolesRes.json();
+        if (requestId !== requestVersion.current || controller.signal.aborted) return;
+        const nextRoles = Array.isArray(roleData) && roleData.every((item) =>
+          typeof item === "object" && item !== null && Number.isInteger((item as Record<string, unknown>).id) && typeof (item as Record<string, unknown>).name === "string",
+        ) ? roleData as Role[] : [];
+        setRoles(nextRoles);
+        setRolesWorkspaceId(workspaceId);
+      } else {
+        setRoles([]);
+        setRolesWorkspaceId(null);
+      }
+      setLoadError(null);
+    } catch (err) {
+      if (controller.signal.aborted || requestId !== requestVersion.current) return;
+      console.error("Error loading workspace members:", err);
+      setLoadError(NETWORK_ERROR_MESSAGE);
+      setMembers([]);
+      setMembersWorkspaceId(null);
+    } finally {
+      if (requestId === requestVersion.current) setLoading(false);
+    }
   }, [workspaceId]);
 
   useEffect(() => {
-    fetchMembers();
+    let isCurrentEffect = true;
+    queueMicrotask(() => {
+      if (isCurrentEffect) void fetchMembers();
+    });
+    return () => {
+      isCurrentEffect = false;
+      requestVersion.current += 1;
+      activeRead.current?.abort();
+      activeRead.current = null;
+    };
   }, [fetchMembers]);
 
   // Modals state
@@ -211,12 +312,14 @@ export default function TeamsView() {
   const [isSaving, setIsSaving] = useState(false);
 
   // The least-privileged built-in role is the safe default for new members.
+  const visibleMembers = membersWorkspaceId === workspaceId ? members : [];
+  const visibleRoles = rolesWorkspaceId === workspaceId ? roles : [];
   const defaultRoleId =
-    roles.find((r) => /employee|member/i.test(r.name))?.id ?? roles[roles.length - 1]?.id ?? 0;
+    visibleRoles.find((r) => /employee|member/i.test(r.name))?.id ?? visibleRoles[visibleRoles.length - 1]?.id ?? 0;
 
-  const departments = [ALL, ...Array.from(new Set(members.map(departmentOf))).sort()];
+  const departments = [ALL, ...Array.from(new Set(visibleMembers.map(departmentOf))).sort()];
   const q = search.toLowerCase();
-  const filteredMembers = members.filter(
+  const filteredMembers = visibleMembers.filter(
     (m) =>
       (activeDept === ALL || departmentOf(m) === activeDept) &&
       (statusFilter === "all" || (statusFilter === "active" ? m.status === "active" : m.status !== "active")) &&
@@ -343,7 +446,7 @@ export default function TeamsView() {
             >
               <span className="truncate">{dept}</span>
               <span className={`text-[11px] px-2 py-0.5 rounded-full font-bold ${activeDept === dept ? "bg-indigo-100 text-indigo-700" : "bg-gray-200 text-gray-600"}`}>
-                {dept === ALL ? members.length : members.filter((m) => departmentOf(m) === dept).length}
+              {dept === ALL ? visibleMembers.length : visibleMembers.filter((m) => departmentOf(m) === dept).length}
               </span>
             </button>
           ))}
@@ -420,7 +523,7 @@ export default function TeamsView() {
             })}
           </div>
 
-          {!loading && loadError && members.length === 0 && (
+          {!loading && loadError && visibleMembers.length === 0 && (
             <ErrorState message={loadError} onRetry={fetchMembers} className="h-64" />
           )}
 
@@ -554,7 +657,7 @@ export default function TeamsView() {
                 </button>
               </div>
             </div>
-          ) : roles.length === 0 ? (
+          ) : visibleRoles.length === 0 ? (
             <p className="text-[13px] text-gray-500">Workspace roles could not be loaded, so invitations can&apos;t be sent right now.</p>
           ) : (
             <>
@@ -577,7 +680,7 @@ export default function TeamsView() {
                   onChange={(e) => setAddForm({ ...addForm, roleId: Number(e.target.value) })}
                   className={fieldClass}
                 >
-                  {roles.map((r) => (
+                  {visibleRoles.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name}{r.description ? ` — ${r.description}` : ""}
                     </option>

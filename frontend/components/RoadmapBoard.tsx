@@ -48,6 +48,7 @@ export default function RoadmapBoard({
   bgGradient?: string;
   onBoardUpdated?: () => void;
 }) {
+  const router = useRouter();
   const { currentWorkspace, can } = useWorkspace();
   // Without a real board (e.g. the dashboard's roadmap preview) the board is read-only.
   const isInteractive = Boolean(board?.id);
@@ -121,6 +122,18 @@ export default function RoadmapBoard({
     })),
   }));
 
+  useEffect(() => {
+    const rawLists: any[] = board?.lists || (Array.isArray(roadmap) ? roadmap : null) || [
+      { id: 1, title: "To Do", accent: "bg-gray-400", tasks: [] },
+      { id: 2, title: "In Progress", accent: "bg-blue-500", tasks: [] },
+      { id: 3, title: "In Review", accent: "bg-amber-500", tasks: [] },
+      { id: 4, title: "Done", accent: "bg-emerald-500", tasks: [] },
+    ];
+    setBoardLists(normalizeLists(rawLists));
+  }, [board, roadmap]);
+
+  const lists = boardLists;
+
   const handleAddList = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newListTitle.trim() || !board?.id) return;
@@ -138,8 +151,16 @@ export default function RoadmapBoard({
         setIsAddingList(false);
         onBoardUpdated?.();
       }
-    } catch (e) {
-      console.error("Failed to add list:", e);
+    } else {
+      const newList = {
+        id: Date.now(),
+        title: newListTitle.trim(),
+        accent: newListAccent,
+        tasks: [],
+      };
+      setBoardLists((prev) => [...prev, newList]);
+      setNewListTitle("");
+      setIsAddingList(false);
     }
   };
 
@@ -204,6 +225,8 @@ export default function RoadmapBoard({
       toast.error("The card could not be created");
     } finally {
       setIsSubmitting(false);
+      setNewTaskTitle("");
+      setAddingTaskColId(null);
     }
   };
 

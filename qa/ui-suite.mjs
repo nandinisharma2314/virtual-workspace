@@ -3886,13 +3886,124 @@ async function workspaceSettings() {
   });
 }
 
+async function teamsDirectory() {
+  section("Browser: teams directory controls");
+  await scenario("member directory filters, details, role updates, invitations and removal persist", async () => {
+    const owner = await register("teamsdirectoryowner", { name: "Directory Owner" });
+    const member = await register("teamsdirectorymember", { name: "Directory Member" });
+    const removable = await register("teamsdirectoryremovable", { name: "Directory Removable" });
+    await join(owner, member);
+    await join(owner, removable);
+    const workspaces = await api("GET", "/workspaces", { as: owner });
+    const workspace = workspaces.body.find((item) => item.id === owner.workspaceId);
+    if (!workspace) throw new Error("Teams directory workspace fixture could not be loaded");
+    const context = await profile(owner);
+    try {
+      const page = await open(context, "/teams");
+      await page.getByRole("heading", { name: "Directory Member" }).waitFor();
+      const widths = [];
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 850 });
+        widths.push(await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth })));
+      }
+      check("teams directory fits supported viewport widths without page overflow", widths.every(({ viewport, content }) => content <= viewport), JSON.stringify(widths));
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      await page.getByRole("textbox", { name: "Search members" }).fill("no such person");
+      check("member search returns an empty state without changing membership", await page.getByRole("heading", { name: "No members found" }).isVisible());
+      await page.getByRole("textbox", { name: "Search members" }).fill(member.email);
+      const memberCard = page.getByRole("heading", { name: member.name, exact: true }).locator("../..");
+      await memberCard.waitFor();
+      await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).click();
+      await page.getByRole("button", { name: "View Profile" }).click();
+      const profileDialog = page.getByRole("dialog", { name: "Member Profile" });
+      await profileDialog.getByText(member.email, { exact: true }).waitFor();
+      await page.keyboard.press("Escape");
+      check("profile modal exposes member details and Escape restores focus", await profileDialog.count() === 0 && await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).evaluate((element) => element === document.activeElement));
+
+      await page.getByRole("textbox", { name: "Search members" }).fill("");
+      await page.getByLabel("Filter by status").selectOption("suspended");
+      check("status filter shows no active members before suspension", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
+      await page.getByLabel("Filter by status").selectOption("all");
+      await page.getByRole("textbox", { name: "Search members" }).fill(member.email);
+      await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).click();
+      await page.getByRole("button", { name: "Edit Role & Access" }).click();
+      const editDialog = page.getByRole("dialog", { name: `Edit ${member.name}` });
+      await editDialog.getByLabel("Access").selectOption("suspended");
+      await editDialog.getByRole("button", { name: "Save Changes" }).click();
+      await page.getByText("Member updated", { exact: true }).waitFor();
+      const suspendedMembers = await api("GET", `/workspaces/${owner.workspaceId}/members`, { as: owner });
+      check("member status edit is persisted", suspendedMembers.status === 200 && suspendedMembers.body.find((record) => record.userId === member.id)?.status === "suspended");
+      await page.getByLabel("Filter by status").selectOption("active");
+      check("active filter excludes a suspended member", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
+      await page.getByLabel("Filter by status").selectOption("suspended");
+      await page.getByRole("heading", { name: member.name, exact: true }).waitFor();
+      await page.getByLabel("Filter by status").selectOption("all");
+
+      await page.getByRole("button", { name: "Invite Member" }).click();
+      const inviteDialog = page.getByRole("dialog", { name: "Invite Workspace Member" });
+      await inviteDialog.getByLabel("Email Address").fill(`teams-directory-${run}@qa.test`);
+      const availableRoles = await api("GET", `/workspaces/${owner.workspaceId}/roles`, { as: owner });
+      const inviteRole = availableRoles.body.find((role) => /employee|member/i.test(role.name));
+      if (!inviteRole) throw new Error("Least-privilege workspace role fixture was not found");
+      await inviteDialog.getByLabel("Workspace Role").selectOption(String(inviteRole.id));
+      await inviteDialog.getByRole("button", { name: "Send Invite" }).click();
+      await page.getByText("Invitation sent", { exact: true }).waitFor();
+      const pendingInvites = await api("GET", `/workspaces/${owner.workspaceId}/invites`, { as: owner });
+      check("invite control creates a pending invitation with the selected role", pendingInvites.status === 200 && pendingInvites.body.some((invite) => invite.email === `teams-directory-${run}@qa.test` && invite.roleId === inviteRole.id && invite.status === "pending"));
+      await page.getByRole("button", { name: "Done" }).click();
+
+      await page.getByRole("textbox", { name: "Search members" }).fill(removable.email);
+      const removableCard = page.getByRole("heading", { name: removable.name, exact: true }).locator("../..");
+      await removableCard.getByRole("button", { name: `Actions for ${removable.name}` }).click();
+      await page.getByRole("button", { name: "Remove from workspace" }).click();
+      const removeDialog = page.getByRole("dialog", { name: "Remove Member" });
+      await removeDialog.getByRole("button", { name: "Cancel" }).click();
+      check("canceling member removal preserves membership", (await api("GET", `/workspaces/${owner.workspaceId}/members`, { as: owner })).body.some((record) => record.userId === removable.id));
+      await removableCard.getByRole("button", { name: `Actions for ${removable.name}` }).click();
+      await page.getByRole("button", { name: "Remove from workspace" }).click();
+      await page.getByRole("dialog", { name: "Remove Member" }).getByRole("button", { name: "Remove", exact: true }).click();
+      await page.getByText(`${removable.name} was removed from the workspace`, { exact: true }).waitFor();
+      check("confirmed removal revokes workspace membership", !(await api("GET", `/workspaces/${owner.workspaceId}/members`, { as: owner })).body.some((record) => record.userId === removable.id));
+
+      const destination = await api("POST", "/workspaces", { as: owner, body: { name: `Teams switch ${run}` } });
+      if (destination.status !== 201) throw new Error(`Could not create the second workspace: ${describe(destination)}`);
+      let releaseMembers;
+      let resolveMembersStarted;
+      let resolveMembersSettled;
+      const membersStarted = new Promise((resolve) => { resolveMembersStarted = resolve; });
+      const membersSettled = new Promise((resolve) => { resolveMembersSettled = resolve; });
+      const membersGate = new Promise((resolve) => { releaseMembers = resolve; });
+      await page.route(`${config.apiUrl}/workspaces/${owner.workspaceId}/members`, async (route) => {
+        const response = await route.fetch();
+        resolveMembersStarted();
+        await membersGate;
+        try { await route.fulfill({ response }); } catch { /* Switching workspace aborts the stale response. */ }
+        finally { resolveMembersSettled(); }
+      }, { times: 1 });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await membersStarted;
+      await page.getByRole("button").filter({ hasText: workspace.name }).first().click();
+      await page.getByRole("button", { name: destination.body.name, exact: false }).click();
+      await page.getByRole("heading", { name: "No members found" }).waitFor();
+      check("old workspace members are hidden immediately after switching context", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
+      releaseMembers();
+      await membersSettled;
+      check("late member response cannot restore the previous workspace directory", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
+      check("teams directory journey has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 export async function runUiSuite(context) {
   fs.mkdirSync(SCREENSHOTS, { recursive: true });
   const engine = process.env.QA_BROWSER ?? "chromium";
   const group = process.env.QA_UI_GROUP ?? "all";
   const browsers = { chromium, firefox, webkit };
   if (!Object.hasOwn(browsers, engine)) throw new Error(`Unknown browser engine: ${engine}`);
-  if (!["all", "account", "operator", "verification", "recovery", "reset", "login-controls", "registration-controls", "invite-controls", "settings-controls", "settings-password", "settings-email", "account-notices", "board-access", "dashboard-controls", "dashboard-recovery", "roadmap", "calendar", "workspaces-overview", "workspace-settings"].includes(group)) throw new Error(`Unknown UI group: ${group}`);
+  if (!["all", "account", "operator", "verification", "recovery", "reset", "login-controls", "registration-controls", "invite-controls", "settings-controls", "settings-password", "settings-email", "account-notices", "board-access", "dashboard-controls", "dashboard-recovery", "roadmap", "calendar", "workspaces-overview", "workspace-settings", "teams-directory"].includes(group)) throw new Error(`Unknown UI group: ${group}`);
   if (engine !== "chromium" && group === "all") {
     throw new Error("Cross-browser runs require a focused QA_UI_GROUP until media fixtures support the engine");
   }
@@ -3979,6 +4090,10 @@ export async function runUiSuite(context) {
     }
     if (group === "workspace-settings") {
       await workspaceSettings();
+      return;
+    }
+    if (group === "teams-directory") {
+      await teamsDirectory();
       return;
     }
     if (group === "roadmap") {

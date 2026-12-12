@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import {
   X,
   CheckSquare,
@@ -11,9 +11,10 @@ import {
   Send,
   FileText,
 } from "lucide-react";
-import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
-import { toast } from "@/lib/toast";
+import { API_URL, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
+import { confirmDialog, toast } from "@/lib/toast";
 import { TASK_STATUSES, normalizeTaskStatus, statusForListTitle, statusLabel } from "@/lib/tasks";
+import { useWorkspace } from "@/lib/WorkspaceContext";
 
 interface CardDetailModalProps {
   taskId: number | null;
@@ -36,6 +37,15 @@ const STORY_POINTS = [1, 2, 3, 5, 8, 13, 21];
 type TaskChecklist = { id: number; title: string; items: { id: number; title: string; isCompleted: boolean }[] };
 type TaskComment = { id: number; userName?: string | null; content: string; createdAt: string };
 type TaskActivity = { id: number; action: string; details?: Record<string, unknown> | null; userName?: string | null; createdAt: string };
+type TaskModalMember = { id: number; name: string; avatar?: string | null; email: string };
+
+function isWorkspaceMember(value: unknown): value is { userId: number; name: string; email: string; avatar?: string | null } {
+  return typeof value === "object" && value !== null &&
+    "userId" in value && Number.isInteger(value.userId) &&
+    "name" in value && typeof value.name === "string" &&
+    "email" in value && typeof value.email === "string" &&
+    (!("avatar" in value) || value.avatar === null || typeof value.avatar === "string");
+}
 
 function describeActivity(activity: TaskActivity) {
   const details = activity.details || {};
@@ -78,8 +88,17 @@ function OpenCardDetailModal({
   workspaceMembers = [],
   lists = [],
 }: CardDetailModalProps) {
-  const [task, setTask] = useState<{ title: string; description?: string | null; boardId?: number | null; boardListId?: number | null } | null>(null);
+  const { can, currentWorkspace } = useWorkspace();
+  const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
+  const [task, setTask] = useState<{ title: string; description?: string | null; boardId?: number | null; boardListId?: number | null; creatorId?: number } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadedWorkspaceMembers, setLoadedWorkspaceMembers] = useState<TaskModalMember[]>([]);
+  const [loadedMembersWorkspaceId, setLoadedMembersWorkspaceId] = useState<number | null>(null);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const [membersAttempt, setMembersAttempt] = useState(0);
+  const titleInputRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   // Form states
   const [title, setTitle] = useState("");
@@ -102,6 +121,48 @@ function OpenCardDetailModal({
   const [newComment, setNewComment] = useState("");
   const [submittingComment, setSubmittingComment] = useState(false);
   const [activities, setActivities] = useState<TaskActivity[]>([]);
+  const availableWorkspaceMembers: TaskModalMember[] = workspaceMembers.length > 0
+    ? workspaceMembers
+    : loadedMembersWorkspaceId === currentWorkspace?.id ? loadedWorkspaceMembers : [];
+
+  useEffect(() => {
+    const workspaceId = currentWorkspace?.id;
+    if (!isOpen || !workspaceId || workspaceMembers.length > 0) return;
+    const controller = new AbortController();
+    const loadWorkspaceMembers = async () => {
+      setMembersLoading(true);
+      setMembersError(null);
+      try {
+        const response = await fetch(`${API_URL}/workspaces/${workspaceId}/members`, {
+          headers: getAuthHeaders(),
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error(await readApiError(response, "Workspace members could not be loaded."));
+        const data: unknown = await response.json();
+        if (!Array.isArray(data) || !data.every(isWorkspaceMember)) {
+          throw new Error("Workspace members could not be loaded because the response was invalid.");
+        }
+        if (!controller.signal.aborted) {
+          setLoadedMembersWorkspaceId(workspaceId);
+          setLoadedWorkspaceMembers(data.map((member) => ({
+            id: member.userId,
+            name: member.name,
+            email: member.email,
+            avatar: member.avatar,
+          })));
+        }
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setLoadedWorkspaceMembers([]);
+          setMembersError(error instanceof Error ? error.message : "Workspace members could not be loaded.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setMembersLoading(false);
+      }
+    };
+    void loadWorkspaceMembers();
+    return () => controller.abort();
+  }, [isOpen, currentWorkspace?.id, workspaceMembers.length, membersAttempt]);
 
   const fetchTaskDetails = useCallback(async () => {
     if (!taskId) return;
@@ -136,8 +197,17 @@ function OpenCardDetailModal({
 
   useEffect(() => {
     if (isOpen && taskId) {
+      openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      titleInputRef.current?.focus();
       fetchTaskDetails();
     }
+    return () => {
+      const opener = openerRef.current?.isConnected
+        ? openerRef.current
+        : document.querySelector<HTMLElement>(`[data-task-card-id="${taskId}"]`);
+      opener?.focus();
+      openerRef.current = null;
+    };
   }, [isOpen, taskId, fetchTaskDetails]);
 
   if (!isOpen || !taskId) return null;
@@ -312,9 +382,56 @@ function OpenCardDetailModal({
     }
   };
 
+  const handleDeleteTask = () => {
+    if (!taskId || !task) return;
+    confirmDialog({
+      title: "Delete task",
+      message: `“${task.title}” and its task history will be permanently deleted.`,
+      variant: "danger",
+      confirmText: "Delete task",
+      onConfirm: async () => {
+        try {
+          const res = await fetch(`${API_URL}/tasks/${taskId}`, { method: "DELETE", headers: getAuthHeaders() });
+          if (!res.ok) {
+            toast.error(await readApiError(res, "The task could not be deleted"));
+            return;
+          }
+          toast.success("Task deleted");
+          onTaskUpdated?.();
+          onClose();
+        } catch {
+          toast.error("The task could not be deleted");
+        }
+      },
+    });
+  };
+
+  const handleDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const dialog = event.currentTarget;
+    const controls = Array.from(dialog.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )).filter((control) => control.getClientRects().length > 0);
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (!first || !last) return;
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
-      <div className="w-full max-w-4xl max-h-[92vh] flex flex-col bg-white rounded-3xl shadow-2xl overflow-hidden border border-gray-100">
+      <div role="dialog" aria-modal="true" aria-label={task ? `Task details: ${task.title}` : "Task details"} tabIndex={-1} onKeyDown={handleDialogKeyDown} className="w-full max-w-4xl max-h-[92vh] flex flex-col bg-white rounded-3xl shadow-2xl overflow-hidden border border-gray-100">
         {/* Cover Banner */}
         {coverColor && <div className={`h-16 w-full ${coverColor} shrink-0 transition-colors duration-300`} />}
 
@@ -329,9 +446,16 @@ function OpenCardDetailModal({
               {issueType}
             </span>
             <span className="text-xs text-gray-400 font-medium">#{taskId}</span>
+            {(can("tasks:delete") || task?.creatorId === currentUserId) && (
+              <button type="button" onClick={handleDeleteTask} className="text-xs font-bold text-rose-600 hover:text-rose-800" aria-label="Delete task">
+                Delete task
+              </button>
+            )}
           </div>
 
           <button
+            type="button"
+            aria-label="Close task details"
             onClick={onClose}
             className="p-2 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors"
           >
@@ -350,7 +474,9 @@ function OpenCardDetailModal({
             {/* Title */}
             <div>
               <input
+                ref={titleInputRef}
                 type="text"
+                aria-label="Task title"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 onBlur={() => {
@@ -369,10 +495,11 @@ function OpenCardDetailModal({
 
             {/* Description */}
             <div className="space-y-2">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
+              <label htmlFor="task-detail-description" className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
                 <FileText size={14} /> Description
               </label>
               <textarea
+                id="task-detail-description"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 onBlur={() => {
@@ -404,6 +531,7 @@ function OpenCardDetailModal({
                 <div className="p-3 bg-gray-50 rounded-2xl border border-gray-200/80 space-y-3">
                   <input
                     type="text"
+                    aria-label="Checklist title"
                     value={newChecklistTitle}
                     onChange={(e) => setNewChecklistTitle(e.target.value)}
                     placeholder="Checklist title (e.g. Acceptance Criteria)"
@@ -411,13 +539,15 @@ function OpenCardDetailModal({
                     autoFocus
                   />
                   <div className="flex gap-2">
-                    <button
+                      <button
+                        type="button"
                       onClick={handleAddChecklist}
                       className="px-4 py-1.5 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition"
                     >
                       Create Checklist
                     </button>
                     <button
+                        type="button"
                       onClick={() => setAddingChecklist(false)}
                       className="px-3 py-1.5 text-xs text-gray-500 hover:text-gray-700"
                     >
@@ -437,6 +567,8 @@ function OpenCardDetailModal({
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-bold text-gray-800">{cl.title}</span>
                       <button
+                        type="button"
+                        aria-label={`Delete checklist ${cl.title}`}
                         onClick={() => handleDeleteChecklist(cl.id)}
                         className="text-gray-400 hover:text-rose-500 transition p-1"
                       >
@@ -470,6 +602,7 @@ function OpenCardDetailModal({
                           <label className="flex items-center gap-3 cursor-pointer flex-1 min-w-0">
                             <input
                               type="checkbox"
+                            aria-label={item.title}
                               checked={item.isCompleted}
                               onChange={() => handleToggleItem(cl.id, item.id, item.isCompleted)}
                               className="h-4 w-4 rounded text-indigo-600 focus:ring-indigo-500 border-gray-300 cursor-pointer"
@@ -483,6 +616,8 @@ function OpenCardDetailModal({
                             </span>
                           </label>
                           <button
+                            type="button"
+                            aria-label={`Delete checklist item ${item.title}`}
                             onClick={() => handleDeleteItem(cl.id, item.id)}
                             className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-rose-500 p-1 transition"
                           >
@@ -496,6 +631,7 @@ function OpenCardDetailModal({
                     <div className="flex gap-2 pt-1">
                       <input
                         type="text"
+                        aria-label={`New item for ${cl.title}`}
                         value={newItemText[cl.id] || ""}
                         onChange={(e) =>
                           setNewItemText((prev) => ({ ...prev, [cl.id]: e.target.value }))
@@ -507,6 +643,8 @@ function OpenCardDetailModal({
                         className="flex-1 text-xs px-3 py-2 bg-white rounded-xl border border-gray-200 outline-none focus:ring-2 focus:ring-indigo-500"
                       />
                       <button
+                        type="button"
+                        aria-label={`Add item to ${cl.title}`}
                         onClick={() => handleAddChecklistItem(cl.id)}
                         className="px-3 py-2 bg-gray-200 hover:bg-gray-300 text-gray-800 text-xs font-bold rounded-xl transition"
                       >
@@ -528,6 +666,7 @@ function OpenCardDetailModal({
               <form onSubmit={handleAddComment} className="flex gap-2">
                 <input
                   type="text"
+                  aria-label="Write a comment"
                   value={newComment}
                   onChange={(e) => setNewComment(e.target.value)}
                   placeholder="Write a comment..."
@@ -583,8 +722,9 @@ function OpenCardDetailModal({
           <div className="space-y-6 bg-gray-50/50 p-5 rounded-2xl border border-gray-100">
             {/* Status */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Status</label>
+              <label htmlFor="task-detail-status" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Status</label>
               <select
+                id="task-detail-status"
                 value={status}
                 onChange={(e) => {
                   const next = e.target.value;
@@ -605,8 +745,9 @@ function OpenCardDetailModal({
 
             {/* Issue Type */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Issue Type</label>
+              <label htmlFor="task-detail-issue-type" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Issue Type</label>
               <select
+                id="task-detail-issue-type"
                 value={issueType}
                 onChange={(e) => {
                   setIssueType(e.target.value);
@@ -649,8 +790,9 @@ function OpenCardDetailModal({
 
             {/* Assignee */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Assignee</label>
+              <label htmlFor="task-detail-assignee" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Assignee</label>
               <select
+                id="task-detail-assignee"
                 value={assigneeId || ""}
                 onChange={(e) => {
                   const val = e.target.value ? Number(e.target.value) : null;
@@ -658,20 +800,29 @@ function OpenCardDetailModal({
                   handleSaveField({ assigneeId: val });
                 }}
                 className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-gray-200 text-gray-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                disabled={membersLoading || Boolean(membersError)}
               >
                 <option value="">Unassigned</option>
-                {workspaceMembers.map((m) => (
+                {availableWorkspaceMembers.map((m) => (
                   <option key={m.id} value={m.id}>
                     {m.name}
                   </option>
                 ))}
               </select>
+              {membersLoading && <p role="status" className="text-xs text-gray-500">Loading workspace members…</p>}
+              {membersError && (
+                <div role="alert" className="flex items-center justify-between gap-2 text-xs text-rose-700">
+                  <span>{membersError}</span>
+                  <button type="button" className="font-bold underline" onClick={() => setMembersAttempt((attempt) => attempt + 1)}>Retry</button>
+                </div>
+              )}
             </div>
 
             {/* Priority */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Priority</label>
+              <label htmlFor="task-detail-priority" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Priority</label>
               <select
+                id="task-detail-priority"
                 value={priority}
                 onChange={(e) => {
                   setPriority(e.target.value);
@@ -688,8 +839,9 @@ function OpenCardDetailModal({
 
             {/* Due Date */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Due Date</label>
+              <label htmlFor="task-detail-due-date" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Due Date</label>
               <input
+                id="task-detail-due-date"
                 type="date"
                 value={dueDate}
                 onChange={(e) => {
@@ -708,6 +860,7 @@ function OpenCardDetailModal({
                   <button
                     key={color}
                     type="button"
+                    aria-label={`Set ${color.replace("bg-", "").replace(/-\d+$/, "")} cover`}
                     onClick={() => {
                       const nextColor = coverColor === color ? null : color;
                       setCoverColor(nextColor);

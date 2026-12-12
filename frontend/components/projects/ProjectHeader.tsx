@@ -1,7 +1,7 @@
 "use client";
 
 import type { ProjectRecord } from "@/lib/projectRecords";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import Avatar from "@/components/Avatar";
 import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
@@ -30,18 +30,79 @@ export default function ProjectHeader({
   const [selectedUserId, setSelectedUserId] = useState<number | "">("");
   const [selectedRole, setSelectedRole] = useState("Contributor");
   const [isAssigning, setIsAssigning] = useState(false);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [membersError, setMembersError] = useState<string | null>(null);
+  const [membersAttempt, setMembersAttempt] = useState(0);
+  const teamDialogRef = useRef<HTMLDivElement>(null);
+  const memberSelectRef = useRef<HTMLSelectElement>(null);
+  const assignButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!isAssignModalOpen) return;
+    const opener = assignButtonRef.current;
+    memberSelectRef.current?.focus();
+    return () => {
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [isAssignModalOpen]);
+
+  const handleTeamDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setIsAssignModalOpen(false);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const dialog = event.currentTarget;
+    const controls = dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!controls.length) return;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   // Load workspace members when assign modal opens
   useEffect(() => {
-    if (isAssignModalOpen && currentWorkspace?.id) {
-      fetch(`${API_URL}/workspaces/${currentWorkspace.id}/members`, {
-        headers: getAuthHeaders(),
-      })
-        .then((res) => (res.ok ? res.json() : []))
-        .then((data) => setWorkspaceMembers(data))
-        .catch(() => {});
-    }
-  }, [isAssignModalOpen, currentWorkspace?.id]);
+    if (!isAssignModalOpen || !currentWorkspace?.id) return;
+    const controller = new AbortController();
+    const loadMembers = async () => {
+      setMembersLoading(true);
+      setMembersError(null);
+      setWorkspaceMembers([]);
+      try {
+        const res = await fetch(`${API_URL}/workspaces/${currentWorkspace.id}/members`, {
+          headers: getAuthHeaders(),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error(await readApiError(res, "Workspace members could not be loaded."));
+        const data: unknown = await res.json();
+        if (!Array.isArray(data) || !data.every((member) =>
+          typeof member === "object" && member !== null &&
+          "userId" in member && typeof member.userId === "number" &&
+          "name" in member && typeof member.name === "string" &&
+          "email" in member && typeof member.email === "string"
+        )) throw new Error("Workspace members could not be loaded because the response was invalid.");
+        if (!controller.signal.aborted) setWorkspaceMembers(data);
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setWorkspaceMembers([]);
+          setMembersError(error instanceof Error ? error.message : "Workspace members could not be loaded.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setMembersLoading(false);
+      }
+    };
+    void Promise.resolve().then(loadMembers);
+    return () => controller.abort();
+  }, [isAssignModalOpen, currentWorkspace?.id, membersAttempt]);
 
   const projectName = project.name || `Project #${projectId}`;
   const projectDesc = project.description || "";
@@ -161,7 +222,10 @@ export default function ProjectHeader({
             {/* Share / Assign Button */}
             {can("projects:assign") && (
               <button
+                ref={assignButtonRef}
+                type="button"
                 onClick={() => setIsAssignModalOpen(true)}
+                aria-label="Assign team members to this project"
                 className="flex items-center gap-1.5 rounded-xl border border-gray-200/90 bg-white hover:bg-gray-50 text-gray-800 px-3.5 py-1.5 text-xs font-extrabold shadow-2xs transition-all ml-1 cursor-pointer"
               >
                 <UserPlus size={14} strokeWidth={2.3} />
@@ -177,12 +241,14 @@ export default function ProjectHeader({
         )}
 
         {/* Tabs Row */}
-        <div className="flex items-center gap-6 mt-3 -mb-px overflow-x-auto [scrollbar-width:none]">
+        <div aria-label="Project views" className="flex items-center gap-6 mt-3 -mb-px overflow-x-auto [scrollbar-width:none]">
           {tabs.map((tab) => {
             const isActive = activeTab === tab;
             return (
               <button
                 key={tab}
+                type="button"
+                aria-pressed={isActive}
                 onClick={() => setActiveTab(tab)}
                 className={`pb-2 text-[13px] font-bold border-b-2 transition-all whitespace-nowrap cursor-pointer ${
                   isActive
@@ -200,14 +266,14 @@ export default function ProjectHeader({
       {/* ASSIGN PROJECT MEMBERS MODAL */}
       {isAssignModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div className="w-full max-w-lg rounded-3xl bg-white p-6 md:p-7 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100">
+          <div ref={teamDialogRef} role="dialog" aria-modal="true" aria-labelledby="project-team-dialog-title" tabIndex={-1} onKeyDown={handleTeamDialogKeyDown} className="w-full max-w-lg rounded-3xl bg-white p-6 md:p-7 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100">
             <div className="flex items-center justify-between pb-3.5 border-b border-gray-100">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
                   <Users size={18} />
                 </span>
                 <div>
-                  <h3 className="text-base font-black text-gray-900 tracking-tight">
+                  <h3 id="project-team-dialog-title" className="text-base font-black text-gray-900 tracking-tight">
                     Project Team & Assignments
                   </h3>
                   <p className="text-xs text-gray-500 font-medium">
@@ -216,6 +282,8 @@ export default function ProjectHeader({
                 </div>
               </div>
               <button
+                type="button"
+                aria-label="Close project team dialog"
                 onClick={() => setIsAssignModalOpen(false)}
                 className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
               >
@@ -228,10 +296,12 @@ export default function ProjectHeader({
               <div className="text-xs font-bold text-indigo-950">Add Member to Project:</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <div>
-                  <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                  <label htmlFor="project-team-member" className="block text-[11px] font-bold text-gray-600 mb-1">
                     Select Member
                   </label>
                   <select
+                    ref={memberSelectRef}
+                    id="project-team-member"
                     required
                     value={selectedUserId}
                     onChange={(e) => setSelectedUserId(Number(e.target.value))}
@@ -251,10 +321,11 @@ export default function ProjectHeader({
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                  <label htmlFor="project-team-role" className="block text-[11px] font-bold text-gray-600 mb-1">
                     Project Role
                   </label>
                   <select
+                    id="project-team-role"
                     value={selectedRole}
                     onChange={(e) => setSelectedRole(e.target.value)}
                     className="w-full rounded-xl border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer shadow-2xs"
@@ -270,10 +341,18 @@ export default function ProjectHeader({
                 </div>
               </div>
 
+              {membersLoading && <p role="status" className="text-xs text-gray-500">Loading workspace members…</p>}
+              {membersError && (
+                <div className="flex items-center justify-between gap-3" role="alert">
+                  <p className="text-xs text-rose-700">{membersError}</p>
+                  <button type="button" className="text-xs font-bold text-indigo-700 underline" onClick={() => setMembersAttempt((attempt) => attempt + 1)}>Retry</button>
+                </div>
+              )}
+
               <div className="flex justify-end pt-1">
                 <button
                   type="submit"
-                  disabled={isAssigning || !selectedUserId}
+                  disabled={isAssigning || membersLoading || Boolean(membersError) || !selectedUserId}
                   className="rounded-xl bg-indigo-600 px-4 py-1.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   {isAssigning ? "Assigning..." : "Assign to Project"}

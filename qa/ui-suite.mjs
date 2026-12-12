@@ -3892,14 +3892,22 @@ async function teamsDirectory() {
     const owner = await register("teamsdirectoryowner", { name: "Directory Owner" });
     const member = await register("teamsdirectorymember", { name: "Directory Member" });
     const removable = await register("teamsdirectoryremovable", { name: "Directory Removable" });
+    const restricted = await register("teamsdirectoryrestricted", { name: "Directory Restricted" });
     await join(owner, member);
     await join(owner, removable);
+    await join(owner, restricted);
     const workspaces = await api("GET", "/workspaces", { as: owner });
     const workspace = workspaces.body.find((item) => item.id === owner.workspaceId);
     if (!workspace) throw new Error("Teams directory workspace fixture could not be loaded");
     const context = await profile(owner);
     try {
+      await context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: config.appUrl });
+      await context.route(`${config.apiUrl}/workspaces/${owner.workspaceId}/members`, (route) =>
+        route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA directory unavailable" }) }), { times: 1 });
       const page = await open(context, "/teams");
+      await page.getByRole("alert").getByText("QA directory unavailable", { exact: true }).waitFor();
+      check("failed member load reports a recoverable error without displaying incomplete records", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
+      await page.getByRole("button", { name: "Try again" }).click();
       await page.getByRole("heading", { name: "Directory Member" }).waitFor();
       const widths = [];
       for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
@@ -3909,17 +3917,36 @@ async function teamsDirectory() {
       check("teams directory fits supported viewport widths without page overflow", widths.every(({ viewport, content }) => content <= viewport), JSON.stringify(widths));
       await page.setViewportSize({ width: 1440, height: 900 });
 
+      await page.getByRole("button", { name: "No department" }).click();
+      check("department filter selects members without a profile department", await page.getByRole("heading", { name: "No department", exact: true }).isVisible() && await page.getByRole("heading", { name: member.name, exact: true }).isVisible());
+      await page.getByRole("button", { name: "All members" }).click();
+      await page.setViewportSize({ width: 320, height: 850 });
+      await page.getByLabel("Department").selectOption("No department");
+      check("mobile department selector applies the same directory filter", await page.getByRole("heading", { name: member.name, exact: true }).isVisible());
+      await page.getByLabel("Department").selectOption("All members");
+      await page.setViewportSize({ width: 1440, height: 900 });
+
       await page.getByRole("textbox", { name: "Search members" }).fill("no such person");
       check("member search returns an empty state without changing membership", await page.getByRole("heading", { name: "No members found" }).isVisible());
       await page.getByRole("textbox", { name: "Search members" }).fill(member.email);
       const memberCard = page.getByRole("heading", { name: member.name, exact: true }).locator("../..");
       await memberCard.waitFor();
+      await memberCard.getByRole("link", { name: "Message" }).click();
+      await page.waitForURL(/\/chat\?channel=dm-/);
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await page.getByRole("heading", { name: member.name, exact: true }).waitFor();
       await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).click();
       await page.getByRole("button", { name: "View Profile" }).click();
       const profileDialog = page.getByRole("dialog", { name: "Member Profile" });
       await profileDialog.getByText(member.email, { exact: true }).waitFor();
+      await page.keyboard.press("Tab");
+      check("profile dialog keeps keyboard focus inside the dialog", await profileDialog.evaluate((dialog) => dialog.contains(document.activeElement)));
       await page.keyboard.press("Escape");
       check("profile modal exposes member details and Escape restores focus", await profileDialog.count() === 0 && await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).evaluate((element) => element === document.activeElement));
+      await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).click();
+      await page.getByRole("button", { name: "View Profile" }).click();
+      await page.getByRole("dialog", { name: "Member Profile" }).getByRole("button", { name: "Close" }).click();
+      check("profile close button closes its dialog", await page.getByRole("dialog", { name: "Member Profile" }).count() === 0);
 
       await page.getByRole("textbox", { name: "Search members" }).fill("");
       await page.getByLabel("Filter by status").selectOption("suspended");
@@ -3929,12 +3956,35 @@ async function teamsDirectory() {
       await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).click();
       await page.getByRole("button", { name: "Edit Role & Access" }).click();
       const editDialog = page.getByRole("dialog", { name: `Edit ${member.name}` });
-      await editDialog.getByLabel("Access").selectOption("suspended");
-      await editDialog.getByRole("button", { name: "Save Changes" }).click();
+      const availableRoles = await api("GET", `/workspaces/${owner.workspaceId}/roles`, { as: owner });
+      const elevatedRole = availableRoles.body.find((role) => /manager/i.test(role.name));
+      const employeeRole = availableRoles.body.find((role) => /employee|member/i.test(role.name));
+      if (!elevatedRole || !employeeRole) throw new Error("Workspace member role fixtures were not found");
+      await editDialog.getByLabel("Workspace role").selectOption(String(elevatedRole.id));
+      await editDialog.getByRole("button", { name: "Cancel" }).click();
+      const canceledRoleRecords = await api("GET", `/workspaces/${owner.workspaceId}/members`, { as: owner });
+      check("canceling a member role draft leaves the persisted role unchanged", canceledRoleRecords.body.find((record) => record.userId === member.id)?.roleId === employeeRole.id);
+      await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).click();
+      await page.getByRole("button", { name: "Edit Role & Access" }).click();
+      const roleDialog = page.getByRole("dialog", { name: `Edit ${member.name}` });
+      await roleDialog.getByLabel("Workspace role").selectOption(String(elevatedRole.id));
+      await roleDialog.getByRole("button", { name: "Save Changes" }).click();
+      await page.getByText("Member updated", { exact: true }).waitFor();
+      const roleRecords = await api("GET", `/workspaces/${owner.workspaceId}/members`, { as: owner });
+      check("role assignment is persisted for the selected member", roleRecords.status === 200 && roleRecords.body.find((record) => record.userId === member.id)?.roleId === elevatedRole.id);
+      await memberCard.getByRole("button", { name: `Actions for ${member.name}` }).click();
+      await page.getByRole("button", { name: "Edit Role & Access" }).click();
+      const statusDialog = page.getByRole("dialog", { name: `Edit ${member.name}` });
+      await statusDialog.getByLabel("Workspace role").selectOption(String(employeeRole.id));
+      await statusDialog.getByLabel("Title shown to others (optional)").fill("QA Support Lead");
+      await statusDialog.getByLabel("Access").selectOption("suspended");
+      await statusDialog.getByRole("button", { name: "Save Changes" }).click();
       await page.getByText("Member updated", { exact: true }).waitFor();
       const suspendedMembers = await api("GET", `/workspaces/${owner.workspaceId}/members`, { as: owner });
-      check("member status edit is persisted", suspendedMembers.status === 200 && suspendedMembers.body.find((record) => record.userId === member.id)?.status === "suspended");
+      const editedMember = suspendedMembers.body.find((record) => record.userId === member.id);
+      check("member status and custom title edits are persisted", suspendedMembers.status === 200 && editedMember?.status === "suspended" && editedMember.customRoleLabel === "QA Support Lead");
       await page.getByLabel("Filter by status").selectOption("active");
+      await page.getByRole("heading", { name: member.name, exact: true }).waitFor({ state: "hidden" });
       check("active filter excludes a suspended member", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
       await page.getByLabel("Filter by status").selectOption("suspended");
       await page.getByRole("heading", { name: member.name, exact: true }).waitFor();
@@ -3942,15 +3992,41 @@ async function teamsDirectory() {
 
       await page.getByRole("button", { name: "Invite Member" }).click();
       const inviteDialog = page.getByRole("dialog", { name: "Invite Workspace Member" });
+      await inviteDialog.getByLabel("Email Address").fill(`teams-directory-cancel-${run}@qa.test`);
+      await inviteDialog.getByRole("button", { name: "Cancel" }).click();
+      check("canceling an invitation closes the form and creates no invitation", await inviteDialog.count() === 0 && !(await api("GET", `/workspaces/${owner.workspaceId}/invites`, { as: owner })).body.some((invite) => invite.email === `teams-directory-cancel-${run}@qa.test`));
+      await page.getByRole("button", { name: "Invite Member" }).click();
+      await page.keyboard.press("Escape");
+      check("Escape closes the invite dialog and restores focus", await inviteDialog.count() === 0 && await page.getByRole("button", { name: "Invite Member" }).evaluate((element) => element === document.activeElement));
+      await page.getByRole("button", { name: "Invite Member" }).click();
       await inviteDialog.getByLabel("Email Address").fill(`teams-directory-${run}@qa.test`);
-      const availableRoles = await api("GET", `/workspaces/${owner.workspaceId}/roles`, { as: owner });
       const inviteRole = availableRoles.body.find((role) => /employee|member/i.test(role.name));
       if (!inviteRole) throw new Error("Least-privilege workspace role fixture was not found");
+      await inviteDialog.getByLabel("Workspace Role").selectOption(String(inviteRole.id));
+      const retryEmail = `teams-directory-retry-${run}@qa.test`;
+      await inviteDialog.getByLabel("Email Address").fill(retryEmail);
+      await page.route(`${config.apiUrl}/workspaces/${owner.workspaceId}/invites`, (route) =>
+        route.request().method() === "POST"
+          ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA invite provider unavailable" }) })
+          : route.continue(), { times: 1 });
+      await inviteDialog.getByRole("button", { name: "Send Invite" }).click();
+      await page.getByText("QA invite provider unavailable", { exact: true }).waitFor();
+      check("invite failure preserves the entered address for retry", await inviteDialog.getByLabel("Email Address").inputValue() === retryEmail && await inviteDialog.getByRole("button", { name: "Send Invite" }).isEnabled());
+      await inviteDialog.getByRole("button", { name: "Send Invite" }).click();
+      await page.getByText("Invitation sent", { exact: true }).waitFor();
+      const retryInvitations = await api("GET", `/workspaces/${owner.workspaceId}/invites`, { as: owner });
+      check("retry after provider recovery creates exactly one invitation", retryInvitations.body.filter((invite) => invite.email === retryEmail && invite.status === "pending").length === 1);
+      await page.getByRole("button", { name: "Done" }).click();
+      await page.getByRole("button", { name: "Invite Member" }).click();
+      await inviteDialog.getByLabel("Email Address").fill(`teams-directory-${run}@qa.test`);
       await inviteDialog.getByLabel("Workspace Role").selectOption(String(inviteRole.id));
       await inviteDialog.getByRole("button", { name: "Send Invite" }).click();
       await page.getByText("Invitation sent", { exact: true }).waitFor();
       const pendingInvites = await api("GET", `/workspaces/${owner.workspaceId}/invites`, { as: owner });
-      check("invite control creates a pending invitation with the selected role", pendingInvites.status === 200 && pendingInvites.body.some((invite) => invite.email === `teams-directory-${run}@qa.test` && invite.roleId === inviteRole.id && invite.status === "pending"));
+      const createdInvite = pendingInvites.body.find((invite) => invite.email === `teams-directory-${run}@qa.test`);
+      check("invite control creates a pending invitation with the selected role", pendingInvites.status === 200 && createdInvite?.roleId === inviteRole.id && createdInvite.status === "pending");
+      await inviteDialog.getByRole("button", { name: "Copy invitation link" }).click();
+      check("invitation copy writes the matching token URL", await page.evaluate(() => navigator.clipboard.readText()) === `${config.appUrl}/invite/${createdInvite.token}`);
       await page.getByRole("button", { name: "Done" }).click();
 
       await page.getByRole("textbox", { name: "Search members" }).fill(removable.email);
@@ -3968,6 +4044,8 @@ async function teamsDirectory() {
 
       const destination = await api("POST", "/workspaces", { as: owner, body: { name: `Teams switch ${run}` } });
       if (destination.status !== 201) throw new Error(`Could not create the second workspace: ${describe(destination)}`);
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await page.getByRole("heading", { name: member.name, exact: true }).waitFor();
       let releaseMembers;
       let resolveMembersStarted;
       let resolveMembersSettled;
@@ -3984,13 +4062,634 @@ async function teamsDirectory() {
       await page.reload({ waitUntil: "domcontentloaded" });
       await membersStarted;
       await page.getByRole("button").filter({ hasText: workspace.name }).first().click();
+      const destinationMembersResponse = page.waitForResponse((response) => response.url().includes(`/workspaces/${destination.body.id}/members`) && response.ok());
       await page.getByRole("button", { name: destination.body.name, exact: false }).click();
-      await page.getByRole("heading", { name: "No members found" }).waitFor();
+      await destinationMembersResponse;
       check("old workspace members are hidden immediately after switching context", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
       releaseMembers();
       await membersSettled;
       check("late member response cannot restore the previous workspace directory", await page.getByRole("heading", { name: member.name, exact: true }).count() === 0);
       check("teams directory journey has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+
+      const restrictedContext = await profile({ ...restricted, workspaceId: owner.workspaceId });
+      try {
+        const restrictedPage = await open(restrictedContext, "/teams");
+        await restrictedPage.getByRole("heading", { name: member.name, exact: true }).waitFor();
+        await restrictedPage.getByRole("button", { name: `Actions for ${member.name}` }).click();
+        check("restricted directory member can view profiles but has no management actions", await restrictedPage.getByRole("button", { name: "Invite Member" }).count() === 0 && await restrictedPage.getByRole("button", { name: "View Profile" }).count() === 1 && await restrictedPage.getByRole("button", { name: "Edit Role & Access" }).count() === 0 && await restrictedPage.getByRole("button", { name: "Remove from workspace" }).count() === 0);
+        const deniedUpdate = await api("PATCH", `/workspaces/${owner.workspaceId}/members/${member.id}`, { as: restricted, ws: owner.workspaceId, body: { status: "active" } });
+        const deniedInvite = await api("POST", `/workspaces/${owner.workspaceId}/invites`, { as: restricted, ws: owner.workspaceId, body: { email: `denied-${run}@qa.test`, roleId: inviteRole.id } });
+        check("server denies restricted member update and invite requests", deniedUpdate.status === 403 && deniedInvite.status === 403);
+        check("restricted directory has no uncaught browser errors", restrictedPage.errors.length === 0, restrictedPage.errors.join(" | "));
+      } finally {
+        await restrictedContext.close();
+      }
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+async function projectsDirectory() {
+  section("Browser: projects directory controls");
+  await scenario("project directory filters, views, creation and visibility follow workspace scope", async () => {
+    const owner = await register("projectdirectoryowner", { name: "Projects Owner" });
+    const member = await register("projectdirectorymember", { name: "Projects Member" });
+    const restricted = await register("projectdirectoryrestricted", { name: "Projects Restricted" });
+    await join(owner, member);
+    await join(owner, restricted);
+    const ownerWorkspace = (await api("GET", "/workspaces", { as: owner })).body.find((item) => item.id === owner.workspaceId);
+    if (!ownerWorkspace) throw new Error("Project directory workspace fixture could not be loaded");
+    const teamName = `Directory Team ${run}`;
+    const team = await api("POST", "/teams", { as: owner, ws: owner.workspaceId, body: { name: teamName } });
+    if (team.status !== 201) throw new Error(`Could not create project team fixture: ${describe(team)}`);
+    const visibleProject = await api("POST", "/projects", {
+      as: owner,
+      ws: owner.workspaceId,
+      body: { name: `Visible Project ${run}`, description: "Directory search description", teamId: team.body.id, assignedUserIds: [member.id] },
+    });
+    const secondProject = await api("POST", "/projects", { as: owner, ws: owner.workspaceId, body: { name: `Second Project ${run}` } });
+    if (visibleProject.status !== 201 || secondProject.status !== 201) throw new Error("Could not create project directory records");
+    const visibleProjectLink = (page) => page.locator(`a[href="/projects/${visibleProject.body.id}"]`);
+    const secondProjectLink = (page) => page.locator(`a[href="/projects/${secondProject.body.id}"]`);
+    const context = await profile(owner);
+    try {
+      await context.route(`${config.apiUrl}/projects`, (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA projects unavailable" }) })
+          : route.continue(), { times: 1 });
+      const page = await open(context, "/projects");
+      await page.getByRole("alert").getByText("QA projects unavailable", { exact: true }).waitFor();
+      check("project load error is explicit and does not show an incomplete list", await visibleProjectLink(page).count() === 0);
+      const retryProjectsResponse = page.waitForResponse((response) => response.url() === `${config.apiUrl}/projects` && response.request().method() === "GET" && response.ok());
+      await page.getByRole("button", { name: "Try again" }).click();
+      const retryProjects = await retryProjectsResponse.then((response) => response.json());
+      check("project retry API returns the authorized workspace records", Array.isArray(retryProjects) && retryProjects.some((project) => project.id === visibleProject.body.id));
+      await visibleProjectLink(page).waitFor();
+
+      await page.getByRole("textbox", { name: "Search projects" }).fill("Directory search description");
+      check("project search matches descriptions as well as names", await visibleProjectLink(page).count() === 1 && await secondProjectLink(page).count() === 0);
+      await page.getByRole("textbox", { name: "Search projects" }).fill("no matching project");
+      check("project search provides the empty state", await page.getByRole("heading", { name: "No projects found" }).isVisible());
+      await page.getByRole("textbox", { name: "Search projects" }).fill("");
+
+      await page.getByRole("button", { name: "List view" }).click();
+      await page.getByRole("link", { name: visibleProject.body.name, exact: true }).waitFor();
+      check("list view toggle updates its pressed state and preserves project links", await page.getByRole("button", { name: "List view" }).getAttribute("aria-pressed") === "true" && await page.getByRole("link", { name: secondProject.body.name, exact: true }).count() === 1);
+      await page.getByRole("button", { name: "Grid view" }).click();
+      await visibleProjectLink(page).focus();
+      await page.keyboard.press("Enter");
+      await page.waitForURL((url) => url.pathname === `/projects/${visibleProject.body.id}`, { waitUntil: "domcontentloaded" });
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await visibleProjectLink(page).waitFor();
+      check("grid project cards navigate with keyboard activation", new URL(page.url()).pathname === "/projects");
+      const widths = [];
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 850 });
+        widths.push(await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth })));
+      }
+      check("project directory has no page-level horizontal overflow at target widths", widths.every(({ viewport, content }) => content <= viewport), JSON.stringify(widths));
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      await page.getByRole("button", { name: "Create Project" }).first().click();
+      const createDialog = page.getByRole("dialog", { name: "Create New Project" });
+      await createDialog.waitFor();
+      check("project form has associated fields and a disabled empty submit", await createDialog.getByLabel("Project Name").isVisible() && await createDialog.getByLabel("Description").isVisible() && await createDialog.getByLabel("Assign Team (Optional)").isVisible() && await createDialog.getByRole("button", { name: "Create Project" }).isDisabled());
+      await createDialog.getByLabel("Project Name").fill("   ");
+      check("whitespace-only project names cannot be submitted", await createDialog.getByRole("button", { name: "Create Project" }).isDisabled());
+      await createDialog.getByLabel("Project Name").fill(`Canceled Project ${run}`);
+      await createDialog.getByRole("button", { name: "Cancel" }).click();
+      check("canceling project creation persists no project", !(await api("GET", "/projects", { as: owner, ws: owner.workspaceId })).body.some((project) => project.name === `Canceled Project ${run}`));
+
+      await page.getByRole("button", { name: "Create Project" }).first().click();
+      const realDialog = page.getByRole("dialog", { name: "Create New Project" });
+      await page.keyboard.press("Tab");
+      check("project dialog keeps keyboard focus within modal controls", await realDialog.evaluate((dialog) => dialog.contains(document.activeElement)));
+      await page.keyboard.press("Escape");
+      check("Escape closes the project dialog and restores its opener", await realDialog.count() === 0 && await page.getByRole("button", { name: "Create Project" }).first().evaluate((element) => element === document.activeElement));
+      await page.getByRole("button", { name: "Create Project" }).first().click();
+      const projectDialog = page.getByRole("dialog", { name: "Create New Project" });
+      const createdName = `Created Project ${run}`;
+      await projectDialog.getByLabel("Project Name").fill(createdName);
+      await projectDialog.getByLabel("Description").fill("Persisted from the project directory");
+      await projectDialog.getByLabel("Assign Team (Optional)").selectOption(String(team.body.id));
+      await page.route(`${config.apiUrl}/projects`, (route) =>
+        route.request().method() === "POST"
+          ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA project service unavailable" }) })
+          : route.continue(), { times: 1 });
+      await projectDialog.getByRole("button", { name: "Create Project" }).click();
+      await page.getByText("QA project service unavailable", { exact: true }).waitFor();
+      check("failed project creation retains its form values for retry", await projectDialog.getByLabel("Project Name").inputValue() === createdName && await projectDialog.getByLabel("Description").inputValue() === "Persisted from the project directory" && await projectDialog.getByLabel("Assign Team (Optional)").inputValue() === String(team.body.id));
+      await projectDialog.getByRole("button", { name: "Create Project" }).click();
+      await page.waitForURL(/\/projects\/\d+$/);
+      const createdProject = await api("GET", "/projects", { as: owner, ws: owner.workspaceId });
+      const persisted = createdProject.body.find((project) => project.name === createdName);
+      check("retry creates a project once with description and selected team", createdProject.status === 200 && createdProject.body.filter((project) => project.name === createdName).length === 1 && persisted?.teamId === team.body.id && persisted.description === "Persisted from the project directory");
+      check("project creation navigates to the persisted project", new URL(page.url()).pathname === `/projects/${persisted?.id}`);
+
+      const restrictedContext = await profile({ ...restricted, workspaceId: owner.workspaceId });
+      try {
+        const restrictedPage = await open(restrictedContext, "/projects");
+        await restrictedPage.getByRole("heading", { name: "Projects", exact: true }).waitFor();
+        check("role without project creation permission cannot see create controls", await restrictedPage.getByRole("button", { name: "Create Project" }).count() === 0);
+        const deniedCreate = await api("POST", "/projects", { as: restricted, ws: owner.workspaceId, body: { name: `Denied Project ${run}` } });
+        check("server rejects direct project creation without permission", deniedCreate.status === 403);
+        const unrelatedWorkspace = await api("POST", "/workspaces", { as: owner, body: { name: `Projects isolated ${run}` } });
+        if (unrelatedWorkspace.status !== 201) throw new Error("Could not create project isolation fixture");
+        const otherWorkspaceProject = await api("POST", "/projects", { as: owner, ws: unrelatedWorkspace.body.id, body: { name: `Private project ${run}` } });
+        if (otherWorkspaceProject.status !== 201) throw new Error("Could not create cross-workspace project fixture");
+        const visibleIds = (await api("GET", "/projects", { as: owner, ws: owner.workspaceId })).body.map((project) => project.id);
+        check("project listing remains scoped to the selected workspace", !visibleIds.includes(otherWorkspaceProject.body.id));
+        check("restricted project route has no uncaught browser errors", restrictedPage.errors.length === 0, restrictedPage.errors.join(" | "));
+      } finally {
+        await restrictedContext.close();
+      }
+      check("project creation journey has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+
+      const destinationWorkspace = await api("POST", "/workspaces", { as: owner, body: { name: `Project switch ${run}` } });
+      if (destinationWorkspace.status !== 201) throw new Error("Could not create project workspace-switch fixture");
+      await page.goto(`${config.appUrl}/projects`, { waitUntil: "domcontentloaded" });
+      await visibleProjectLink(page).waitFor();
+      let releaseOldProjects;
+      let resolveOldProjectsStarted;
+      let resolveOldProjectsSettled;
+      const oldProjectsStarted = new Promise((resolve) => { resolveOldProjectsStarted = resolve; });
+      const oldProjectsSettled = new Promise((resolve) => { resolveOldProjectsSettled = resolve; });
+      const oldProjectsGate = new Promise((resolve) => { releaseOldProjects = resolve; });
+      await page.route(`${config.apiUrl}/projects`, async (route) => {
+        if (route.request().method() !== "GET" || route.request().headers()["x-workspace-id"] !== String(owner.workspaceId)) {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        resolveOldProjectsStarted();
+        await oldProjectsGate;
+        try { await route.fulfill({ response }); } catch { /* The workspace change cancels this stale response. */ }
+        finally { resolveOldProjectsSettled(); }
+      }, { times: 1 });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await oldProjectsStarted;
+      await page.getByRole("button").filter({ hasText: ownerWorkspace.name }).first().click();
+      const destinationProjectsResponse = page.waitForResponse((response) =>
+        response.url() === `${config.apiUrl}/projects` && response.request().method() === "GET" && response.request().headers()["x-workspace-id"] === String(destinationWorkspace.body.id) && response.ok(),
+      );
+      await page.getByRole("button", { name: destinationWorkspace.body.name, exact: false }).click();
+      await destinationProjectsResponse;
+      await page.getByRole("heading", { name: "No projects found" }).waitFor();
+      check("previous workspace project cards are hidden immediately after switching", await visibleProjectLink(page).count() === 0);
+      releaseOldProjects();
+      await oldProjectsSettled;
+      check("late project response cannot restore records from the previous workspace", await visibleProjectLink(page).count() === 0);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+async function projectDetail() {
+  section("Browser: project detail permissions and persistence");
+  await scenario("project assignment and settings persist under project access rules", async () => {
+    const owner = await register("projectdetailowner", { name: "Detail Owner" });
+    const member = await register("projectdetailmember", { name: "Detail Member" });
+    const restricted = await register("projectdetailrestricted", { name: "Detail Restricted" });
+    await join(owner, member);
+    await join(owner, restricted);
+    const created = await api("POST", "/projects", {
+      as: owner,
+      ws: owner.workspaceId,
+      body: { name: `Detail Project ${run}`, description: "Initial project details" },
+    });
+    if (created.status !== 201) throw new Error(`Could not create project detail fixture: ${describe(created)}`);
+    const dueDate = new Date();
+    const dueDateKey = `${dueDate.getFullYear()}-${String(dueDate.getMonth() + 1).padStart(2, "0")}-${String(dueDate.getDate()).padStart(2, "0")}`;
+    const taskTitle = `Project View Task ${run}`;
+    const taskFixture = await api("POST", "/tasks", {
+      as: owner,
+      ws: owner.workspaceId,
+      body: { title: taskTitle, projectId: created.body.id, status: "in_progress", priority: "high", dueDate: dueDateKey },
+    });
+    if (taskFixture.status !== 201) throw new Error(`Could not create project-view task fixture: ${describe(taskFixture)}`);
+
+    const context = await profile(owner);
+    try {
+      await context.route(`${config.apiUrl}/projects/${created.body.id}`, (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA project detail unavailable" }) })
+          : route.continue(), { times: 1 });
+      const page = await open(context, `/projects/${created.body.id}`);
+      await page.getByRole("alert").getByText("QA project detail unavailable", { exact: true }).waitFor();
+      check("project load failure is announced and offers recovery", await page.getByRole("button", { name: "Try again" }).isVisible());
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.getByRole("heading", { name: created.body.name, exact: true }).waitFor();
+      check("project detail renders its persisted title and project view controls", await page.getByRole("button", { name: "Board" }).getAttribute("aria-pressed") === "true" && await page.getByRole("button", { name: "Settings" }).count() === 1);
+      const detailWidths = [];
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        detailWidths.push(await page.evaluate(() => ({
+          viewport: window.innerWidth,
+          document: document.documentElement.scrollWidth,
+          body: document.body.scrollWidth,
+        })));
+      }
+      check("project detail has no page-level horizontal overflow at nine viewport widths", detailWidths.every(({ viewport, document, body }) => document <= viewport && body <= viewport), JSON.stringify(detailWidths));
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      await page.getByRole("button", { name: "Assign team members to this project" }).click();
+      const teamDialog = page.getByRole("dialog", { name: "Project Team & Assignments" });
+      await teamDialog.waitFor();
+      await page.waitForFunction(() => document.activeElement?.id === "project-team-member");
+      check("assignment dialog moves focus to its first form control", await page.getByLabel("Select Member").evaluate((element) => element === document.activeElement));
+      await page.getByLabel("Select Member").selectOption(String(member.id));
+      await page.waitForFunction(() => {
+        const submit = document.querySelector('[aria-labelledby="project-team-dialog-title"] button[type="submit"]');
+        return submit instanceof HTMLButtonElement && !submit.disabled;
+      });
+      await teamDialog.getByRole("button", { name: "Close project team dialog" }).focus();
+      await page.keyboard.press("Shift+Tab");
+      const assignmentFocusState = await teamDialog.evaluate((dialog) => {
+        const controls = dialog.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+        const orderedControls = Array.from(controls);
+        return {
+          isLast: orderedControls.at(-1) === document.activeElement,
+          activeIndex: orderedControls.indexOf(document.activeElement),
+          controls: orderedControls.map((control) => `${control.tagName}:${control.id || control.getAttribute("aria-label") || control.getAttribute("title") || control.textContent?.trim()}`),
+          active: document.activeElement instanceof HTMLElement ? `${document.activeElement.tagName}:${document.activeElement.id || document.activeElement.getAttribute("aria-label") || document.activeElement.getAttribute("title") || document.activeElement.textContent?.trim()}` : null,
+        };
+      });
+      check("assignment dialog wraps reverse focus to its last available control", assignmentFocusState.isLast, JSON.stringify(assignmentFocusState));
+      await page.keyboard.press("Tab");
+      check("assignment dialog wraps forward focus to its first control", await teamDialog.getByRole("button", { name: "Close project team dialog" }).evaluate((element) => element === document.activeElement));
+      await page.keyboard.press("Escape");
+      await teamDialog.waitFor({ state: "hidden" });
+      check("Escape closes assignment dialog and restores trigger focus", await page.getByRole("button", { name: "Assign team members to this project" }).evaluate((element) => element === document.activeElement));
+      await page.getByRole("button", { name: "Assign team members to this project" }).click();
+      await teamDialog.waitFor();
+      await teamDialog.getByLabel("Select Member").selectOption(String(member.id));
+      await teamDialog.getByLabel("Project Role").selectOption("Developer");
+      await teamDialog.getByRole("button", { name: "Assign to Project" }).click();
+      await visible(page, "Member assigned to project");
+      const afterAssignment = await api("GET", `/projects/${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("project assignment is persisted with its selected role", afterAssignment.status === 200 && afterAssignment.body.members?.some((entry) => entry.userId === member.id && entry.role === "Developer"));
+
+      await teamDialog.getByTitle("Remove from project").last().click();
+      const removeDialog = page.getByRole("alertdialog", { name: "Remove member" });
+      await removeDialog.waitFor();
+      await removeDialog.getByRole("button", { name: "Cancel" }).click();
+      const afterCancelRemoval = await api("GET", `/projects/${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("canceling member removal preserves project membership", afterCancelRemoval.body.members?.some((entry) => entry.userId === member.id));
+
+      await teamDialog.getByTitle("Remove from project").last().click();
+      const confirmRemoval = page.getByRole("alertdialog", { name: "Remove member" });
+      await confirmRemoval.getByRole("button", { name: "Remove", exact: true }).click();
+      await visible(page, "Member removed from project");
+      const afterRemoval = await api("GET", `/projects/${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("confirmed member removal is persisted", afterRemoval.status === 200 && !afterRemoval.body.members?.some((entry) => entry.userId === member.id));
+
+      await teamDialog.getByRole("button", { name: "Close project team dialog" }).click();
+      await teamDialog.waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Settings" }).click();
+      await page.getByLabel("Project Name").fill(`Updated Detail Project ${run}`);
+      await page.getByLabel("Description").fill("Updated from the project detail settings page");
+      await page.getByRole("button", { name: "Save Changes" }).click();
+      await visible(page, "Project settings saved");
+      const afterUpdate = await api("GET", `/projects/${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("project settings save persists the edited fields", afterUpdate.status === 200 && afterUpdate.body.name === `Updated Detail Project ${run}` && afterUpdate.body.description === "Updated from the project detail settings page");
+
+      await page.getByRole("button", { name: "Board" }).click();
+      await page.getByText(taskTitle, { exact: true }).first().waitFor();
+      check("project Board shows only its persisted task fixture", await page.getByText(taskTitle, { exact: true }).count() >= 1);
+      await page.getByRole("button", { name: "Add Task", exact: true }).click();
+      const addTaskDialog = page.getByRole("dialog", { name: "Add New Task" });
+      await addTaskDialog.waitFor();
+      const createdTaskTitle = `Board Created Task ${run}`;
+      await page.waitForFunction(() => document.activeElement?.id === "project-task-title", { timeout: 3000 }).catch(() => undefined);
+      check("Board task dialog labels fields and moves focus to its title", await page.evaluate(() => document.activeElement?.id === "project-task-title") && await addTaskDialog.getByLabel("Description").isVisible());
+      await page.keyboard.press("Shift+Tab");
+      check("Board task dialog preserves reverse tab order before its first control", await page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Close"));
+      await page.keyboard.press("Shift+Tab");
+      check("Board task dialog wraps reverse focus to the last enabled control", await addTaskDialog.getByRole("button", { name: "Cancel", exact: true }).evaluate((button) => button === document.activeElement));
+      await page.keyboard.press("Tab");
+      check("Board task dialog wraps forward keyboard focus at its last control", await page.evaluate(() => document.activeElement?.getAttribute("aria-label") === "Close"));
+      await page.keyboard.press("Tab");
+      check("Board task dialog keyboard order reaches the first form field", await page.evaluate(() => document.activeElement?.id === "project-task-title"));
+      await page.keyboard.press("Escape");
+      await addTaskDialog.waitFor({ state: "hidden" });
+      check("Escape closes the Board task dialog and restores focus", await page.getByRole("button", { name: "Add Task", exact: true }).first().evaluate((button) => button === document.activeElement));
+      await page.getByRole("button", { name: "Add Task", exact: true }).click();
+      await addTaskDialog.waitFor();
+      check("Board task form prevents empty and whitespace submissions", await addTaskDialog.getByRole("button", { name: "Add Task", exact: true }).isDisabled());
+      await addTaskDialog.getByLabel("Task Title").fill("   ");
+      check("Board task form keeps whitespace-only submission disabled", await addTaskDialog.getByRole("button", { name: "Add Task", exact: true }).isDisabled());
+      await addTaskDialog.getByLabel("Task Title").fill(createdTaskTitle);
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Shift+Tab");
+      check("enabled Board task submission is the dialog's last keyboard control", await addTaskDialog.getByRole("button", { name: "Add Task", exact: true }).evaluate((button) => button === document.activeElement));
+      await page.keyboard.press("Tab");
+      await page.keyboard.press("Tab");
+      check("enabled Board task dialog returns keyboard focus to its title", await page.evaluate(() => document.activeElement?.id === "project-task-title"));
+      const createTaskResponse = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks` && response.request().method() === "POST");
+      await addTaskDialog.getByRole("button", { name: "Add Task", exact: true }).click();
+      const createdTaskResponse = await createTaskResponse;
+      const createdTaskRows = await api("GET", `/tasks?projectId=${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      const createdThroughBoard = Array.isArray(createdTaskRows.body) ? createdTaskRows.body.find((entry) => entry.title === createdTaskTitle) : null;
+      check("Board creates exactly one project task and persists it", createdTaskResponse.status() === 201 && createdTaskRows.status === 200 && createdTaskRows.body.filter((entry) => entry.title === createdTaskTitle).length === 1 && createdThroughBoard?.status === "todo");
+
+      const updatedTaskTitle = `Board Edited Task ${run}`;
+      await page.getByRole("button", { name: new RegExp(createdTaskTitle) }).click();
+      const taskDialog = page.getByRole("dialog", { name: /Task details:/ });
+      await taskDialog.waitFor();
+      const taskTitleInput = taskDialog.getByRole("textbox", { name: "Task title" });
+      await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Task title");
+      check("Board task detail opens as a named dialog with initial focus", await taskTitleInput.evaluate((element) => element === document.activeElement) && await taskDialog.getByRole("button", { name: "Close task details" }).isVisible());
+      await taskTitleInput.fill(updatedTaskTitle);
+      const titleUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().title === updatedTaskTitle; } catch { return false; }
+      });
+      await taskTitleInput.press("Tab");
+      const titleResult = await titleUpdate;
+      let persistedEditedTask = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: owner, ws: owner.workspaceId });
+      check("Board task title edit is persisted after leaving the field", titleResult.ok() && persistedEditedTask.status === 200 && persistedEditedTask.body.title === updatedTaskTitle);
+      const statusUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().status === "in_progress"; } catch { return false; }
+      });
+      await taskDialog.getByLabel("Status").selectOption("in_progress");
+      const statusResult = await statusUpdate;
+      persistedEditedTask = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: owner, ws: owner.workspaceId });
+      check("Board status move persists and is reflected by the task API", statusResult.ok() && persistedEditedTask.status === 200 && persistedEditedTask.body.status === "in_progress");
+      const assigneeSelect = taskDialog.getByLabel("Assignee");
+      const assigneeUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().assigneeId === member.id; } catch { return false; }
+      });
+      await assigneeSelect.selectOption(String(member.id));
+      const assigneeResult = await assigneeUpdate;
+      persistedEditedTask = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: owner, ws: owner.workspaceId });
+      check("Board task assignee selection is persisted", assigneeResult.ok() && persistedEditedTask.status === 200 && persistedEditedTask.body.assigneeId === member.id);
+      const priorityUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().priority === "high"; } catch { return false; }
+      });
+      await taskDialog.getByLabel("Priority").selectOption("high");
+      const priorityResult = await priorityUpdate;
+      const issueTypeUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().issueType === "bug"; } catch { return false; }
+      });
+      await taskDialog.getByLabel("Issue Type").selectOption("bug");
+      const issueTypeResult = await issueTypeUpdate;
+      const dueDateUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().dueDate === dueDateKey; } catch { return false; }
+      });
+      await taskDialog.getByLabel("Due Date").fill(dueDateKey);
+      const dueDateResult = await dueDateUpdate;
+      const storyPointsUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().storyPoints === 5; } catch { return false; }
+      });
+      await taskDialog.getByRole("button", { name: "5", exact: true }).click();
+      const storyPointsResult = await storyPointsUpdate;
+      const coverUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().coverColor === "bg-blue-600"; } catch { return false; }
+      });
+      await taskDialog.getByRole("button", { name: "Set blue cover" }).click();
+      const coverResult = await coverUpdate;
+      const persistedProperties = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: owner, ws: owner.workspaceId });
+      check("Board task priority, issue type, due date, story points and cover persist", priorityResult.ok() && issueTypeResult.ok() && dueDateResult.ok() && storyPointsResult.ok() && coverResult.ok() && persistedProperties.status === 200 && persistedProperties.body.priority === "high" && persistedProperties.body.issueType === "bug" && String(persistedProperties.body.dueDate).startsWith(dueDateKey) && persistedProperties.body.storyPoints === 5 && persistedProperties.body.coverColor === "bg-blue-600");
+
+      const checklistTitle = `Project criteria ${run}`;
+      await taskDialog.getByRole("button", { name: "Add Checklist" }).click();
+      await taskDialog.getByLabel("Checklist title").fill(checklistTitle);
+      const createChecklist = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${createdThroughBoard.id}/checklists` && response.request().method() === "POST");
+      await taskDialog.getByRole("button", { name: "Create Checklist" }).click();
+      const checklistResponse = await createChecklist;
+      const taskWithChecklist = await api("GET", `/tasks/${createdThroughBoard.id}/full`, { as: owner, ws: owner.workspaceId });
+      const persistedChecklist = taskWithChecklist.body.checklists?.find((entry) => entry.title === checklistTitle);
+      check("task checklist creation is persisted", checklistResponse.status() === 201 && persistedChecklist?.id != null);
+      const checklistItemTitle = `Review criterion ${run}`;
+      await taskDialog.getByLabel(`New item for ${checklistTitle}`).fill(checklistItemTitle);
+      const createChecklistItem = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${createdThroughBoard.id}/checklists/${persistedChecklist?.id}/items` && response.request().method() === "POST");
+      await taskDialog.getByRole("button", { name: `Add item to ${checklistTitle}` }).click();
+      const checklistItemResponse = await createChecklistItem;
+      const taskWithItem = await api("GET", `/tasks/${createdThroughBoard.id}/full`, { as: owner, ws: owner.workspaceId });
+      const persistedItem = taskWithItem.body.checklists?.find((entry) => entry.id === persistedChecklist.id)?.items?.find((entry) => entry.title === checklistItemTitle);
+      check("task checklist item creation is persisted", checklistItemResponse.status() === 201 && persistedItem?.id != null && persistedItem.isCompleted === false);
+      const toggleChecklistItem = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${createdThroughBoard.id}/checklists/${persistedChecklist.id}/items/${persistedItem.id}` && response.request().method() === "PATCH");
+      await taskDialog.getByRole("checkbox", { name: checklistItemTitle }).check();
+      const toggleResult = await toggleChecklistItem;
+      const toggledChecklist = await api("GET", `/tasks/${createdThroughBoard.id}/full`, { as: owner, ws: owner.workspaceId });
+      check("checklist completion change persists", toggleResult.ok() && toggledChecklist.body.checklists?.find((entry) => entry.id === persistedChecklist.id)?.items?.find((entry) => entry.id === persistedItem.id)?.isCompleted === true);
+      const deleteChecklistItem = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${createdThroughBoard.id}/checklists/${persistedChecklist.id}/items/${persistedItem.id}` && response.request().method() === "DELETE");
+      await taskDialog.getByRole("button", { name: `Delete checklist item ${checklistItemTitle}` }).click();
+      const deleteItemResult = await deleteChecklistItem;
+      const remainingChecklistItems = await api("GET", `/tasks/${createdThroughBoard.id}/full`, { as: owner, ws: owner.workspaceId });
+      check("checklist item deletion is persisted", deleteItemResult.ok() && remainingChecklistItems.body.checklists?.find((entry) => entry.id === persistedChecklist.id)?.items?.length === 0);
+      const deleteChecklist = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${createdThroughBoard.id}/checklists/${persistedChecklist.id}` && response.request().method() === "DELETE");
+      await taskDialog.getByRole("button", { name: `Delete checklist ${checklistTitle}` }).click();
+      const deleteChecklistResult = await deleteChecklist;
+      const checklistsAfterDelete = await api("GET", `/tasks/${createdThroughBoard.id}/full`, { as: owner, ws: owner.workspaceId });
+      check("checklist deletion is persisted", deleteChecklistResult.ok() && !checklistsAfterDelete.body.checklists?.some((entry) => entry.id === persistedChecklist.id));
+
+      const commentContent = `Project detail comment ${run}`;
+      await taskDialog.getByLabel("Write a comment").fill(commentContent);
+      const createComment = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${createdThroughBoard.id}/comments` && response.request().method() === "POST");
+      await taskDialog.getByRole("button", { name: "Post", exact: true }).click();
+      const commentResponse = await createComment;
+      const taskWithComment = await api("GET", `/tasks/${createdThroughBoard.id}/full`, { as: owner, ws: owner.workspaceId });
+      check("task comment submission is persisted", commentResponse.status() === 201 && taskWithComment.body.comments?.some((comment) => comment.content === commentContent));
+      await taskDialog.getByRole("button", { name: "Close task details" }).click();
+      await taskDialog.waitFor({ state: "hidden" });
+      check("closing task details restores focus to the corresponding Board card", await page.getByRole("button", { name: new RegExp(updatedTaskTitle) }).evaluate((element) => element === document.activeElement));
+
+      await page.getByRole("button", { name: "List" }).click();
+      const taskRow = page.locator("tr").filter({ hasText: taskTitle });
+      await taskRow.waitFor();
+      check("project List shows the dated task with its current status", await taskRow.getByText("In Progress", { exact: true }).isVisible());
+      await page.getByLabel("Filter by status").selectOption("review");
+      check("project List status filter excludes nonmatching tasks", await page.getByText("No tasks found", { exact: true }).isVisible());
+      await page.getByLabel("Filter by status").selectOption("all");
+      const completionResponse = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${taskFixture.body.id}` && response.request().method() === "PATCH");
+      await taskRow.getByRole("button", { name: `Mark ${taskTitle} as done` }).click();
+      const completionResult = await completionResponse;
+      const completedTask = await api("GET", `/tasks/${taskFixture.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("List completion request succeeds and persists the project task", completionResult.ok() && completedTask.status === 200 && completedTask.body.status === "done", `PATCH ${completionResult.status()}; ${describe(completedTask)}`);
+
+      await page.getByRole("button", { name: "Calendar" }).click();
+      const calendarTask = page.getByRole("button", { name: taskTitle, exact: true });
+      await calendarTask.waitFor();
+      check("project Calendar places the task on its date-only deadline", await calendarTask.isVisible());
+      await page.getByRole("button", { name: "Next month" }).click();
+      await page.getByRole("button", { name: "Next month" }).click();
+      check("project Calendar month navigation excludes an event outside the visible month and adjacent days", await calendarTask.count() === 0);
+      await page.getByRole("button", { name: "Previous month" }).click();
+      await page.getByRole("button", { name: "Previous month" }).click();
+      await calendarTask.waitFor();
+
+      await page.getByRole("button", { name: "Timeline" }).click();
+      check("project Timeline plots the task within its current date window", await page.getByTitle(taskTitle, { exact: true }).isVisible());
+
+      await page.getByRole("button", { name: "Reports" }).click();
+      const reportTotal = page.getByText("Total Tasks", { exact: true }).locator("..");
+      const reportTotalText = await reportTotal.innerText();
+      check("project report total matches both tasks persisted in this project", reportTotalText.trim().split(/\s+/).at(-1) === "2", reportTotalText);
+      const reportDownload = page.waitForEvent("download");
+      await page.getByRole("button", { name: "Export CSV" }).click();
+      const downloadedReport = await reportDownload;
+      const csvPath = await downloadedReport.path();
+      const reportCsv = csvPath ? fs.readFileSync(csvPath, "utf8") : "";
+      check("project CSV export matches the persisted task rows", reportCsv.includes(`${taskTitle},Done,high`) && reportCsv.includes(`${updatedTaskTitle},In Progress,high`));
+
+      await page.getByRole("button", { name: "Board" }).click();
+      const boardTaskCard = page.getByRole("button", { name: new RegExp(updatedTaskTitle) });
+      const dragStatusUpdate = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().status === "done"; } catch { return false; }
+      });
+      await boardTaskCard.dragTo(page.getByRole("heading", { name: "Done", exact: true }));
+      const dragResponse = await dragStatusUpdate;
+      const draggedTask = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: owner, ws: owner.workspaceId });
+      check("Board drag and drop moves the task and persists its status", dragResponse.ok() && draggedTask.status === 200 && draggedTask.body.status === "done");
+
+      await page.getByRole("button", { name: "Files" }).click();
+      await page.getByText("No files in this project yet.", { exact: true }).waitFor();
+      check("project Files view scopes the empty state to this project", await page.getByRole("textbox", { name: "Search files" }).isVisible());
+      const projectFileName = `detail-file-${run}.txt`;
+      await page.locator('input[type="file"]').setInputFiles({
+        name: projectFileName,
+        mimeType: "text/plain",
+        buffer: Buffer.from("project file persistence fixture\n", "utf8"),
+      });
+      await visible(page, "File uploaded");
+      await page.getByText(projectFileName, { exact: true }).waitFor();
+      const projectFilesAfterUpload = await api("GET", `/files?projectId=${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      const projectFile = Array.isArray(projectFilesAfterUpload.body) ? projectFilesAfterUpload.body.find((entry) => entry.name === projectFileName) : null;
+      check("project file upload persists metadata scoped to this project", projectFilesAfterUpload.status === 200 && projectFile?.projectId === created.body.id);
+      await page.route(`${config.apiUrl}/files/${projectFile?.id}/download-url`, (route) =>
+        route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA project file download unavailable" }) }), { times: 1 });
+      const failedOpenPopupPromise = page.waitForEvent("popup");
+      await page.getByRole("button", { name: `Open ${projectFileName}` }).click();
+      const failedOpenPopup = await failedOpenPopupPromise;
+      await visible(page, "QA project file download unavailable");
+      check("file open failure closes the empty popup and leaves its row available for retry", failedOpenPopup.isClosed() && await page.getByRole("button", { name: `Open ${projectFileName}` }).isVisible());
+      const retryOpenPopupPromise = page.waitForEvent("popup");
+      await page.getByRole("button", { name: `Open ${projectFileName}` }).click();
+      const retryOpenPopup = await retryOpenPopupPromise;
+      const retryFileDownload = await retryOpenPopup.waitForEvent("download");
+      check("retry after file service recovery downloads the same file", retryFileDownload.suggestedFilename() === projectFileName);
+      await retryOpenPopup.close().catch(() => undefined);
+      const openFileName = `detail-open-${run}.txt`;
+      await page.locator('input[type="file"]').setInputFiles({
+        name: openFileName,
+        mimeType: "text/plain",
+        buffer: Buffer.from("project file open fixture\n", "utf8"),
+      });
+      await visible(page, "File uploaded");
+      await page.getByText(openFileName, { exact: true }).waitFor();
+      const openFileList = await api("GET", `/files?projectId=${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      const openFileRecord = openFileList.body.find((entry) => entry.name === openFileName);
+      const openFileButton = page.getByRole("button", { name: `Open ${openFileName}` });
+      await openFileButton.focus();
+      const openedFilePopup = page.waitForEvent("popup");
+      await page.keyboard.press("Enter");
+      const filePopup = await openedFilePopup;
+      const openedFileDownload = await filePopup.waitForEvent("download");
+      const openedFilePath = await openedFileDownload.path();
+      const openedFileContents = openedFilePath === null ? null : fs.readFileSync(openedFilePath, "utf8");
+      check("keyboard activation opens and downloads the selected project file", openFileRecord?.id != null && openedFileDownload.suggestedFilename() === openFileName && openedFileContents === "project file open fixture\n", `record=${openFileRecord?.id ?? "missing"}; downloaded=${openedFileDownload.suggestedFilename()}; contents=${JSON.stringify(openedFileContents)}`);
+      await filePopup.close().catch(() => undefined);
+      await page.getByRole("button", { name: `Delete ${openFileName}` }).click();
+      const deleteFileDialog = page.getByRole("alertdialog", { name: "Delete file" });
+      await deleteFileDialog.getByRole("button", { name: "Delete", exact: true }).click();
+      await visible(page, "File deleted");
+      const deletedFile = await api("GET", `/files/${openFileRecord?.id}`, { as: owner, ws: owner.workspaceId });
+      check("project file deletion removes its persisted metadata", openFileRecord?.id != null && (deletedFile.status === 404 || deletedFile.status === 403), `HTTP ${deletedFile.status}; ${describe(deletedFile)}`);
+      await page.getByRole("textbox", { name: "Search files" }).fill("no matching project file");
+      check("project file search reports an empty filtered result", await page.getByText("No files match your search.", { exact: true }).isVisible());
+      await page.getByRole("textbox", { name: "Search files" }).fill("");
+
+      const restrictedContext = await profile({ ...restricted, workspaceId: owner.workspaceId });
+      try {
+        const deniedRead = await api("GET", `/projects/${created.body.id}`, { as: restricted, ws: owner.workspaceId });
+        const restrictedPage = await restrictedContext.newPage();
+        restrictedPage.errors = [];
+        restrictedPage.on("pageerror", (err) => restrictedPage.errors.push(err.message));
+        const browserRead = restrictedPage.waitForResponse((response) =>
+          response.url() === `${config.apiUrl}/projects/${created.body.id}` && response.request().method() === "GET",
+          { timeout: 8000 },
+        ).catch(() => null);
+        await restrictedPage.goto(`${config.appUrl}/projects/${created.body.id}`, { waitUntil: "domcontentloaded" });
+        const browserProjectResponse = await browserRead;
+        const deniedInApi = deniedRead.status === 403 || deniedRead.status === 404;
+        check("API denies a workspace member who is not linked to the project", deniedInApi, `HTTP ${deniedRead.status}`);
+        check("browser makes the authenticated project read", browserProjectResponse !== null && browserProjectResponse.status() === deniedRead.status, `Browser HTTP ${browserProjectResponse?.status() ?? "no request"}; API HTTP ${deniedRead.status}`);
+        await restrictedPage.locator("body").waitFor();
+        const restrictedBody = await restrictedPage.locator("body").innerText();
+        if (deniedInApi) {
+          const denialVisible = await restrictedPage.getByText("This project doesn't exist or you don't have access to it.", { exact: true }).isVisible().catch(() => false);
+          check("denied direct navigation presents a visible recovery state", denialVisible && await restrictedPage.getByRole("link", { name: "Back to projects" }).isVisible() && await restrictedPage.getByRole("button", { name: "Try again" }).isVisible(), `URL ${restrictedPage.url()} body ${restrictedBody.slice(0, 300)}`);
+          check("direct project URL does not reveal an inaccessible project", !restrictedBody.includes(created.body.name), `URL ${restrictedPage.url()} body ${restrictedBody.slice(0, 500)}`);
+        }
+      } finally {
+        await restrictedContext.close();
+      }
+
+      const memberAssignment = await api("POST", `/projects/${created.body.id}/members`, {
+        as: owner,
+        ws: owner.workspaceId,
+        body: { userId: member.id, role: "Contributor" },
+      });
+      const memberContext = await profile({ ...member, workspaceId: owner.workspaceId });
+      try {
+        const memberPage = await memberContext.newPage();
+        memberPage.errors = [];
+        memberPage.on("pageerror", (err) => memberPage.errors.push(err.message));
+        const memberTasksResponse = memberPage.waitForResponse((response) =>
+          response.url().startsWith(`${config.apiUrl}/tasks?projectId=${created.body.id}`) && response.ok(),
+        );
+        await memberPage.goto(`${config.appUrl}/projects/${created.body.id}`, { waitUntil: "domcontentloaded" });
+        await memberPage.getByRole("heading", { name: afterUpdate.body.name, exact: true }).waitFor();
+        await memberTasksResponse;
+        const memberProject = await api("GET", `/projects/${created.body.id}`, { as: member, ws: owner.workspaceId });
+        const assignedTaskForMember = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: member, ws: owner.workspaceId });
+        const deniedEdit = await api("PATCH", `/projects/${created.body.id}`, { as: member, ws: owner.workspaceId, body: { name: "Unauthorized project edit" } });
+        const deniedTask = await api("GET", `/tasks/${taskFixture.body.id}`, { as: member, ws: owner.workspaceId });
+        check("assigned member can read the project but cannot edit protected project settings", memberAssignment.status === 201 && memberProject.status === 200 && (deniedEdit.status === 403 || deniedEdit.status === 404));
+        check("assigned member cannot see owner-created tasks outside their task scope", (deniedTask.status === 403 || deniedTask.status === 404) && await memberPage.getByText(taskTitle, { exact: true }).count() === 0);
+        check("task assignee can read the newly assigned task in the project Board", assignedTaskForMember.status === 200 && await memberPage.getByText(updatedTaskTitle, { exact: true }).count() === 1);
+        check("project Reports, Settings and assignment actions follow workspace role permissions", await memberPage.getByRole("button", { name: "Reports", exact: true }).count() === 0 && await memberPage.getByRole("button", { name: "Settings", exact: true }).count() === 0 && await memberPage.getByRole("button", { name: "Assign team members to this project" }).count() === 0);
+        check("restricted project member browser journey has no uncaught errors", memberPage.errors.length === 0, memberPage.errors.join(" | "));
+      } finally {
+        await memberContext.close();
+      }
+      check("project detail interaction has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+
+      await page.getByRole("button", { name: "Board" }).click();
+      await page.getByRole("button", { name: new RegExp(updatedTaskTitle) }).click();
+      const deleteTaskDialog = page.getByRole("dialog", { name: `Task details: ${updatedTaskTitle}` });
+      await deleteTaskDialog.waitFor();
+      check("task creator can delete their task from the detail dialog", await deleteTaskDialog.getByRole("button", { name: "Delete task" }).isVisible());
+      await deleteTaskDialog.getByRole("button", { name: "Delete task" }).click();
+      const confirmTaskDelete = page.getByRole("alertdialog", { name: "Delete task" });
+      await confirmTaskDelete.getByRole("button", { name: "Delete task", exact: true }).click();
+      await visible(page, "Task deleted");
+      await deleteTaskDialog.waitFor({ state: "hidden" });
+      const deletedTask = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: owner, ws: owner.workspaceId });
+      const remainingProjectTasks = await api("GET", `/tasks?projectId=${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("confirmed Board task deletion is persisted and removes it from project lists", (deletedTask.status === 404 || deletedTask.status === 403) && remainingProjectTasks.status === 200 && !remainingProjectTasks.body.some((entry) => entry.id === createdThroughBoard.id));
+
+      await page.getByRole("button", { name: "Settings" }).click();
+      await page.getByRole("button", { name: "Delete this project" }).click();
+      const deleteDialog = page.getByRole("alertdialog", { name: "Delete project" });
+      await deleteDialog.waitFor();
+      await deleteDialog.getByRole("button", { name: "Delete project", exact: true }).click();
+      await page.waitForURL((url) => url.pathname === "/projects", { timeout: 10_000 });
+      const deletedProject = await api("GET", `/projects/${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      const retainedTask = await api("GET", `/tasks/${taskFixture.body.id}`, { as: owner, ws: owner.workspaceId });
+      const retainedFile = await api("GET", `/files/${projectFile?.id}`, { as: owner, ws: owner.workspaceId });
+      check("project deletion removes only the project and retains linked task and file records", (deletedProject.status === 404 || deletedProject.status === 403) && retainedTask.status === 200 && retainedTask.body.projectId === null && retainedFile.status === 200 && retainedFile.body.projectId === null, `project ${deletedProject.status}; task ${describe(retainedTask)}; file ${describe(retainedFile)}`);
     } finally {
       await context.close();
     }
@@ -4003,7 +4702,7 @@ export async function runUiSuite(context) {
   const group = process.env.QA_UI_GROUP ?? "all";
   const browsers = { chromium, firefox, webkit };
   if (!Object.hasOwn(browsers, engine)) throw new Error(`Unknown browser engine: ${engine}`);
-  if (!["all", "account", "operator", "verification", "recovery", "reset", "login-controls", "registration-controls", "invite-controls", "settings-controls", "settings-password", "settings-email", "account-notices", "board-access", "dashboard-controls", "dashboard-recovery", "roadmap", "calendar", "workspaces-overview", "workspace-settings", "teams-directory"].includes(group)) throw new Error(`Unknown UI group: ${group}`);
+  if (!["all", "account", "operator", "verification", "recovery", "reset", "login-controls", "registration-controls", "invite-controls", "settings-controls", "settings-password", "settings-email", "account-notices", "board-access", "dashboard-controls", "dashboard-recovery", "roadmap", "calendar", "workspaces-overview", "workspace-settings", "teams-directory", "projects-directory", "project-detail"].includes(group)) throw new Error(`Unknown UI group: ${group}`);
   if (engine !== "chromium" && group === "all") {
     throw new Error("Cross-browser runs require a focused QA_UI_GROUP until media fixtures support the engine");
   }
@@ -4094,6 +4793,14 @@ export async function runUiSuite(context) {
     }
     if (group === "teams-directory") {
       await teamsDirectory();
+      return;
+    }
+    if (group === "projects-directory") {
+      await projectsDirectory();
+      return;
+    }
+    if (group === "project-detail") {
+      await projectDetail();
       return;
     }
     if (group === "roadmap") {

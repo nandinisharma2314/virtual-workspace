@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Avatar from "@/components/Avatar";
 import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
@@ -29,6 +29,41 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
   const [submitting, setSubmitting] = useState(false);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
+  const addTaskDialogRef = useRef<HTMLDivElement>(null);
+  const addTaskTitleRef = useRef<HTMLInputElement>(null);
+  const addTaskOpenerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!isAddModalOpen) return;
+    addTaskTitleRef.current?.focus();
+    return () => {
+      if (addTaskOpenerRef.current?.isConnected) addTaskOpenerRef.current.focus();
+      addTaskOpenerRef.current = null;
+    };
+  }, [isAddModalOpen]);
+
+  const handleAddTaskDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Escape" && !submitting) {
+      event.preventDefault();
+      setIsAddModalOpen(false);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const dialog = event.currentTarget;
+    const controls = dialog.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    );
+    if (!controls.length) return;
+    const first = controls[0];
+    const last = controls[controls.length - 1];
+    if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
 
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -77,6 +112,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
 
   const openAddTask = (status: TaskStatus) => {
     if (!canCreateTask) return;
+    addTaskOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setTargetStatus(status);
     setIsAddModalOpen(true);
   };
@@ -147,6 +183,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                     colTasks.map((task) => (
                       <div
                         key={task.id}
+                        data-task-card-id={task.id}
                         role="button"
                         tabIndex={0}
                         draggable={canMoveTasks}
@@ -241,10 +278,12 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
       {/* Add Task Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+          <div ref={addTaskDialogRef} role="dialog" aria-modal="true" aria-labelledby="project-add-task-dialog-title" tabIndex={-1} onKeyDown={handleAddTaskDialogKeyDown} className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">
             <div className="flex justify-between items-center p-5 border-b border-gray-100">
-              <h2 className="text-lg font-bold text-gray-900">Add New Task</h2>
+              <h2 id="project-add-task-dialog-title" className="text-lg font-bold text-gray-900">Add New Task</h2>
               <button
+                type="button"
+                disabled={submitting}
                 onClick={() => setIsAddModalOpen(false)}
                 className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
                 aria-label="Close"
@@ -256,6 +295,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
               <div>
                 <label htmlFor="project-task-title" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">Task Title</label>
                 <input
+                  ref={addTaskTitleRef}
                   id="project-task-title"
                   type="text"
                   required
@@ -312,6 +352,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
               <div className="pt-2 flex justify-end gap-2.5">
                 <button
                   type="button"
+                  disabled={submitting}
                   onClick={() => setIsAddModalOpen(false)}
                   className="px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100 rounded-xl transition-colors"
                 >

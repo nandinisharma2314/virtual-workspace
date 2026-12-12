@@ -1,7 +1,8 @@
 "use client";
 
 import type { ProjectRecord } from "@/lib/projectRecords";
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
+import Link from "next/link";
 import { Search, Plus, LayoutGrid, List, FolderOpen, Clock, X } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
@@ -12,7 +13,9 @@ import { projectStatusLabel } from "./projectStatus";
 
 export default function ProjectsDirectory() {
   const { currentWorkspace, can } = useWorkspace();
+  const workspaceId = currentWorkspace?.id ?? null;
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
+  const [projectsWorkspaceId, setProjectsWorkspaceId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
@@ -23,42 +26,133 @@ export default function ProjectsDirectory() {
   const [newTeamId, setNewTeamId] = useState<number | "">("");
   const [creating, setCreating] = useState(false);
   const [teams, setTeams] = useState<{ id: number; name: string }[]>([]);
+  const [teamsWorkspaceId, setTeamsWorkspaceId] = useState<number | null>(null);
+  const requestVersion = useRef(0);
+  const activeRead = useRef<AbortController | null>(null);
+  const createDialogRef = useRef<HTMLDivElement>(null);
+  const createOpenerRef = useRef<HTMLElement | null>(null);
+  const createCloseRef = useRef<() => void>(() => {});
+  useEffect(() => {
+    createCloseRef.current = () => setIsCreateModalOpen(false);
+  }, []);
   const router = useRouter();
 
   const fetchProjects = useCallback(async () => {
-    if (!currentWorkspace?.id) return;
+    const requestId = ++requestVersion.current;
+    activeRead.current?.abort();
+    const controller = new AbortController();
+    activeRead.current = controller;
+    setLoading(true);
+    setLoadError(null);
+    if (!workspaceId) {
+      setProjects([]);
+      setTeams([]);
+      setProjectsWorkspaceId(null);
+      setTeamsWorkspaceId(null);
+      setLoading(false);
+      return;
+    }
     const headers = getAuthHeaders();
-    return Promise.all([
-        fetch(`${API_URL}/projects`, { headers }),
-        fetch(`${API_URL}/teams`, { headers }),
-      ])
-      .then(async ([projRes, teamRes]) => {
+    try {
+      const [projectResponse, teamResponse] = await Promise.all([
+        fetch(`${API_URL}/projects`, { headers, signal: controller.signal }),
+        fetch(`${API_URL}/teams`, { headers, signal: controller.signal }),
+      ]);
+      if (requestId !== requestVersion.current || controller.signal.aborted) return;
+      if (!projectResponse.ok) {
+        setLoadError(await readApiError(projectResponse, "Projects could not be loaded."));
+        setProjects([]);
+        setProjectsWorkspaceId(null);
+        return;
+      }
+      const projectData: unknown = await projectResponse.json();
+      if (requestId !== requestVersion.current || controller.signal.aborted) return;
+      if (!Array.isArray(projectData) || !projectData.every((item) =>
+        typeof item === "object" && item !== null && Number.isInteger((item as Record<string, unknown>).id) && typeof (item as Record<string, unknown>).name === "string",
+      )) {
+        setLoadError("Projects could not be loaded because the response was invalid.");
+        setProjects([]);
+        setProjectsWorkspaceId(null);
+        return;
+      }
+      setProjects(projectData as ProjectRecord[]);
+      setProjectsWorkspaceId(workspaceId);
+      if (teamResponse.ok) {
+        const teamData: unknown = await teamResponse.json();
+        if (requestId !== requestVersion.current || controller.signal.aborted) return;
+        const validTeams = Array.isArray(teamData) && teamData.every((item) =>
+          typeof item === "object" && item !== null && Number.isInteger((item as Record<string, unknown>).id) && typeof (item as Record<string, unknown>).name === "string",
+        ) ? teamData as { id: number; name: string }[] : [];
+        setTeams(validTeams);
+        setTeamsWorkspaceId(workspaceId);
+      } else {
+        setTeams([]);
+        setTeamsWorkspaceId(null);
+      }
+      setLoadError(null);
+    } catch (err) {
+      if (controller.signal.aborted || requestId !== requestVersion.current) return;
+      console.error("Failed to fetch projects or teams:", err);
+      setLoadError(NETWORK_ERROR_MESSAGE);
+      setProjects([]);
+      setProjectsWorkspaceId(null);
+    } finally {
+      if (requestId === requestVersion.current) setLoading(false);
+    }
+  }, [workspaceId]);
 
-        if (projRes.ok) {
-          const data = await projRes.json();
-          setProjects(Array.isArray(data) ? data : []);
-          setLoadError(null);
-        } else {
-          setLoadError(await readApiError(projRes, "Projects could not be loaded."));
-        }
-        if (teamRes.ok) {
-          const teamData = await teamRes.json();
-          setTeams(Array.isArray(teamData) ? teamData : []);
-        }
-      })
-      .catch((err) => {
-        console.error("Failed to fetch projects or teams:", err);
-        setLoadError(NETWORK_ERROR_MESSAGE);
-      })
-      .finally(() => {
-        setLoading(false);
-      });
-  }, [currentWorkspace?.id]);
+  const openCreateModal = (event: React.MouseEvent<HTMLButtonElement>) => {
+    createOpenerRef.current = event.currentTarget;
+    setIsCreateModalOpen(true);
+  };
 
   // Reloads when the workspace changes.
   useEffect(() => {
-    fetchProjects();
+    let isCurrentEffect = true;
+    queueMicrotask(() => {
+      if (isCurrentEffect) void fetchProjects();
+    });
+    return () => {
+      isCurrentEffect = false;
+      requestVersion.current += 1;
+      activeRead.current?.abort();
+      activeRead.current = null;
+    };
   }, [fetchProjects]);
+
+  useEffect(() => {
+    if (!isCreateModalOpen) return;
+    const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const opener = createOpenerRef.current;
+    const dialog = createDialogRef.current;
+    const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+    ) ?? []);
+    focusable()[0]?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        createCloseRef.current();
+      } else if (event.key === "Tab") {
+        const elements = focusable();
+        if (elements.length === 0) return;
+        const first = elements[0];
+        const last = elements[elements.length - 1];
+        if (event.shiftKey && document.activeElement === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && document.activeElement === last) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      (previouslyFocused ?? opener)?.focus();
+    };
+  }, [isCreateModalOpen]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -99,6 +193,8 @@ export default function ProjectsDirectory() {
     (p.name || "").toLowerCase().includes(searchQuery.toLowerCase()) ||
     (p.description || "").toLowerCase().includes(searchQuery.toLowerCase())
   );
+  const visibleProjects = projectsWorkspaceId === workspaceId ? filteredProjects : [];
+  const visibleTeams = teamsWorkspaceId === workspaceId ? teams : [];
 
   return (
     <div className="flex flex-col w-full h-full bg-[#FAFBFC] overflow-y-auto">
@@ -113,7 +209,8 @@ export default function ProjectsDirectory() {
           </div>
           {can("projects:create") && (
             <button
-              onClick={() => setIsCreateModalOpen(true)}
+              type="button"
+              onClick={openCreateModal}
               className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 transition-colors cursor-pointer"
             >
               <Plus size={16} strokeWidth={2.5} />
@@ -129,6 +226,7 @@ export default function ProjectsDirectory() {
             <input
               type="text"
               placeholder="Search projects..."
+              aria-label="Search projects"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               className="w-full rounded-lg border border-gray-200/80 bg-white py-1.5 pl-8 pr-3 text-sm text-gray-800 placeholder:text-gray-400 focus:border-indigo-400 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
@@ -139,12 +237,16 @@ export default function ProjectsDirectory() {
             <div className="flex bg-gray-100 p-0.5 rounded-lg">
               <button
                 onClick={() => setViewMode("grid")}
+                aria-label="Grid view"
+                aria-pressed={viewMode === "grid"}
                 className={`p-1.5 rounded-md transition-colors ${viewMode === "grid" ? "bg-white text-gray-800 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
               >
                 <LayoutGrid size={14} />
               </button>
               <button
                 onClick={() => setViewMode("list")}
+                aria-label="List view"
+                aria-pressed={viewMode === "list"}
                 className={`p-1.5 rounded-md transition-colors ${viewMode === "list" ? "bg-white text-gray-800 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
               >
                 <List size={14} />
@@ -160,9 +262,9 @@ export default function ProjectsDirectory() {
           <div className="flex justify-center items-center py-20">
             <div className="h-7 w-7 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
           </div>
-        ) : loadError && projects.length === 0 ? (
+        ) : loadError && visibleProjects.length === 0 ? (
           <ErrorState message={loadError} onRetry={fetchProjects} className="py-20" />
-        ) : filteredProjects.length === 0 ? (
+        ) : visibleProjects.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-20 text-center">
             <div className="h-16 w-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-4">
               <FolderOpen size={32} />
@@ -173,7 +275,8 @@ export default function ProjectsDirectory() {
             </p>
             {can("projects:create") && (
               <button
-                onClick={() => setIsCreateModalOpen(true)}
+              type="button"
+              onClick={openCreateModal}
                 className="flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-indigo-700 transition-colors cursor-pointer"
               >
                 <Plus size={16} strokeWidth={2.5} />
@@ -183,10 +286,10 @@ export default function ProjectsDirectory() {
           </div>
         ) : viewMode === "grid" ? (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-            {filteredProjects.map((project) => (
-              <div
+            {visibleProjects.map((project) => (
+              <Link
                 key={project.id}
-                onClick={() => router.push(`/projects/${project.id}`)}
+                href={`/projects/${project.id}`}
                 className="group flex flex-col rounded-xl border border-gray-200/80 bg-white p-5 hover:border-indigo-300 hover:shadow-md transition-all cursor-pointer"
               >
                 <div className="flex items-start justify-between mb-3">
@@ -231,7 +334,7 @@ export default function ProjectsDirectory() {
                     </span>
                   </div>
                 </div>
-              </div>
+              </Link>
             ))}
           </div>
         ) : (
@@ -246,11 +349,10 @@ export default function ProjectsDirectory() {
                 </tr>
               </thead>
               <tbody>
-                {filteredProjects.map((project) => (
+                {visibleProjects.map((project) => (
                   <tr
                     key={project.id}
-                    onClick={() => router.push(`/projects/${project.id}`)}
-                    className="border-b border-gray-100 hover:bg-gray-50/50 transition-colors cursor-pointer last:border-0"
+                    className="border-b border-gray-100 hover:bg-gray-50/50 transition-colors last:border-0"
                   >
                     <td className="px-5 py-4">
                       <div className="flex items-center gap-3">
@@ -258,7 +360,7 @@ export default function ProjectsDirectory() {
                           <FolderOpen size={16} strokeWidth={2.5} />
                         </div>
                         <div>
-                          <div className="text-[14px] font-bold text-gray-900">{project.name}</div>
+                          <Link href={`/projects/${project.id}`} className="text-[14px] font-bold text-gray-900 hover:text-indigo-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-600">{project.name}</Link>
                           <div className="text-[12px] text-gray-500">{project.description || "No description"}</div>
                         </div>
                       </div>
@@ -303,11 +405,12 @@ export default function ProjectsDirectory() {
       {/* Create Project Modal */}
       {isCreateModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+          <div ref={createDialogRef} role="dialog" aria-modal="true" aria-labelledby="create-project-dialog-title" tabIndex={-1} className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">
             <div className="flex justify-between items-center p-5 border-b border-gray-100">
-              <h2 className="text-lg font-bold text-gray-900">Create New Project</h2>
+              <h2 id="create-project-dialog-title" className="text-lg font-bold text-gray-900">Create New Project</h2>
               <button
                 onClick={() => setIsCreateModalOpen(false)}
+                aria-label="Close project form"
                 className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
               >
                 <X size={18} />
@@ -315,11 +418,13 @@ export default function ProjectsDirectory() {
             </div>
             <form onSubmit={handleCreateProject} className="p-5 space-y-4">
               <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
+                <label htmlFor="project-name" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
                   Project Name
                 </label>
                 <input
                   type="text"
+                  id="project-name"
+                  maxLength={255}
                   required
                   value={newName}
                   onChange={(e) => setNewName(e.target.value)}
@@ -329,11 +434,13 @@ export default function ProjectsDirectory() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
+                <label htmlFor="project-description" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
                   Description
                 </label>
                 <textarea
                   value={newDescription}
+                  id="project-description"
+                  maxLength={5000}
                   onChange={(e) => setNewDescription(e.target.value)}
                   placeholder="Briefly describe the project goals..."
                   rows={3}
@@ -342,16 +449,17 @@ export default function ProjectsDirectory() {
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
+                <label htmlFor="project-team" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
                   Assign Team (Optional)
                 </label>
                 <select
                   value={newTeamId}
+                  id="project-team"
                   onChange={(e) => setNewTeamId(e.target.value ? Number(e.target.value) : "")}
                   className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
                 >
                   <option value="">No Team</option>
-                  {teams.map(t => (
+                  {visibleTeams.map(t => (
                     <option key={t.id} value={t.id}>{t.name}</option>
                   ))}
                 </select>

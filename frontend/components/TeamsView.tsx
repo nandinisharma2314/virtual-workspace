@@ -28,7 +28,13 @@ const NO_DEPARTMENT = "No department";
 const departmentOf = (m: Member) => m.department?.trim() || NO_DEPARTMENT;
 const roleTitle = (m: Member) => m.customRoleLabel || m.roleName || "Member";
 
-function Modal({ isOpen, onClose, title, children }: { isOpen: boolean; onClose: () => void; title: string; children: React.ReactNode }) {
+function Modal({ isOpen, onClose, title, children, returnFocusRef }: {
+  isOpen: boolean;
+  onClose: () => void;
+  title: string;
+  children: React.ReactNode;
+  returnFocusRef?: React.RefObject<HTMLElement | null>;
+}) {
   const dialogRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
 
@@ -39,6 +45,7 @@ function Modal({ isOpen, onClose, title, children }: { isOpen: boolean; onClose:
   useEffect(() => {
     if (!isOpen) return;
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const returnFocusTarget = returnFocusRef?.current;
     const dialog = dialogRef.current;
     const focusable = () => Array.from(dialog?.querySelectorAll<HTMLElement>(
       'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
@@ -71,9 +78,9 @@ function Modal({ isOpen, onClose, title, children }: { isOpen: boolean; onClose:
     document.addEventListener("keydown", handleKeyDown);
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
-      previouslyFocused?.focus();
+      (returnFocusTarget ?? previouslyFocused)?.focus();
     };
-  }, [isOpen]);
+  }, [isOpen, returnFocusRef]);
 
   if (!isOpen) return null;
   return (
@@ -107,12 +114,13 @@ function MemberCard({
 }: {
   member: Member;
   messageHref: string | null;
-  onViewProfile: () => void;
+  onViewProfile: (opener: HTMLButtonElement | null) => void;
   onEditMember?: () => void;
   onRemoveMember?: () => void;
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
+  const actionsButtonRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     function handleClickOutside(event: MouseEvent) {
@@ -128,6 +136,7 @@ function MemberCard({
     <div className={`group relative flex flex-col rounded-2xl border border-gray-200/80 bg-white p-5 shadow-xs transition-all hover:shadow-md hover:border-gray-300 ${suspended ? "opacity-70" : ""}`}>
       <div className="absolute right-4 top-4" ref={menuRef}>
         <button
+          ref={actionsButtonRef}
           onClick={() => setIsOpen(!isOpen)}
           aria-label={`Actions for ${member.name}`}
           className={`text-gray-400 hover:text-gray-600 p-1 rounded-md hover:bg-gray-50 transition-opacity ${isOpen ? "opacity-100 bg-gray-50" : "opacity-0 group-hover:opacity-100 focus:opacity-100"}`}
@@ -137,7 +146,7 @@ function MemberCard({
 
         {isOpen && (
           <div className="absolute right-0 top-8 w-44 rounded-xl bg-white shadow-[0_4px_20px_-4px_rgba(0,0,0,0.1)] border border-gray-100 py-1.5 z-20">
-            <button onClick={() => { setIsOpen(false); onViewProfile(); }} className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-semibold text-gray-700 hover:bg-gray-50 hover:text-indigo-600 transition-colors">
+            <button onClick={() => { onViewProfile(actionsButtonRef.current); setIsOpen(false); }} className="w-full flex items-center gap-2.5 px-3.5 py-2 text-[13px] font-semibold text-gray-700 hover:bg-gray-50 hover:text-indigo-600 transition-colors">
               <User size={14} />
               View Profile
             </button>
@@ -302,6 +311,7 @@ export default function TeamsView() {
 
   // Modals state
   const [viewingMember, setViewingMember] = useState<Member | null>(null);
+  const profileOpenerRef = useRef<HTMLElement | null>(null);
   const [editingMember, setEditingMember] = useState<Member | null>(null);
   const [editForm, setEditForm] = useState({ roleId: 0, customRoleLabel: "", status: "active" });
   const [isAddingMember, setIsAddingMember] = useState(false);
@@ -515,7 +525,10 @@ export default function TeamsView() {
                   key={member.id}
                   member={member}
                   messageHref={dmHrefFor(member)}
-                  onViewProfile={() => setViewingMember(member)}
+                  onViewProfile={(opener) => {
+                    profileOpenerRef.current = opener;
+                    setViewingMember(member);
+                  }}
                   onEditMember={canEditMembers && manageable ? () => openEdit(member) : undefined}
                   onRemoveMember={canRemoveMembers && manageable ? () => setRemovingMember(member) : undefined}
                 />
@@ -540,7 +553,7 @@ export default function TeamsView() {
       </div>
 
       {/* View Profile Modal */}
-      <Modal isOpen={!!viewingMember} onClose={() => setViewingMember(null)} title="Member Profile">
+      <Modal isOpen={!!viewingMember} onClose={() => setViewingMember(null)} title="Member Profile" returnFocusRef={profileOpenerRef}>
         {viewingMember && (
           <div className="flex flex-col items-center">
             <div className="mb-4">

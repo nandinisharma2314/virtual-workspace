@@ -157,15 +157,13 @@ function ProjectFileList({ projectId }: { projectId?: number }) {
                   return (
                     <tr
                       key={file.id}
-                      className="border-b border-gray-50 hover:bg-gray-50/50 transition-colors group cursor-pointer"
-                      onClick={() => handleOpen(file)}
-                      title="Open file"
+                      className="border-b border-gray-50 hover:bg-gray-50/50 transition-colors group"
                     >
                       <td className="py-3 px-5">
-                        <div className="flex items-center gap-3">
+                        <button type="button" onClick={() => handleOpen(file)} title="Open file" aria-label={`Open ${file.name}`} className="flex items-center gap-3 text-left">
                           {fileIcon(file.name, file.type)}
                           <span className="text-[13px] font-bold text-gray-900 break-all">{file.name}</span>
-                        </div>
+                        </button>
                       </td>
                       <td className="py-3 px-5">
                         <div className="flex items-center gap-2">
@@ -182,6 +180,7 @@ function ProjectFileList({ projectId }: { projectId?: number }) {
                       <td className="py-3 px-5 text-right">
                         {canDelete && (
                           <button
+                            type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleDelete(file);

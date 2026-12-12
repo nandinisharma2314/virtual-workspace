@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import {
   BarChart3,
   TrendingUp,
@@ -62,7 +62,7 @@ const EMPTY_KPIS: Kpis = { tasksCompleted: 0, overdueTasks: 0, completionRate: 0
 /** Trend line under a KPI: green when better than the previous period, red when worse. */
 function TrendLine({ text, better }: { text?: string; better: boolean | null }) {
   if (!text) return null;
-  const tone = better === null ? "text-gray-500" : better ? "text-emerald-600" : "text-rose-600";
+  const tone = better === null ? "text-gray-500" : better ? "text-emerald-700" : "text-rose-700";
   return (
     <div className={`mt-1 flex items-center gap-1 text-[10px] font-bold ${tone}`}>
       {better !== null && <TrendingUp size={12} className={better ? "" : "rotate-180"} />}
@@ -73,7 +73,7 @@ function TrendLine({ text, better }: { text?: string; better: boolean | null }) 
 
 /** Placeholder for a chart or table with nothing to show for the period. */
 function EmptyChart({ text }: { text: string }) {
-  return <div className="flex h-full min-h-[120px] items-center justify-center px-4 text-center text-[12px] font-medium text-gray-400">{text}</div>;
+  return <div className="flex h-full min-h-[120px] items-center justify-center px-4 text-center text-[12px] font-medium text-gray-600">{text}</div>;
 }
 
 export default function ReportsView() {
@@ -83,6 +83,7 @@ export default function ReportsView() {
   const [dateRange, setDateRange] = useState("Last 30 Days");
   const [isDateDropdownOpen, setIsDateDropdownOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("overview");
+  const dateRangeButton = useRef<HTMLButtonElement>(null);
 
   const [velocityData, setVelocityData] = useState<SprintVelocity[]>([]);
   const [workloadData, setWorkloadData] = useState<MemberWorkload[]>([]);
@@ -191,7 +192,7 @@ export default function ReportsView() {
   }
 
   return (
-    <div className="flex w-full h-full min-h-0 flex-col bg-transparent overflow-hidden">
+    <div data-reports-view className="flex w-full h-full min-h-0 flex-col bg-transparent overflow-hidden">
       {/* Header */}
       <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200/80 bg-white px-4 py-2 sm:px-6 z-10">
         <div className="flex flex-wrap items-center gap-2 sm:gap-4">
@@ -199,21 +200,24 @@ export default function ReportsView() {
             Analytics & Reports
           </h1>
           <div className="h-4 w-[1px] bg-gray-300"></div>
-          <div className="flex space-x-1">
+          <div className="flex space-x-1" role="group" aria-label="Report views">
             <button 
               onClick={() => setActiveTab("overview")}
+              aria-pressed={activeTab === "overview"}
               className={`px-3 py-1.5 text-[13px] font-bold rounded-lg transition-colors ${activeTab === "overview" ? "text-indigo-600 bg-indigo-50" : "text-gray-600 hover:bg-gray-50"}`}
             >
               Overview
             </button>
             <button 
               onClick={() => setActiveTab("team")}
+              aria-pressed={activeTab === "team"}
               className={`px-3 py-1.5 text-[13px] font-bold rounded-lg transition-colors ${activeTab === "team" ? "text-indigo-600 bg-indigo-50" : "text-gray-600 hover:bg-gray-50"}`}
             >
               Team
             </button>
             <button 
               onClick={() => setActiveTab("time")}
+              aria-pressed={activeTab === "time"}
               className={`px-3 py-1.5 text-[13px] font-bold rounded-lg transition-colors ${activeTab === "time" ? "text-indigo-600 bg-indigo-50" : "text-gray-600 hover:bg-gray-50"}`}
             >
               Time Tracking
@@ -224,7 +228,11 @@ export default function ReportsView() {
         <div className="flex items-center gap-3">
           <div className="relative">
             <button 
+              ref={dateRangeButton}
               onClick={() => setIsDateDropdownOpen(!isDateDropdownOpen)}
+              aria-label={`Date range: ${dateRange}`}
+              aria-expanded={isDateDropdownOpen}
+              aria-controls="reports-date-range-options"
               className="flex h-9 items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-3 text-[13px] font-semibold text-gray-700 transition-all hover:bg-gray-50 shadow-sm w-40"
             >
               <div className="flex items-center gap-2">
@@ -237,10 +245,22 @@ export default function ReportsView() {
             {isDateDropdownOpen && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setIsDateDropdownOpen(false)} />
-                <div className="absolute right-0 top-full mt-1.5 w-40 bg-white border border-gray-100 rounded-xl shadow-xl z-50 py-1.5 flex flex-col animate-in fade-in zoom-in-95 duration-100">
+                <div
+                  id="reports-date-range-options"
+                  role="group"
+                  aria-label="Choose a reporting period"
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") {
+                      setIsDateDropdownOpen(false);
+                      dateRangeButton.current?.focus();
+                    }
+                  }}
+                  className="absolute right-0 top-full mt-1.5 w-40 bg-white border border-gray-100 rounded-xl shadow-xl z-50 py-1.5 flex flex-col animate-in fade-in zoom-in-95 duration-100"
+                >
                   {["Today", "Last 7 Days", "Last 30 Days", "This Quarter", "This Year"].map((range) => (
                     <button
                       key={range}
+                      aria-pressed={dateRange === range}
                       onClick={() => {
                         changeRange(range);
                         setIsDateDropdownOpen(false);
@@ -427,7 +447,7 @@ export default function ReportsView() {
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="bg-gray-50 border-b border-gray-200/80 text-[10px] font-extrabold text-gray-500 uppercase tracking-wider">
+                  <tr className="bg-gray-50 border-b border-gray-200/80 text-[10px] font-extrabold text-gray-600 uppercase tracking-wider">
                     <th className="px-5 py-2 font-extrabold">Project Name</th>
                     <th className="px-5 py-2 font-extrabold">Status</th>
                     <th className="px-5 py-2 font-extrabold w-1/3">Progress</th>
@@ -438,7 +458,7 @@ export default function ReportsView() {
                 <tbody className="divide-y divide-gray-100">
                   {projectPerformance.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-5 py-6 text-center text-[12px] font-medium text-gray-400">
+                      <td colSpan={5} className="px-5 py-6 text-center text-[12px] font-medium text-gray-600">
                         No projects in this workspace yet.
                       </td>
                     </tr>
@@ -473,7 +493,7 @@ export default function ReportsView() {
                         {project.tasksCount}
                       </td>
                       <td className="px-5 py-2.5 text-right">
-                        <span className={`text-[12px] font-bold ${project.overdue > 0 ? "text-rose-600" : "text-gray-400"}`}>
+                        <span className={`text-[12px] font-bold ${project.overdue > 0 ? "text-rose-700" : "text-gray-600"}`}>
                           {project.overdue > 0 ? `${project.overdue} overdue` : "None"}
                         </span>
                       </td>
@@ -525,7 +545,7 @@ export default function ReportsView() {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-gray-50 border-b border-gray-200/80 text-[10px] font-extrabold text-gray-500 uppercase tracking-wider">
+                    <tr className="bg-gray-50 border-b border-gray-200/80 text-[10px] font-extrabold text-gray-600 uppercase tracking-wider">
                       <th className="px-5 py-2 font-extrabold">Team Member</th>
                       <th className="px-5 py-2 font-extrabold">Role</th>
                       <th className="px-5 py-2 font-extrabold">Open Tasks</th>
@@ -535,7 +555,7 @@ export default function ReportsView() {
                   <tbody className="divide-y divide-gray-100">
                     {teamPerformanceData.length === 0 && (
                       <tr>
-                        <td colSpan={4} className="px-5 py-6 text-center text-[12px] font-medium text-gray-400">
+                        <td colSpan={4} className="px-5 py-6 text-center text-[12px] font-medium text-gray-600">
                           No assigned tasks in this period.
                         </td>
                       </tr>
@@ -543,7 +563,7 @@ export default function ReportsView() {
                     {teamPerformanceData.map((member) => (
                       <tr key={member.id} className="hover:bg-gray-50 transition-colors">
                         <td className="px-5 py-2.5 text-[13px] font-bold text-gray-900">{member.name}</td>
-                        <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-500">{member.role}</td>
+                        <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-600">{member.role}</td>
                         <td className="px-5 py-2.5 text-[12px] font-bold text-gray-900">{member.tasks}</td>
                         <td className="px-5 py-2.5 text-right text-[12px] font-bold text-emerald-700">{member.completed}</td>
                       </tr>
@@ -565,7 +585,7 @@ export default function ReportsView() {
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="bg-gray-50 border-b border-gray-200/80 text-[10px] font-extrabold text-gray-500 uppercase tracking-wider">
+                    <tr className="bg-gray-50 border-b border-gray-200/80 text-[10px] font-extrabold text-gray-600 uppercase tracking-wider">
                       <th className="px-5 py-2 font-extrabold">Date</th>
                       <th className="px-5 py-2 font-extrabold">Project</th>
                       <th className="px-5 py-2 font-extrabold">Task</th>
@@ -576,14 +596,14 @@ export default function ReportsView() {
                   <tbody className="divide-y divide-gray-100">
                     {timeTrackingLogs.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="px-5 py-6 text-center text-[12px] font-medium text-gray-400">
+                        <td colSpan={5} className="px-5 py-6 text-center text-[12px] font-medium text-gray-600">
                           No time was logged in this period.
                         </td>
                       </tr>
                     )}
                     {timeTrackingLogs.map((log) => (
                       <tr key={log.id} className="hover:bg-gray-50 transition-colors">
-                        <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-500 whitespace-nowrap">
+                        <td className="px-5 py-2.5 text-[12px] font-semibold text-gray-600 whitespace-nowrap">
                           {new Date(log.date).toLocaleDateString([], { day: "numeric", month: "short", year: "numeric" })}
                         </td>
                         <td className="px-5 py-2.5 text-[13px] font-bold text-gray-900">{log.project}</td>

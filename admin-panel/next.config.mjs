@@ -7,6 +7,7 @@ const projectRoot = fileURLToPath(new URL(".", import.meta.url));
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  experimental: { useTypeScriptCli: false },
   // Builds a self-contained server (.next/standalone) so the Docker image needs no node_modules install.
   output: "standalone",
   outputFileTracingRoot: projectRoot,

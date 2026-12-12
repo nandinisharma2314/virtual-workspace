@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import CardDetailModal from "@/components/boards/CardDetailModal";
+import ProjectTaskLoadError from "@/components/projects/ProjectTaskLoadError";
 import { TaskRecord, dueDateKey, normalizeTaskStatus, useProjectTasks } from "@/lib/tasks";
 
 const daysOfWeek = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -69,7 +70,7 @@ export default function ProjectCalendar({ projectId }: { projectId?: string }) {
             </button>
           </div>
           {undatedCount > 0 && (
-            <span className="hidden sm:inline text-[11.5px] font-medium text-gray-400">
+            <span className="hidden sm:inline text-[11.5px] font-medium text-gray-600">
               {undatedCount} {undatedCount === 1 ? "task has" : "tasks have"} no due date
             </span>
           )}
@@ -94,12 +95,12 @@ export default function ProjectCalendar({ projectId }: { projectId?: string }) {
           </div>
 
           {loading ? (
-            <div className="flex-1 flex items-center justify-center text-gray-400 gap-2">
+            <div className="flex-1 flex items-center justify-center text-gray-600 gap-2">
               <Loader2 className="animate-spin" size={18} />
               <span className="text-sm font-semibold">Loading calendar...</span>
             </div>
           ) : error ? (
-            <div className="flex-1 flex items-center justify-center text-sm font-semibold text-gray-500">{error}</div>
+            <ProjectTaskLoadError message={error} onRetry={() => void reload()} />
           ) : (
             <div className="flex-1 grid grid-cols-7 bg-gray-50 overflow-y-auto">
               {cells.map((date) => {
@@ -110,7 +111,7 @@ export default function ProjectCalendar({ projectId }: { projectId?: string }) {
                   <div key={key} className={`border-r border-b border-gray-100 p-1.5 sm:p-2 flex flex-col min-h-[90px] ${inMonth ? "bg-white" : "bg-gray-50/60"}`}>
                     <span
                       className={`text-[12px] font-bold w-6 h-6 mb-1.5 flex items-center justify-center rounded-full shrink-0 ${
-                        key === todayKey ? "bg-indigo-600 text-white shadow-xs" : inMonth ? "text-gray-700" : "text-gray-300"
+                        key === todayKey ? "bg-indigo-600 text-white shadow-xs" : inMonth ? "text-gray-700" : "text-gray-500"
                       }`}
                     >
                       {date.getDate()}

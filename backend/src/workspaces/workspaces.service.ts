@@ -342,6 +342,22 @@ export class WorkspacesService {
     }
   }
 
+  /** Only workspace owners and existing workspace Admins may grant/manage Admin membership. */
+  private assertCanManageAdminRole(
+    access: WorkspaceAccess,
+    roleName: string | null | undefined,
+  ) {
+    if (
+      roleName?.toLowerCase() === 'admin' &&
+      !access.isOwner &&
+      access.role.toLowerCase() !== 'admin'
+    ) {
+      throw new ForbiddenException(
+        'Only workspace admins can assign or manage the Admin role',
+      );
+    }
+  }
+
   private async getRoleInWorkspace(
     db: DbExecutor,
     workspaceId: number,
@@ -598,6 +614,7 @@ export class WorkspacesService {
         id: workspaceMembers.id,
         roleId: workspaceMembers.roleId,
         status: workspaceMembers.status,
+        roleName: workspaceRoles.name,
         rolePermissions: workspaceRoles.permissions,
       })
       .from(workspaceMembers)
@@ -650,6 +667,10 @@ export class WorkspacesService {
       throw new ForbiddenException('You cannot change your own role or status');
     }
 
+    if (changesAccess) {
+      this.assertCanManageAdminRole(access, target.roleName);
+    }
+
     // Only manage members whose current role is within the caller's own permissions.
     this.assertCanGrant(access, target.rolePermissions);
 
@@ -659,6 +680,7 @@ export class WorkspacesService {
         workspaceId,
         dto.roleId,
       );
+      this.assertCanManageAdminRole(access, role.name);
       this.assertCanGrant(access, role.permissions);
     }
 
@@ -711,6 +733,7 @@ export class WorkspacesService {
     if (!target) {
       throw new NotFoundException('Member not found in this workspace');
     }
+    this.assertCanManageAdminRole(access, target.roleName);
     this.assertCanGrant(access, target.rolePermissions);
 
     await this.dbService.db.transaction((tx) =>
@@ -1056,6 +1079,7 @@ export class WorkspacesService {
       workspaceId,
       dto.roleId,
     );
+    this.assertCanManageAdminRole(access, role.name);
     this.assertCanGrant(access, role.permissions);
     const customRoleLabel = dto.customRoleLabel?.trim() || null;
 

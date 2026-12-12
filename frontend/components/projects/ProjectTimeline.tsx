@@ -3,28 +3,29 @@
 import { useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2 } from "lucide-react";
 import { TASK_STATUSES, TaskRecord, dueDateAsLocalDay, normalizeTaskStatus, useProjectTasks } from "@/lib/tasks";
+import ProjectTaskLoadError from "@/components/projects/ProjectTaskLoadError";
 
 const DAYS = 14;
 const DAY_MS = 86_400_000;
 
 const barColor: Record<string, string> = {
   todo: "bg-gray-300 hover:bg-gray-400 text-gray-700",
-  in_progress: "bg-blue-500 hover:bg-blue-600 text-white",
+  in_progress: "bg-blue-700 hover:bg-blue-800 text-white",
   review: "bg-amber-400 hover:bg-amber-500 text-amber-950",
-  done: "bg-emerald-500 hover:bg-emerald-600 text-white",
+  done: "bg-emerald-700 hover:bg-emerald-800 text-white",
 };
 const headerColor: Record<string, string> = {
   todo: "bg-gray-50/30 text-gray-500",
   in_progress: "bg-blue-50/30 text-blue-600",
   review: "bg-amber-50/30 text-amber-600",
-  done: "bg-emerald-50/30 text-emerald-600",
+  done: "bg-emerald-50/30 text-emerald-800",
 };
 
 const startOfLocalDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate());
 const daysBetween = (a: Date, b: Date) => Math.round((startOfLocalDay(b).getTime() - startOfLocalDay(a).getTime()) / DAY_MS);
 
 export default function ProjectTimeline({ projectId }: { projectId?: string }) {
-  const { tasks, loading, error } = useProjectTasks(projectId);
+  const { tasks, loading, error, reload } = useProjectTasks(projectId);
   // The visible window starts a few days before today and can be moved two weeks at a time.
   const [windowStart, setWindowStart] = useState(() => {
     const d = startOfLocalDay(new Date());
@@ -83,7 +84,7 @@ export default function ProjectTimeline({ projectId }: { projectId?: string }) {
                   const isCurrentDay = dateObj.getTime() === today.getTime();
                   return (
                     <div key={dateObj.toISOString()} className="flex-1 flex flex-col items-center justify-end py-2 min-w-[30px] border-r border-gray-100 last:border-r-0">
-                      <span className="text-[10px] font-bold text-gray-400 mb-1">{dateObj.toLocaleDateString(undefined, { month: "short" })}</span>
+                      <span className="text-[10px] font-bold text-gray-600 mb-1">{dateObj.toLocaleDateString(undefined, { month: "short" })}</span>
                       <span className={`text-[12px] font-black ${isCurrentDay ? "bg-indigo-600 text-white rounded-full w-6 h-6 flex items-center justify-center" : "text-gray-700"}`}>
                         {dateObj.getDate()}
                       </span>
@@ -95,16 +96,16 @@ export default function ProjectTimeline({ projectId }: { projectId?: string }) {
 
             <div className="flex-1 overflow-y-auto">
               {loading ? (
-                <div className="py-24 flex items-center justify-center text-gray-400 gap-2">
+                <div className="py-24 flex items-center justify-center text-gray-600 gap-2">
                   <Loader2 className="animate-spin" size={18} />
                   <span className="text-sm font-semibold">Loading timeline...</span>
                 </div>
               ) : error ? (
-                <div className="py-24 text-center text-sm font-semibold text-gray-500">{error}</div>
+                <ProjectTaskLoadError message={error} onRetry={() => void reload()} />
               ) : tasks.length === 0 ? (
-                <div className="py-24 text-center text-gray-400">
+                <div className="py-24 text-center text-gray-600">
                   <p className="text-sm font-bold text-gray-600">No tasks on the timeline</p>
-                  <p className="text-xs text-gray-400 mt-1">Tasks with a due date are plotted from the day they were created.</p>
+                  <p className="text-xs text-gray-600 mt-1">Tasks with a due date are plotted from the day they were created.</p>
                 </div>
               ) : (
                 TASK_STATUSES.map((status) => {
@@ -135,7 +136,7 @@ export default function ProjectTimeline({ projectId }: { projectId?: string }) {
                                   {t.title}
                                 </div>
                               ) : (
-                                <span className="relative z-10 pl-3 text-[11px] font-medium text-gray-400">
+                                <span className="relative z-10 pl-3 text-[11px] font-medium text-gray-600">
                                   {t.dueDate ? "Outside this range" : "No due date"}
                                 </span>
                               )}

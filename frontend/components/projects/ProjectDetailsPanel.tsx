@@ -38,14 +38,14 @@ export default function ProjectDetailsPanel({ projectId, project }: { projectId?
       <div className="flex-1 min-h-0 px-4 py-3 flex flex-col overflow-y-auto gap-4">
         <div className="space-y-2.5 px-0.5">
           <div className="flex items-center gap-2.5 text-[12.5px]">
-            <Flag size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
+            <Flag size={15} className="text-gray-600 shrink-0" strokeWidth={2.2} />
             <span className="inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-50 text-blue-700">
               {projectStatusLabel(project?.status)}
             </span>
           </div>
           {typeof project?.progress === "number" && (
             <div className="flex items-center gap-2.5 text-[12.5px]">
-              <CheckCircle2 size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
+              <CheckCircle2 size={15} className="text-gray-600 shrink-0" strokeWidth={2.2} />
               <div className="flex-1">
                 <div className="flex justify-between text-[11.5px] font-semibold text-gray-600">
                   <span>{project.completedTasks ?? 0} of {project.totalTasks ?? 0} tasks done</span>
@@ -59,7 +59,7 @@ export default function ProjectDetailsPanel({ projectId, project }: { projectId?
           )}
           {project?.createdAt && (
             <div className="flex items-center gap-2.5 text-[12.5px]">
-              <Calendar size={15} className="text-gray-400 shrink-0" strokeWidth={2.2} />
+              <Calendar size={15} className="text-gray-600 shrink-0" strokeWidth={2.2} />
               <span className="text-gray-500 text-[11px] font-medium">Created</span>
               <span className="text-[12px] font-bold">{new Date(project.createdAt).toLocaleDateString()}</span>
             </div>
@@ -70,17 +70,17 @@ export default function ProjectDetailsPanel({ projectId, project }: { projectId?
 
         <div>
           <h3 className="mb-2 flex items-center gap-1.5 text-[12.5px] font-extrabold text-gray-900">
-            <Users size={14} className="text-gray-400" /> Members ({members.length})
+            <Users size={14} className="text-gray-600" /> Members ({members.length})
           </h3>
           {members.length === 0 ? (
-            <p className="text-xs text-gray-400">No members assigned yet.</p>
+            <p className="text-xs text-gray-600">No members assigned yet.</p>
           ) : (
             <ul className="space-y-1.5">
               {members.slice(0, 8).map((m) => (
                 <li key={m.userId} className="flex items-center gap-2">
                   <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} />
                   <span className="flex-1 truncate text-[12px] font-semibold text-gray-800">{m.name}</span>
-                  {m.role && <span className="text-[10.5px] font-semibold text-gray-400 capitalize">{m.role}</span>}
+                  {m.role && <span className="text-[10.5px] font-semibold text-gray-600 capitalize">{m.role}</span>}
                 </li>
               ))}
             </ul>
@@ -107,7 +107,7 @@ export default function ProjectDetailsPanel({ projectId, project }: { projectId?
                   </div>
                   <div className="min-w-0 flex-1">
                     <span className="block text-[12px] font-extrabold text-gray-900 truncate leading-tight">{rf.name}</span>
-                    <span className="block text-[11px] text-gray-400 font-medium truncate mt-0.5">
+                    <span className="block text-[11px] text-gray-600 font-medium truncate mt-0.5">
                       {formatFileSize(rf.size)} · {new Date(rf.createdAt).toLocaleDateString()}
                     </span>
                   </div>
@@ -115,7 +115,7 @@ export default function ProjectDetailsPanel({ projectId, project }: { projectId?
               ))}
             </div>
           ) : (
-            <p className="text-xs text-gray-400">No files uploaded to this project yet.</p>
+            <p className="text-xs text-gray-600">No files uploaded to this project yet.</p>
           )}
         </div>
       </div>

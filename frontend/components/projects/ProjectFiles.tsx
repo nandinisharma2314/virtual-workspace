@@ -16,7 +16,7 @@ const fileIcon = (name: string, type: string | null) => {
   if (/pdf/.test(t)) return <FileText className="text-rose-500" size={18} />;
   if (/docx?|txt|word|text/.test(t)) return <FileText className="text-blue-600" size={18} />;
   if (/zip|rar|tar|gz|7z|archive/.test(t)) return <Archive className="text-gray-500" size={18} />;
-  return <FileIcon className="text-gray-400" size={18} />;
+  return <FileIcon className="text-gray-600" size={18} />;
 };
 
 export default function ProjectFiles({ projectId }: { projectId?: number }) {
@@ -103,7 +103,7 @@ function ProjectFileList({ projectId }: { projectId?: number }) {
 
       <div className="h-12 border-b border-gray-100 px-5 bg-white flex items-center justify-between gap-3 shrink-0">
         <div className="relative flex items-center w-64 max-w-[60%]">
-          <Search size={14} className="absolute left-3 text-gray-400 pointer-events-none" strokeWidth={2.2} />
+          <Search size={14} className="absolute left-3 text-gray-600 pointer-events-none" strokeWidth={2.2} />
           <input
             type="text"
             placeholder="Search files..."
@@ -149,7 +149,7 @@ function ProjectFileList({ projectId }: { projectId?: number }) {
             <tbody>
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-gray-400 text-[13px]">Loading files…</td>
+                  <td colSpan={5} className="py-8 text-center text-gray-600 text-[13px]">Loading files…</td>
                 </tr>
               ) : filteredFiles.length > 0 ? (
                 filteredFiles.map((file) => {
@@ -185,7 +185,7 @@ function ProjectFileList({ projectId }: { projectId?: number }) {
                               e.stopPropagation();
                               handleDelete(file);
                             }}
-                            className="text-gray-400 hover:text-rose-600 p-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
+                            className="text-gray-600 hover:text-rose-600 p-1 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity"
                             aria-label={`Delete ${file.name}`}
                           >
                             <Trash2 size={15} />
@@ -197,7 +197,7 @@ function ProjectFileList({ projectId }: { projectId?: number }) {
                 })
               ) : (
                 <tr>
-                  <td colSpan={5} className="py-8 text-center text-gray-400 text-[13px]">
+                  <td colSpan={5} className="py-8 text-center text-gray-600 text-[13px]">
                     {files.length === 0 ? "No files in this project yet." : "No files match your search."}
                   </td>
                 </tr>

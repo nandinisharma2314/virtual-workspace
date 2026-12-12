@@ -19,7 +19,7 @@ import { ThrottlerGuard } from '@nestjs/throttler';
 import { JwtService } from '@nestjs/jwt';
 import request from 'supertest';
 import { io, Socket } from 'socket.io-client';
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { postgresPartition } from './postgres-partition.js';
 import { AppModule } from '../src/app.module.js';
 import { configureApp } from '../src/app.setup.js';
@@ -744,6 +744,71 @@ describe('Launch readiness (e2e)', () => {
       } finally {
         sockets.forEach((socket) => socket.disconnect());
       }
+    });
+
+    it('keeps built-in workspace Admin assignment above delegated Manager permissions', async () => {
+      const owner = await register('adminboundaryowner');
+      const manager = await register('adminboundarymanager');
+      const target = await register('adminboundarytarget');
+      await join(owner, manager, 'Manager');
+      await join(owner, target, 'Normal Employee');
+
+      const adminRoleId = await roleId(owner, 'Admin');
+      const managerRoleId = await roleId(owner, 'Manager');
+      const [adminRole] = await db
+        .select({ permissions: schema.workspaceRoles.permissions })
+        .from(schema.workspaceRoles)
+        .where(eq(schema.workspaceRoles.id, adminRoleId));
+
+      // A delegated manager may hold a broad capability set, but that alone must
+      // not authorize assigning the built-in workspace Admin role.
+      await db
+        .update(schema.workspaceRoles)
+        .set({ permissions: adminRole.permissions })
+        .where(eq(schema.workspaceRoles.id, managerRoleId));
+
+      await api()
+        .patch(`/workspaces/${owner.workspaceId}/members/${target.id}`)
+        .set(auth(manager))
+        .send({ roleId: adminRoleId })
+        .expect(403);
+
+      await api()
+        .post(`/workspaces/${owner.workspaceId}/invites`)
+        .set(auth(manager))
+        .send({
+          email: `adminboundaryinvite_${run}@e2e.test`,
+          roleId: adminRoleId,
+        })
+        .expect(403);
+
+      await api()
+        .patch(`/admin/users/${target.id}`)
+        .set(auth(manager))
+        .send({ role: 'Admin' })
+        .expect(403);
+
+      await api()
+        .patch(`/workspaces/${owner.workspaceId}/members/${target.id}`)
+        .set(auth(owner))
+        .send({ roleId: adminRoleId })
+        .expect(200);
+
+      const [targetMembership] = await db
+        .select({ roleId: schema.workspaceMembers.roleId })
+        .from(schema.workspaceMembers)
+        .where(
+          and(
+            eq(schema.workspaceMembers.workspaceId, owner.workspaceId),
+            eq(schema.workspaceMembers.userId, target.id),
+          ),
+        );
+      const [targetAccount] = await db
+        .select({ role: schema.users.role })
+        .from(schema.users)
+        .where(eq(schema.users.id, target.id));
+      expect(targetMembership?.roleId).toBe(adminRoleId);
+      expect(targetAccount?.role).toBe('Member');
     });
 
     it('scopes task and board events across replicas, including access loss', async () => {

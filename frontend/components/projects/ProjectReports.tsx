@@ -119,7 +119,7 @@ export default function ProjectReports({ projectId }: { projectId?: string }) {
         <button
           onClick={exportCsv}
           disabled={tasks.length === 0}
-          className="flex items-center gap-1.5 rounded-lg border border-gray-200/80 bg-white px-3 py-1.5 text-[11.5px] font-bold text-gray-700 hover:bg-gray-50 disabled:opacity-50 shadow-2xs transition-all"
+          className="flex items-center gap-1.5 rounded-lg border border-gray-200/80 bg-white px-3 py-1.5 text-[11.5px] font-bold text-gray-700 hover:bg-gray-50 disabled:bg-gray-100 disabled:text-gray-700 shadow-2xs transition-all"
         >
           <Download size={13} className="text-gray-500" />
           <span>Export CSV</span>
@@ -128,7 +128,7 @@ export default function ProjectReports({ projectId }: { projectId?: string }) {
 
       <div className="flex-1 min-h-0 p-3 sm:p-5 overflow-y-auto">
         {loading ? (
-          <div className="py-24 flex items-center justify-center text-gray-400 gap-2">
+          <div className="py-24 flex items-center justify-center text-gray-600 gap-2">
             <Loader2 className="animate-spin" size={18} />
             <span className="text-sm font-semibold">Calculating reports...</span>
           </div>
@@ -138,9 +138,9 @@ export default function ProjectReports({ projectId }: { projectId?: string }) {
           <>
             <div className="grid grid-cols-2 lg:grid-cols-5 gap-4 mb-5">
               {stat("Total Tasks", total)}
-              {stat("Completed", completed, { text: `${pct(completed)}%`, className: "text-emerald-600 bg-emerald-50" })}
+              {stat("Completed", completed, { text: `${pct(completed)}%`, className: "text-emerald-800 bg-emerald-50" })}
               {stat("In Progress", inProgress + inReview, { text: `${pct(inProgress + inReview)}%`, className: "text-blue-600 bg-blue-50" })}
-              {stat("To Do", todo, { text: `${pct(todo)}%`, className: "text-gray-500 bg-gray-100" })}
+              {stat("To Do", todo, { text: `${pct(todo)}%`, className: "text-gray-700 bg-gray-100" })}
               {stat("Overdue", overdue, overdue > 0 ? { text: "past due", className: "text-rose-600 bg-rose-50" } : undefined)}
             </div>
 
@@ -152,7 +152,7 @@ export default function ProjectReports({ projectId }: { projectId?: string }) {
                     <div className="relative w-32 h-32 rounded-full flex items-center justify-center" style={{ background: ring }}>
                       <div className="w-[104px] h-[104px] rounded-full bg-white flex flex-col items-center justify-center">
                         <span className="text-xl font-black text-gray-900 leading-none">{total}</span>
-                        <span className="text-[10px] font-bold text-gray-400 uppercase mt-1">Total</span>
+                        <span className="text-[10px] font-bold text-gray-600 uppercase mt-1">Total</span>
                       </div>
                     </div>
                     <div className="flex flex-col gap-3">
@@ -166,7 +166,7 @@ export default function ProjectReports({ projectId }: { projectId?: string }) {
                           <span className={`w-2.5 h-2.5 rounded-full shrink-0 ${row.color}`}></span>
                           <span className="text-[12px] font-semibold text-gray-600 w-24">{row.label}</span>
                           <span className="text-[12px] font-bold text-gray-900">
-                            {row.value} <span className="text-gray-400 font-medium">({pct(row.value)}%)</span>
+                            {row.value} <span className="text-gray-600 font-medium">({pct(row.value)}%)</span>
                           </span>
                         </div>
                       ))}
@@ -178,7 +178,7 @@ export default function ProjectReports({ projectId }: { projectId?: string }) {
                   <h3 className="text-[13px] font-bold text-gray-800 mb-4">Tasks by Assignee</h3>
                   <div className="flex-1 flex flex-col justify-start gap-3 pt-2 overflow-y-auto">
                     {assigneesList.length === 0 ? (
-                      <p className="text-xs text-gray-400 text-center my-auto">No tasks yet.</p>
+                      <p className="text-xs text-gray-600 text-center my-auto">No tasks yet.</p>
                     ) : (
                       assigneesList.slice(0, 8).map((item) => (
                         <div key={item.name} className="flex items-center gap-3">

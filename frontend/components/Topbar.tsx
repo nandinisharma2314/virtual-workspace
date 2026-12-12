@@ -199,8 +199,17 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
       }
     });
 
-    // Direct messages are announced on every page except chat, which shows its own badges.
-    socket.on("conversation_activity", (activity: { isDirect?: boolean; isThreadReply?: boolean; senderName?: string; preview?: string }) => {
+    // Share minimal message activity with the persistent sidebar for unread chat badges.
+    socket.on("conversation_activity", (activity: { channelId?: string; workspaceId?: number | null; messageId?: string; isDirect?: boolean; isThreadReply?: boolean; senderName?: string; preview?: string; createdAt?: string }) => {
+      window.dispatchEvent(new CustomEvent("conversation-activity", {
+        detail: {
+          channelId: activity.channelId,
+          workspaceId: activity.workspaceId,
+          messageId: activity.messageId,
+          isDirect: activity.isDirect,
+          isThreadReply: activity.isThreadReply,
+        },
+      }));
       if (!activity.isDirect || activity.isThreadReply || window.location.pathname.startsWith("/chat")) return;
       const text = `${activity.senderName || "Someone"}: ${activity.preview || "sent you a message"}`;
       toast.info(text.length > 120 ? `${text.slice(0, 117)}…` : text, 5000);

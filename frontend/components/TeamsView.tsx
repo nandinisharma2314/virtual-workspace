@@ -197,6 +197,9 @@ function MemberCard({
 
 export default function TeamsView() {
   const { currentWorkspace, can } = useWorkspace();
+  const canManageAdminRole =
+    Boolean(currentWorkspace?.isOwner) ||
+    currentWorkspace?.currentMember?.roleName === "Admin";
   const workspaceId = currentWorkspace?.id ?? null;
   const [currentUserId] = useState<number | null>(() => decodeToken(getAuthToken())?.sub ?? null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -324,8 +327,11 @@ export default function TeamsView() {
   // The least-privileged built-in role is the safe default for new members.
   const visibleMembers = membersWorkspaceId === workspaceId ? members : [];
   const visibleRoles = rolesWorkspaceId === workspaceId ? roles : [];
+  const assignableRoles = visibleRoles.filter(
+    (role) => canManageAdminRole || role.name !== "Admin",
+  );
   const defaultRoleId =
-    visibleRoles.find((r) => /employee|member/i.test(r.name))?.id ?? visibleRoles[visibleRoles.length - 1]?.id ?? 0;
+    assignableRoles.find((r) => /employee|member/i.test(r.name))?.id ?? assignableRoles[assignableRoles.length - 1]?.id ?? 0;
 
   const departments = [ALL, ...Array.from(new Set(visibleMembers.map(departmentOf))).sort()];
   const q = search.toLowerCase();
@@ -594,7 +600,7 @@ export default function TeamsView() {
                 onChange={(e) => setEditForm({ ...editForm, roleId: Number(e.target.value) })}
                 className={fieldClass}
               >
-                {roles.map((r) => (
+                {assignableRoles.map((r) => (
                   <option key={r.id} value={r.id}>{r.name}</option>
                 ))}
               </select>
@@ -693,7 +699,7 @@ export default function TeamsView() {
                   onChange={(e) => setAddForm({ ...addForm, roleId: Number(e.target.value) })}
                   className={fieldClass}
                 >
-                  {visibleRoles.map((r) => (
+                  {assignableRoles.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name}{r.description ? ` — ${r.description}` : ""}
                     </option>

@@ -122,7 +122,7 @@ export default function ProjectView({ projectId }: { projectId?: string }) {
   }
 
   return (
-    <div className="flex w-full h-full min-h-0 overflow-hidden bg-white">
+    <div data-project-detail-view className="flex w-full h-full min-h-0 overflow-hidden bg-white">
       <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden bg-[#FAFBFC]">
         <ProjectHeader activeTab={activeTab} setActiveTab={setActiveTab} project={project} onProjectChanged={loadProject} />
         {activeTab === "Board" && <ProjectBoard projectId={projectId} />}

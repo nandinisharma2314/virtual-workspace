@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import Avatar from "@/components/Avatar";
 import CardDetailModal from "@/components/boards/CardDetailModal";
+import ProjectTaskLoadError from "@/components/projects/ProjectTaskLoadError";
 import { CheckCircle2, Circle, Loader2 } from "lucide-react";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { toast } from "@/lib/toast";
@@ -21,15 +22,15 @@ import {
 const statusColor: Record<TaskStatus, string> = {
   todo: "text-gray-500",
   in_progress: "text-blue-600",
-  review: "text-amber-500",
-  done: "text-emerald-600",
+  review: "text-amber-700",
+  done: "text-emerald-800",
 };
 const priorityRank: Record<string, number> = { urgent: 0, high: 1, medium: 2, low: 3 };
 const priorityColor: Record<string, string> = {
-  urgent: "text-rose-600",
-  high: "text-rose-500",
-  medium: "text-amber-500",
-  low: "text-emerald-500",
+  urgent: "text-rose-700",
+  high: "text-rose-700",
+  medium: "text-amber-800",
+  low: "text-emerald-800",
 };
 
 type SortKey = "due" | "priority" | "title" | "newest";
@@ -89,16 +90,16 @@ export default function ProjectList({ projectId }: { projectId?: string }) {
       <div className="flex-1 min-h-0 p-3 sm:p-5 overflow-y-auto">
         <div className="bg-white rounded-2xl border border-gray-200/80 shadow-2xs overflow-x-auto">
           {loading ? (
-            <div className="py-12 flex items-center justify-center text-gray-400 gap-2">
+            <div className="py-12 flex items-center justify-center text-gray-600 gap-2">
               <Loader2 className="animate-spin" size={18} />
               <span className="text-sm font-semibold">Loading tasks...</span>
             </div>
           ) : error ? (
-            <div className="py-12 text-center text-sm font-semibold text-gray-500">{error}</div>
+            <ProjectTaskLoadError message={error} onRetry={() => void reload()} />
           ) : visibleTasks.length === 0 ? (
-            <div className="py-16 text-center text-gray-400">
+            <div className="py-16 text-center text-gray-600">
               <p className="text-sm font-bold text-gray-600">No tasks found</p>
-              <p className="text-xs text-gray-400 mt-1">
+              <p className="text-xs text-gray-600 mt-1">
                 {tasks.length === 0 ? "Create a task in the Board view to get started." : "No tasks match this filter."}
               </p>
             </div>
@@ -138,10 +139,20 @@ export default function ProjectList({ projectId }: { projectId?: string }) {
                             {isCompleted ? (
                               <CheckCircle2 size={16} className="text-emerald-500" strokeWidth={2.5} />
                             ) : (
-                              <Circle size={16} className="text-gray-300 group-hover:text-gray-400 transition-colors" strokeWidth={2} />
+                              <Circle size={16} className="text-gray-300 group-hover:text-gray-600 transition-colors" strokeWidth={2} />
                             )}
                           </button>
-                          <span className={`text-[13px] font-bold ${isCompleted ? "text-gray-400 line-through" : "text-gray-900"}`}>{task.title}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setOpenTaskId(task.id);
+                            }}
+                            aria-label={`Open task details for ${task.title}`}
+                            className={`text-left text-[13px] font-bold ${isCompleted ? "text-gray-600 line-through" : "text-gray-900"}`}
+                          >
+                            {task.title}
+                          </button>
                         </div>
                       </td>
                       <td className="py-3 px-4">
@@ -151,7 +162,7 @@ export default function ProjectList({ projectId }: { projectId?: string }) {
                             <span className="text-[12.5px] font-semibold text-gray-700">{task.assigneeName}</span>
                           </div>
                         ) : (
-                          <span className="text-[12.5px] font-semibold text-gray-400">Unassigned</span>
+                          <span className="text-[12.5px] font-semibold text-gray-600">Unassigned</span>
                         )}
                       </td>
                       <td className="py-3 px-4">

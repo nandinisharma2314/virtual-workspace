@@ -64,6 +64,27 @@ const gone = (locator, ms = 8000) =>
     .then(() => true)
     .catch(() => false);
 
+async function scanProjectAccessibility(page, label) {
+  if (!(await page.evaluate(() => Boolean(window.axe)))) {
+    await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+  }
+  const violations = await page.evaluate(async () => {
+    const root = document.querySelector("[data-project-detail-view]");
+    if (!root || !window.axe) return [{ id: "scan-root-missing", impact: "critical", targets: [] }];
+    const results = await window.axe.run(root, {
+      runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+    });
+    return results.violations.map((violation) => ({
+      id: violation.id,
+      impact: violation.impact,
+      help: violation.help,
+      targets: violation.nodes.map((node) => ({ target: node.target, html: node.html, summary: node.failureSummary })),
+    }));
+  });
+  if (violations.length > 0) console.log(`${label} accessibility details: ${JSON.stringify(violations)}`);
+  check(`${label} has no automated WCAG 2.2 A/AA violations`, violations.length === 0, JSON.stringify(violations));
+}
+
 /**
  * Controls and headings cut off at the side of the screen. The app clips overflow at the root,
  * so the page itself never scrolls sideways; what matters is what can't be reached. Anything
@@ -3890,9 +3911,11 @@ async function teamsDirectory() {
   section("Browser: teams directory controls");
   await scenario("member directory filters, details, role updates, invitations and removal persist", async () => {
     const owner = await register("teamsdirectoryowner", { name: "Directory Owner" });
+    const manager = await register("teamsdirectorymanager", { name: "Directory Manager" });
     const member = await register("teamsdirectorymember", { name: "Directory Member" });
     const removable = await register("teamsdirectoryremovable", { name: "Directory Removable" });
     const restricted = await register("teamsdirectoryrestricted", { name: "Directory Restricted" });
+    await join(owner, manager, "Manager");
     await join(owner, member);
     await join(owner, removable);
     await join(owner, restricted);
@@ -4087,6 +4110,29 @@ async function teamsDirectory() {
     } finally {
       await context.close();
     }
+
+    const managerContext = await profile({ ...manager, workspaceId: owner.workspaceId });
+    try {
+      const managerPage = await open(managerContext, "/teams");
+      await managerPage.getByRole("heading", { name: "Directory Member", exact: true }).waitFor();
+      await managerPage.getByRole("button", { name: "Invite Member" }).click();
+      const managerInviteDialog = managerPage.getByRole("dialog", { name: "Invite Workspace Member" });
+      await managerInviteDialog.waitFor();
+      check("Manager invite role choices do not offer built-in Admin",
+        await managerInviteDialog.locator("#invite-role option").evaluateAll((options) =>
+          options.every((option) => option.textContent?.trim() !== "Admin")));
+      const adminRole = await roleIdOf(owner, "Admin");
+      const attemptedAdminInvite = await api("POST", `/workspaces/${owner.workspaceId}/invites`, {
+        as: manager,
+        ws: owner.workspaceId,
+        body: { email: `manager-admin-${run}@qa.test`, roleId: adminRole },
+      });
+      check("server denies Manager attempts to invite a member as workspace Admin", attemptedAdminInvite.status === 403);
+      check("Manager invite dialog remains usable after denied escalation",
+        await managerInviteDialog.getByLabel("Email Address").isVisible());
+    } finally {
+      await managerContext.close();
+    }
   });
 }
 
@@ -4266,7 +4312,7 @@ async function projectDetail() {
     const taskFixture = await api("POST", "/tasks", {
       as: owner,
       ws: owner.workspaceId,
-      body: { title: taskTitle, projectId: created.body.id, status: "in_progress", priority: "high", dueDate: dueDateKey },
+      body: { title: taskTitle, projectId: created.body.id, status: "in_progress", priority: "low", dueDate: dueDateKey },
     });
     if (taskFixture.status !== 201) throw new Error(`Could not create project-view task fixture: ${describe(taskFixture)}`);
 
@@ -4282,6 +4328,7 @@ async function projectDetail() {
       await page.getByRole("button", { name: "Try again" }).click();
       await page.getByRole("heading", { name: created.body.name, exact: true }).waitFor();
       check("project detail renders its persisted title and project view controls", await page.getByRole("button", { name: "Board" }).getAttribute("aria-pressed") === "true" && await page.getByRole("button", { name: "Settings" }).count() === 1);
+      await scanProjectAccessibility(page, "project Board");
       const detailWidths = [];
       for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
         await page.setViewportSize({ width, height: 900 });
@@ -4347,15 +4394,20 @@ async function projectDetail() {
 
       await teamDialog.getByRole("button", { name: "Close project team dialog" }).click();
       await teamDialog.waitFor({ state: "hidden" });
-      await page.getByRole("button", { name: "Settings" }).click();
+      const settingsTab = page.getByRole("button", { name: "Settings" });
+      await settingsTab.focus();
+      await page.keyboard.press("Enter");
       await page.getByLabel("Project Name").fill(`Updated Detail Project ${run}`);
       await page.getByLabel("Description").fill("Updated from the project detail settings page");
       await page.getByRole("button", { name: "Save Changes" }).click();
       await visible(page, "Project settings saved");
       const afterUpdate = await api("GET", `/projects/${created.body.id}`, { as: owner, ws: owner.workspaceId });
       check("project settings save persists the edited fields", afterUpdate.status === 200 && afterUpdate.body.name === `Updated Detail Project ${run}` && afterUpdate.body.description === "Updated from the project detail settings page");
+      await scanProjectAccessibility(page, "project Settings");
 
-      await page.getByRole("button", { name: "Board" }).click();
+      const boardTab = page.getByRole("button", { name: "Board" });
+      await boardTab.focus();
+      await page.keyboard.press("Enter");
       await page.getByText(taskTitle, { exact: true }).first().waitFor();
       check("project Board shows only its persisted task fixture", await page.getByText(taskTitle, { exact: true }).count() >= 1);
       await page.getByRole("button", { name: "Add Task", exact: true }).click();
@@ -4504,45 +4556,134 @@ async function projectDetail() {
       await taskDialog.waitFor({ state: "hidden" });
       check("closing task details restores focus to the corresponding Board card", await page.getByRole("button", { name: new RegExp(updatedTaskTitle) }).evaluate((element) => element === document.activeElement));
 
-      await page.getByRole("button", { name: "List" }).click();
+      await page.route(`${config.apiUrl}/tasks?projectId=${created.body.id}`, (route) => route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "QA project tasks temporarily unavailable" }),
+      }), { times: 1 });
+      const listTab = page.getByRole("button", { name: "List" });
+      await listTab.focus();
+      await page.keyboard.press("Enter");
+      await page.getByRole("alert").filter({ hasText: "QA project tasks temporarily unavailable" }).waitFor();
+      check("project List announces task loading failure and offers retry", await page.getByRole("button", { name: "Retry task loading" }).isVisible());
+      await page.getByRole("button", { name: "Retry task loading" }).click();
       const taskRow = page.locator("tr").filter({ hasText: taskTitle });
       await taskRow.waitFor();
       check("project List shows the dated task with its current status", await taskRow.getByText("In Progress", { exact: true }).isVisible());
+      await scanProjectAccessibility(page, "project List");
       await page.getByLabel("Filter by status").selectOption("review");
       check("project List status filter excludes nonmatching tasks", await page.getByText("No tasks found", { exact: true }).isVisible());
       await page.getByLabel("Filter by status").selectOption("all");
+      const openListTask = page.getByRole("button", { name: `Open task details for ${taskTitle}` });
+      await openListTask.focus();
+      await page.keyboard.press("Enter");
+      const listTaskDialog = page.getByRole("dialog", { name: new RegExp(`Task details:.*${taskTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) });
+      await listTaskDialog.waitFor();
+      check("project List task details can be opened with keyboard activation", await listTaskDialog.getByLabel("Task title").inputValue() === taskTitle);
+      await listTaskDialog.getByRole("button", { name: "Close task details" }).click();
+      await listTaskDialog.waitFor({ state: "hidden" });
+      const listSort = page.getByLabel("Sort tasks");
+      const titlesInList = async () => page.locator('tbody tr td:first-child button[aria-label^="Open task details for "]').allTextContents();
+      await listSort.selectOption("title");
+      const titleSorted = await titlesInList();
+      check("project List sorts task titles in ascending order", titleSorted.length === 2 && titleSorted[0].localeCompare(titleSorted[1]) <= 0, titleSorted.join(" | "));
+      await listSort.selectOption("priority");
+      const prioritySorted = await titlesInList();
+      check("project List sorts higher-priority tasks before lower-priority tasks", prioritySorted[0] === updatedTaskTitle && prioritySorted[1] === taskTitle, prioritySorted.join(" | "));
+      await listSort.selectOption("newest");
+      const newestSorted = await titlesInList();
+      check("project List sorts the more recently created task first", newestSorted[0] === updatedTaskTitle && newestSorted[1] === taskTitle, newestSorted.join(" | "));
+      await listSort.selectOption("due");
       const completionResponse = page.waitForResponse((response) => response.url() === `${config.apiUrl}/tasks/${taskFixture.body.id}` && response.request().method() === "PATCH");
-      await taskRow.getByRole("button", { name: `Mark ${taskTitle} as done` }).click();
+      const completeTask = taskRow.getByRole("button", { name: `Mark ${taskTitle} as done` });
+      await completeTask.focus();
+      await page.keyboard.press("Enter");
       const completionResult = await completionResponse;
       const completedTask = await api("GET", `/tasks/${taskFixture.body.id}`, { as: owner, ws: owner.workspaceId });
       check("List completion request succeeds and persists the project task", completionResult.ok() && completedTask.status === 200 && completedTask.body.status === "done", `PATCH ${completionResult.status()}; ${describe(completedTask)}`);
+      await page.route(`${config.apiUrl}/tasks/${taskFixture.body.id}`, (route) => route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "QA task update temporarily unavailable" }),
+      }), { times: 1 });
+      await taskRow.getByRole("button", { name: `Mark ${taskTitle} as not done` }).click();
+      await visible(page, "QA task update temporarily unavailable");
+      const afterFailedToggle = await api("GET", `/tasks/${taskFixture.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("failed List status update rolls back its optimistic state", afterFailedToggle.status === 200 && afterFailedToggle.body.status === "done" && await taskRow.getByRole("button", { name: `Mark ${taskTitle} as not done` }).isVisible());
 
-      await page.getByRole("button", { name: "Calendar" }).click();
+      const calendarTab = page.getByRole("button", { name: "Calendar" });
+      await calendarTab.focus();
+      await page.keyboard.press("Enter");
       const calendarTask = page.getByRole("button", { name: taskTitle, exact: true });
       await calendarTask.waitFor();
       check("project Calendar places the task on its date-only deadline", await calendarTask.isVisible());
-      await page.getByRole("button", { name: "Next month" }).click();
-      await page.getByRole("button", { name: "Next month" }).click();
+      await scanProjectAccessibility(page, "project Calendar");
+      const nextMonth = page.getByRole("button", { name: "Next month" });
+      await nextMonth.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
       check("project Calendar month navigation excludes an event outside the visible month and adjacent days", await calendarTask.count() === 0);
-      await page.getByRole("button", { name: "Previous month" }).click();
-      await page.getByRole("button", { name: "Previous month" }).click();
+      const previousMonth = page.getByRole("button", { name: "Previous month" });
+      await previousMonth.focus();
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("Enter");
       await calendarTask.waitFor();
+      await calendarTask.focus();
+      await page.keyboard.press("Enter");
+      const calendarTaskDialog = page.getByRole("dialog", { name: new RegExp(`Task details:.*${taskTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) });
+      await calendarTaskDialog.waitFor();
+      check("selecting a project Calendar event opens its task details", await calendarTaskDialog.getByLabel("Task title").inputValue() === taskTitle);
+      const rescheduledDate = new Date();
+      rescheduledDate.setDate(rescheduledDate.getDate() + 2);
+      const rescheduledDateKey = `${rescheduledDate.getFullYear()}-${String(rescheduledDate.getMonth() + 1).padStart(2, "0")}-${String(rescheduledDate.getDate()).padStart(2, "0")}`;
+      const rescheduleResponse = page.waitForResponse((response) => {
+        if (response.url() !== `${config.apiUrl}/tasks/${taskFixture.body.id}` || response.request().method() !== "PATCH") return false;
+        try { return response.request().postDataJSON().dueDate === rescheduledDateKey; } catch { return false; }
+      });
+      await calendarTaskDialog.getByLabel("Due Date").fill(rescheduledDateKey);
+      const rescheduleResult = await rescheduleResponse;
+      const persistedReschedule = await api("GET", `/tasks/${taskFixture.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("rescheduling a project Calendar task persists its date", rescheduleResult.ok() && persistedReschedule.status === 200 && String(persistedReschedule.body.dueDate).startsWith(rescheduledDateKey));
+      await calendarTaskDialog.getByRole("button", { name: "Close task details" }).click();
+      await calendarTaskDialog.waitFor({ state: "hidden" });
+      await calendarTab.focus();
+      await page.keyboard.press("Enter");
+      const today = new Date();
+      if (rescheduledDate.getFullYear() !== today.getFullYear() || rescheduledDate.getMonth() !== today.getMonth()) {
+        await page.getByRole("button", { name: "Next month" }).click();
+      }
+      await page.getByRole("button", { name: taskTitle, exact: true }).waitFor();
+      check("Calendar refresh moves the rescheduled task to its persisted date", await page.getByRole("button", { name: taskTitle, exact: true }).isVisible());
 
-      await page.getByRole("button", { name: "Timeline" }).click();
+      const timelineTasksRead = page.waitForResponse((response) =>
+        response.url() === `${config.apiUrl}/tasks?projectId=${created.body.id}` && response.request().method() === "GET" && response.ok(),
+      );
+      const timelineTab = page.getByRole("button", { name: "Timeline" });
+      await timelineTab.focus();
+      await page.keyboard.press("Enter");
+      await timelineTasksRead;
+      await page.getByTitle(taskTitle, { exact: true }).waitFor({ state: "visible" });
       check("project Timeline plots the task within its current date window", await page.getByTitle(taskTitle, { exact: true }).isVisible());
+      await scanProjectAccessibility(page, "project Timeline");
 
-      await page.getByRole("button", { name: "Reports" }).click();
+      const reportsTab = page.getByRole("button", { name: "Reports" });
+      await reportsTab.focus();
+      await page.keyboard.press("Enter");
       const reportTotal = page.getByText("Total Tasks", { exact: true }).locator("..");
       const reportTotalText = await reportTotal.innerText();
       check("project report total matches both tasks persisted in this project", reportTotalText.trim().split(/\s+/).at(-1) === "2", reportTotalText);
+      await scanProjectAccessibility(page, "project Reports");
       const reportDownload = page.waitForEvent("download");
-      await page.getByRole("button", { name: "Export CSV" }).click();
+      const exportReport = page.getByRole("button", { name: "Export CSV" });
+      await exportReport.focus();
+      await page.keyboard.press("Enter");
       const downloadedReport = await reportDownload;
       const csvPath = await downloadedReport.path();
       const reportCsv = csvPath ? fs.readFileSync(csvPath, "utf8") : "";
-      check("project CSV export matches the persisted task rows", reportCsv.includes(`${taskTitle},Done,high`) && reportCsv.includes(`${updatedTaskTitle},In Progress,high`));
+      check("project CSV export matches the persisted task rows", reportCsv.includes(`${taskTitle},Done,low`) && reportCsv.includes(`${updatedTaskTitle},In Progress,high`));
 
-      await page.getByRole("button", { name: "Board" }).click();
+      await boardTab.focus();
+      await page.keyboard.press("Enter");
       const boardTaskCard = page.getByRole("button", { name: new RegExp(updatedTaskTitle) });
       const dragStatusUpdate = page.waitForResponse((response) => {
         if (response.url() !== `${config.apiUrl}/tasks/${createdThroughBoard.id}` || response.request().method() !== "PATCH") return false;
@@ -4553,9 +4694,35 @@ async function projectDetail() {
       const draggedTask = await api("GET", `/tasks/${createdThroughBoard.id}`, { as: owner, ws: owner.workspaceId });
       check("Board drag and drop moves the task and persists its status", dragResponse.ok() && draggedTask.status === 200 && draggedTask.body.status === "done");
 
-      await page.getByRole("button", { name: "Files" }).click();
+      const filesTab = page.getByRole("button", { name: "Files" });
+      await filesTab.focus();
+      await page.keyboard.press("Enter");
       await page.getByText("No files in this project yet.", { exact: true }).waitFor();
       check("project Files view scopes the empty state to this project", await page.getByRole("textbox", { name: "Search files" }).isVisible());
+      await scanProjectAccessibility(page, "project Files");
+      const failedUploadName = `detail-upload-retry-${run}.txt`;
+      await page.route(`${config.apiUrl}/files/upload-url**`, (route) => route.fulfill({
+        status: 503,
+        contentType: "application/json",
+        body: JSON.stringify({ message: "QA project upload temporarily unavailable" }),
+      }), { times: 1 });
+      const projectFileInput = page.locator('input[type="file"]');
+      await projectFileInput.setInputFiles({
+        name: failedUploadName,
+        mimeType: "text/plain",
+        buffer: Buffer.from("retry project file fixture\n", "utf8"),
+      });
+      await visible(page, "QA project upload temporarily unavailable");
+      const afterFailedUpload = await api("GET", `/files?projectId=${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("failed project upload preserves the page and creates no file metadata", afterFailedUpload.status === 200 && !afterFailedUpload.body.some((entry) => entry.name === failedUploadName) && await page.getByRole("button", { name: "Upload", exact: true }).isEnabled());
+      await projectFileInput.setInputFiles({
+        name: failedUploadName,
+        mimeType: "text/plain",
+        buffer: Buffer.from("retry project file fixture\n", "utf8"),
+      });
+      await visible(page, "File uploaded");
+      const retriedUpload = await api("GET", `/files?projectId=${created.body.id}`, { as: owner, ws: owner.workspaceId });
+      check("retry after upload service recovery persists exactly one project file", retriedUpload.status === 200 && retriedUpload.body.filter((entry) => entry.name === failedUploadName).length === 1);
       const projectFileName = `detail-file-${run}.txt`;
       await page.locator('input[type="file"]').setInputFiles({
         name: projectFileName,
@@ -4696,13 +4863,1313 @@ async function projectDetail() {
   });
 }
 
+async function reportsPage() {
+  section("Browser: Reports controls, accuracy and permissions");
+  await scenario("report views, date ranges, export and recovery reflect workspace data", async () => {
+    const owner = await register("reportspageowner", { name: "Reports Owner" });
+    const member = await register("reportspagemember", { name: "Reports Member" });
+    await join(owner, member);
+    const ws = owner.workspaceId;
+    const today = new Date().toISOString().slice(0, 10);
+    const project = await api("POST", "/projects", { as: owner, ws, body: { name: `Reports Project ${run}` } });
+    if (project.status !== 201) throw new Error(`Could not create Reports project: ${describe(project)}`);
+    const complete = await api("POST", "/tasks", { as: owner, ws, body: {
+      title: `Completed report task ${run}`, projectId: project.body.id, status: "done", assigneeId: owner.id, dueDate: today,
+    } });
+    const activeTask = await api("POST", "/tasks", { as: owner, ws, body: {
+      title: `Open report task ${run}`, projectId: project.body.id, status: "in_progress", assigneeId: owner.id, dueDate: today,
+    } });
+    if (complete.status !== 201 || activeTask.status !== 201) throw new Error(`Could not create Reports task fixtures: ${describe(complete)} ${describe(activeTask)}`);
+
+    const expected = await api("GET", "/reports/dashboard?range=Last%2030%20Days&tzOffset=0", { as: owner, ws });
+    const todayExpected = await api("GET", "/reports/dashboard?range=Today&tzOffset=0", { as: owner, ws });
+    check("report fixtures produce exact persisted API totals", expected.status === 200 && todayExpected.status === 200 &&
+      expected.body.kpis.tasksCompleted === 1 && expected.body.kpis.completionRate === 50 &&
+      expected.body.projectPerformance.some((item) => item.id === project.body.id && item.tasksCount === "1/2 tasks" && item.progress === 50),
+    JSON.stringify({ last30: expected.body?.kpis, today: todayExpected.body?.kpis, projects: expected.body?.projectPerformance }));
+
+    const context = await profile(owner, { timezoneId: "UTC" });
+    await context.addCookies([{ name: "tz_offset", value: "0", url: config.appUrl }]);
+    try {
+      const page = await open(context, "/reports");
+      page.errors = [];
+      page.on("pageerror", (error) => page.errors.push(error.message));
+      const initialResponse = await page.waitForResponse((response) =>
+        new URL(response.url()).pathname === "/reports/dashboard" && response.status() === 200,
+      );
+      await page.getByText("Project Performance", { exact: true }).waitFor();
+      const reportProjectRow = page.getByRole("row").filter({ hasText: project.body.name });
+      const completedCard = page.getByText("Tasks Completed", { exact: true }).first().locator("..");
+      check("overview renders persisted KPI and project completion values", initialResponse.ok() &&
+        (await completedCard.innerText()).includes("1") && await reportProjectRow.getByText("1/2 tasks", { exact: true }).isVisible() &&
+        await reportProjectRow.getByText("50%", { exact: true }).isVisible());
+
+      const accessibility = async (label) => {
+        if (!(await page.evaluate(() => Boolean(window.axe)))) {
+          await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+        }
+        const violations = await page.evaluate(async () => {
+          const root = document.querySelector("[data-reports-view]");
+          if (!root || !window.axe) return [{ id: "scan-root-missing", impact: "critical", nodes: [] }];
+          const results = await window.axe.run(root, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+          return results.violations.map((issue) => ({ id: issue.id, impact: issue.impact, nodes: issue.nodes.map((node) => ({ target: node.target, summary: node.failureSummary })) }));
+        });
+        if (violations.length) console.log(`${label} Reports accessibility details: ${JSON.stringify(violations)}`);
+        check(`${label} Reports has no automated WCAG 2.2 A/AA violations`, violations.length === 0, JSON.stringify(violations));
+      };
+      await accessibility("Overview");
+
+      const openProjects = page.getByRole("link", { name: "Open projects", exact: true });
+      await openProjects.focus();
+      await page.keyboard.press("Enter");
+      await page.waitForURL((url) => url.pathname === "/projects");
+      check("keyboard Open projects link navigates to the project directory", new URL(page.url()).pathname === "/projects");
+      await page.goBack({ waitUntil: "domcontentloaded" });
+      await page.getByText("Project Performance", { exact: true }).waitFor();
+
+      const teamTab = page.getByRole("button", { name: "Team", exact: true });
+      await teamTab.focus();
+      await page.keyboard.press("Enter");
+      check("Team view exposes the owner's open and completed task totals", await teamTab.getAttribute("aria-pressed") === "true" &&
+        await page.getByRole("row").filter({ hasText: owner.name }).getByText("1", { exact: true }).count() >= 1);
+      await accessibility("Team");
+
+      const timeTab = page.getByRole("button", { name: "Time Tracking", exact: true });
+      await timeTab.focus();
+      await page.keyboard.press("Enter");
+      check("Time Tracking view clearly handles a period with no logs", await timeTab.getAttribute("aria-pressed") === "true" &&
+        await page.getByText("No time was logged in this period.", { exact: true }).isVisible());
+      await accessibility("Time Tracking");
+      await page.getByRole("button", { name: "Export CSV", exact: true }).press("Enter");
+      await page.getByRole("status").filter({ hasText: "There is no data to export for this view." }).waitFor();
+      check("empty Time Tracking export gives a clear informational result", await page.getByRole("status").filter({ hasText: "There is no data to export for this view." }).isVisible());
+
+      const overviewTab = page.getByRole("button", { name: "Overview", exact: true });
+      await overviewTab.focus();
+      await page.keyboard.press("Enter");
+
+      const rangeButton = page.getByRole("button", { name: "Date range: Last 30 Days" });
+      await rangeButton.focus();
+      await page.keyboard.press("Enter");
+      check("date range picker opens with its current value announced", await rangeButton.getAttribute("aria-expanded") === "true");
+      const options = page.getByRole("group", { name: "Choose a reporting period" });
+      await options.waitFor();
+      await options.getByRole("button", { name: "Today", exact: true }).focus();
+      await page.keyboard.press("Escape");
+      check("Escape closes the date range picker and restores focus", await rangeButton.getAttribute("aria-expanded") === "false" &&
+        await rangeButton.evaluate((button) => button === document.activeElement));
+      await rangeButton.press("Enter");
+      const todayResponse = page.waitForResponse((response) => {
+        const url = new URL(response.url());
+        return url.pathname === "/reports/dashboard" && url.searchParams.get("range") === "Today" && response.ok();
+      });
+      await options.getByRole("button", { name: "Today", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await todayResponse;
+      await page.getByRole("button", { name: "Date range: Today" }).waitFor();
+      check("Today range selection refetches and preserves exact report totals", await page.getByRole("button", { name: "Date range: Today" }).getAttribute("aria-expanded") === "false" &&
+        (await page.getByText("Tasks Completed", { exact: true }).first().locator("..").innerText()).includes(String(todayExpected.body.kpis.tasksCompleted)));
+
+      const verifyRange = async (range) => {
+        const reportResponse = page.waitForResponse((response) => {
+          const url = new URL(response.url());
+          return url.pathname === "/reports/dashboard" && url.searchParams.get("range") === range && response.ok();
+        });
+        await page.getByRole("button", { name: /^Date range:/ }).click();
+        await options.getByRole("button", { name: range, exact: true }).click();
+        await reportResponse;
+        const reference = await api("GET", `/reports/dashboard?range=${encodeURIComponent(range)}&tzOffset=0`, { as: owner, ws });
+        const current = await page.getByRole("button", { name: `Date range: ${range}` }).count();
+        const cardText = await page.getByText("Tasks Completed", { exact: true }).first().locator("..").innerText();
+        const displayedCompleted = Number(cardText.match(/Tasks Completed\s+(\d+)/)?.[1]);
+        check(`${range} period refetches and matches the report API`, reference.status === 200 && current === 1 && displayedCompleted === reference.body.kpis.tasksCompleted, JSON.stringify({ reference: reference.body?.kpis, displayedCompleted, current }));
+      };
+      await verifyRange("This Quarter");
+      await verifyRange("This Year");
+      await verifyRange("Today");
+
+      await overviewTab.press("Enter");
+      const overviewDownload = page.waitForEvent("download");
+      const exportButton = page.getByRole("button", { name: "Export CSV", exact: true });
+      await exportButton.focus();
+      await page.keyboard.press("Enter");
+      const download = await overviewDownload;
+      const csvPath = await download.path();
+      const csv = csvPath ? fs.readFileSync(csvPath, "utf8") : "";
+      check("keyboard CSV export includes the persisted project row", download.suggestedFilename().includes("report-overview-today") && csv.includes(project.body.name) && csv.includes("1/2 tasks"));
+
+      let failed = 0;
+      await page.route((url) => url.origin === config.apiUrl && url.pathname === "/reports/dashboard" && url.searchParams.get("range") === "Last 7 Days", async (route) => {
+        failed++;
+        await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA report service temporarily unavailable" }) });
+      }, { times: 1 });
+      const sevenDaysResponse = page.waitForResponse((response) => new URL(response.url()).searchParams.get("range") === "Last 7 Days");
+      await page.getByRole("button", { name: "Date range: Today" }).press("Enter");
+      await options.getByRole("button", { name: "Last 7 Days", exact: true }).click();
+      await sevenDaysResponse;
+      await page.getByRole("alert").filter({ hasText: "QA report service temporarily unavailable" }).waitFor();
+      check("report failure is announced and does not show stale report rows", failed === 1 && await reportProjectRow.count() === 0 &&
+        await page.getByRole("button", { name: "Try again" }).isVisible());
+      const recovery = page.waitForResponse((response) => new URL(response.url()).searchParams.get("range") === "Last 7 Days" && response.ok());
+      await page.getByRole("button", { name: "Try again" }).click();
+      await recovery;
+      await page.getByText("Project Performance", { exact: true }).waitFor();
+      const recoveredReport = await api("GET", "/reports/dashboard?range=Last%207%20Days&tzOffset=0", { as: owner, ws });
+      const visibleRows = await page.getByRole("row").allInnerTexts();
+      const recoveredRowVisible = await reportProjectRow.getByText("1/2 tasks", { exact: true }).isVisible().catch(() => false);
+      const staleReportError = page.getByRole("alert").filter({ hasText: "QA report service temporarily unavailable" });
+      check("report retry recovers with fresh report rows", await staleReportError.count() === 0 && recoveredRowVisible &&
+        recoveredReport.status === 200 && recoveredReport.body.projectPerformance.some((item) => item.id === project.body.id && item.tasksCount === "1/2 tasks"),
+      JSON.stringify({ staleError: await staleReportError.count(), recoveredRowVisible, visibleRows, api: recoveredReport.body?.projectPerformance }));
+
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        const clipped = await cutOffElements(page);
+        check(`Reports controls fit at ${width}px`, clipped.length === 0, clipped.join("; "));
+      }
+      check("Reports page has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+
+    const deniedApi = await api("GET", "/reports/dashboard", { as: member, ws });
+    const memberContext = await profile({ ...member, workspaceId: ws });
+    try {
+      const memberPage = await open(memberContext, "/reports");
+      await memberPage.getByRole("heading", { name: "Access Restricted" }).waitFor();
+      check("a member without reports:view receives API denial and no analytics UI", deniedApi.status === 403 &&
+        await memberPage.getByRole("table").count() === 0 && await memberPage.getByRole("button", { name: "Export CSV" }).count() === 0);
+    } finally {
+      await memberContext.close();
+    }
+  });
+}
+
+async function boardsPage() {
+  section("Browser: boards page controls, persistence and permissions");
+  await scenario("board selection, roadmap controls and mutations are persisted", async () => {
+    const owner = await register("boardspageowner", { name: "Boards Owner" });
+    const member = await register("boardspagemember", { name: "Boards Member" });
+    await join(owner, member);
+    const ws = owner.workspaceId;
+    const restrictedRole = await api("POST", `/workspaces/${ws}/roles`, {
+      as: owner, ws, body: { name: `Boards restricted ${run}`, permissions: ["boards:read_assigned"] },
+    });
+    if (restrictedRole.status !== 201) throw new Error(`Could not create restricted board role: ${describe(restrictedRole)}`);
+    const assignedRole = await api("PATCH", `/workspaces/${ws}/members/${member.id}`, { as: owner, ws, body: { roleId: restrictedRole.body.id } });
+    if (assignedRole.status !== 200) throw new Error(`Could not scope member permissions for board test: ${describe(assignedRole)}`);
+    const boardOne = await api("POST", "/boards", { as: owner, ws, body: { title: `Boards Alpha ${run}` } });
+    const boardTwo = await api("POST", "/boards", { as: owner, ws, body: { title: `Boards Beta ${run}` } });
+    if (boardOne.status !== 201 || boardTwo.status !== 201) throw new Error(`Could not create board fixtures: ${describe(boardOne)} ${describe(boardTwo)}`);
+    const originalTask = await api("POST", "/tasks", { as: owner, ws, body: {
+      title: `Board keyboard task ${run}`, boardId: boardOne.body.id, boardListId: boardOne.body.lists[0].id,
+    } });
+    if (originalTask.status !== 201) throw new Error(`Could not create board task fixture: ${describe(originalTask)}`);
+
+    const context = await profile(owner);
+    try {
+      const page = await open(context, `/boards?id=${boardOne.body.id}`);
+      page.errors = [];
+      page.on("pageerror", (error) => page.errors.push(error.message));
+      const picker = page.getByRole("button", { name: `Select board. Current board: Boards Alpha ${run}` });
+      await picker.waitFor();
+      await picker.press("Enter");
+      const choices = page.getByRole("group", { name: "Workspace boards" });
+      await choices.waitFor();
+      await choices.getByRole("button", { name: `Boards Beta ${run}` }).press("Escape");
+      check("board picker Escape closes and restores trigger focus", await choices.count() === 0 && await picker.evaluate((el) => document.activeElement === el));
+      await picker.press("Enter");
+      await choices.getByRole("button", { name: `Boards Beta ${run}` }).click();
+      await page.waitForURL((url) => url.searchParams.get("id") === String(boardTwo.body.id));
+      await page.getByRole("heading", { name: `Boards Beta ${run}` }).waitFor();
+      check("selecting a board updates the URL and active board", new URL(page.url()).searchParams.get("id") === String(boardTwo.body.id));
+
+      await page.getByRole("button", { name: `Select board. Current board: Boards Beta ${run}` }).press("Enter");
+      await choices.getByRole("button", { name: `Boards Alpha ${run}` }).click();
+      await page.waitForURL((url) => url.searchParams.get("id") === String(boardOne.body.id));
+      await page.getByRole("heading", { name: `Boards Alpha ${run}` }).waitFor();
+
+      const views = page.getByRole("group", { name: "Roadmap view" });
+      const accessible = async (view) => {
+        if (!(await page.evaluate(() => Boolean(window.axe)))) await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+        const violations = await page.evaluate(async () => {
+          const root = document.querySelector("[data-board-page]");
+          if (!root || !window.axe) return [{ id: "scan-root-missing", impact: "critical", nodes: [] }];
+          const result = await window.axe.run(root, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+          return result.violations.map(({ id, impact, nodes }) => ({ id, impact, targets: nodes.map(({ target }) => target) }));
+        });
+        if (violations.length) console.log(`${view} board accessibility violations: ${JSON.stringify(violations)}`);
+        check(`${view} board view has no automated WCAG 2.2 A/AA violations`, violations.length === 0, JSON.stringify(violations));
+      };
+      await accessible("Board");
+
+      const filter = page.getByRole("button", { name: "Filter", exact: true });
+      await filter.press("Enter");
+      const search = page.getByRole("textbox", { name: "Search cards" });
+      await search.fill("keyboard task");
+      await page.getByRole("button", { name: `Open task: Board keyboard task ${run}` }).waitFor();
+      await search.press("Escape");
+      check("board filter searches cards and Escape restores filter focus", await filter.evaluate((el) => document.activeElement === el));
+      await filter.press("Enter");
+      await page.getByRole("button", { name: "Clear filter" }).press("Enter");
+      check("clearing board filter restores the complete card list", await page.getByRole("button", { name: `Open task: Board keyboard task ${run}` }).isVisible());
+
+      for (const name of ["List", "Timeline", "Gantt"]) {
+        const tab = views.getByRole("button", { name, exact: true });
+        await tab.press("Enter");
+        check(`${name} board view activates by keyboard`, await tab.getAttribute("aria-pressed") === "true");
+        if (name === "List" || name === "Timeline") {
+          const taskButton = page.getByRole("button", { name: `Open task: Board keyboard task ${run}` });
+          await taskButton.press("Enter");
+          const detail = page.getByRole("dialog");
+          const opened = await detail.waitFor({ timeout: 5000 }).then(() => true).catch(() => false);
+          check(`${name} task opens from the keyboard`, opened);
+          if (opened) await page.getByRole("button", { name: /Close/ }).first().click().catch(async () => page.keyboard.press("Escape"));
+        } else {
+          await page.getByRole("region", { name: "Gantt roadmap" }).waitFor();
+        }
+        await accessible(name);
+      }
+      await views.getByRole("button", { name: "Board", exact: true }).press("Enter");
+
+      const viewportResults = [];
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        const clipped = await cutOffElements(page);
+        viewportResults.push({ width, clipped });
+      }
+      check("board route controls fit across supported viewport widths", viewportResults.every(({ clipped }) => clipped.length === 0), JSON.stringify(viewportResults.filter(({ clipped }) => clipped.length)));
+      await page.setViewportSize({ width: 1440, height: 900 });
+
+      await page.getByRole("button", { name: "Add Column", exact: true }).click();
+      const columnInput = page.getByRole("textbox", { name: "New column title" });
+      await columnInput.fill(`Persisted column ${run}`);
+      let failColumn = true;
+      await page.route((url) => url.pathname === `/boards/${boardOne.body.id}/lists` && url.searchParams.get("unused") === null,
+        async (route) => {
+          if (failColumn) {
+            failColumn = false;
+            await route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": config.appUrl }, json: { message: "Column provider unavailable" } });
+            return;
+          }
+          await route.continue();
+        }, { times: 2 });
+      const columnFailed = page.getByText("Column provider unavailable", { exact: true });
+      await columnInput.press("Enter");
+      await columnFailed.waitFor();
+      check("column creation failure is announced and preserves the entered title", failColumn === false && await columnInput.inputValue() === `Persisted column ${run}`);
+      await columnInput.press("Enter");
+      await page.getByRole("group", { name: `Persisted column ${run}` }).waitFor();
+      const persistedColumn = await api("GET", `/boards/${boardOne.body.id}`, { as: owner, ws });
+      check("retry creates the column exactly once and persists it", persistedColumn.status === 200 && persistedColumn.body.lists.filter((list) => list.title === `Persisted column ${run}`).length === 1);
+      await page.unrouteAll({ behavior: "wait" });
+
+      await page.getByRole("button", { name: `Delete column Persisted column ${run}` }).click();
+      const confirmation = page.getByRole("alertdialog", { name: "Delete column" });
+      await confirmation.waitFor();
+      await confirmation.getByRole("button", { name: /Cancel/i }).click();
+      check("canceling column deletion leaves the persisted column intact",
+        (await api("GET", `/boards/${boardOne.body.id}`, { as: owner, ws })).body.lists.some((list) => list.title === `Persisted column ${run}`));
+      await page.getByRole("button", { name: `Delete column Persisted column ${run}` }).click();
+      const deleteDialog = page.getByRole("alertdialog", { name: "Delete column" });
+      await deleteDialog.getByRole("button", { name: "Delete column", exact: true }).click();
+      await page.getByRole("group", { name: `Persisted column ${run}` }).waitFor({ state: "detached" });
+      check("confirming column deletion persists the removal", !(await api("GET", `/boards/${boardOne.body.id}`, { as: owner, ws })).body.lists.some((list) => list.title === `Persisted column ${run}`));
+
+      const todo = boardOne.body.lists[0];
+      const addCard = page.getByRole("button", { name: `Add Card`, exact: true }).first();
+      await addCard.click();
+      const cardInput = page.getByRole("textbox", { name: `New card title in ${todo.title}` });
+      await cardInput.fill(`Persisted board card ${run}`);
+      await cardInput.press("Enter");
+      await page.getByRole("button", { name: `Open task: Persisted board card ${run}` }).waitFor();
+      const cards = await api("GET", `/boards/${boardOne.body.id}`, { as: owner, ws });
+      const persistedCard = cards.body.lists.flatMap((list) => list.tasks).find((task) => task.title === `Persisted board card ${run}`);
+      check("keyboard card creation persists in the selected board column", cards.status === 200 && persistedCard?.boardListId === todo.id);
+
+      const modalButton = page.getByRole("button", { name: "New Board", exact: true });
+      await modalButton.click();
+      let dialog = page.getByRole("dialog", { name: "Create board" });
+      await dialog.waitFor();
+      await accessible("Create board dialog");
+      await page.keyboard.press("Escape");
+      check("Escape closes Create Board and restores focus to New Board", await dialog.count() === 0 && await modalButton.evaluate((el) => document.activeElement === el));
+      await modalButton.press("Enter");
+      dialog = page.getByRole("dialog", { name: "Create board" });
+      await dialog.waitFor();
+      const create = dialog.getByRole("button", { name: "Create", exact: true });
+      check("blank board title cannot be submitted", !(await create.isEnabled()));
+      await dialog.getByLabel("Board title").fill(`Private retry board ${run}`);
+      await dialog.getByLabel("Visibility").selectOption("private");
+      await dialog.getByRole("button", { name: "Choose Sunset Horizon background" }).click();
+      let failBoard = true;
+      await page.route((url) => url.pathname === "/boards" && url.origin === config.apiUrl,
+        async (route) => {
+          if (failBoard && route.request().method() === "POST") {
+            failBoard = false;
+            await route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": config.appUrl }, json: { message: "Board provider unavailable" } });
+            return;
+          }
+          await route.continue();
+        });
+      await create.click();
+      await dialog.getByRole("alert").filter({ hasText: "Board provider unavailable" }).waitFor();
+      check("board creation failure preserves the title and visibility selection", await dialog.getByLabel("Board title").inputValue() === `Private retry board ${run}` && await dialog.getByLabel("Visibility").inputValue() === "private");
+      const createdResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/boards" && response.request().method() === "POST" && response.status() === 201);
+      await create.click();
+      const savedBoardResponse = await createdResponse;
+      const savedBoard = await savedBoardResponse.json();
+      const savedBoardRead = await api("GET", `/boards/${savedBoard.id}`, { as: owner, ws });
+      check("board retry persists private visibility and the selected background", savedBoardRead.status === 200 && savedBoardRead.body.isPrivate === true && savedBoardRead.body.bgGradient?.includes("rose"));
+      await page.unrouteAll({ behavior: "wait" });
+
+      const restrictedContext = await profile({ ...member, workspaceId: ws });
+      try {
+        const restricted = await open(restrictedContext, `/boards?id=${boardOne.body.id}`);
+        check("members without board-create permission do not see creation controls", await restricted.getByRole("button", { name: "New Board", exact: true }).count() === 0 && await restricted.getByRole("button", { name: "Create Board", exact: true }).count() === 0);
+        const deniedCreate = await api("POST", "/boards", { as: member, ws, body: { title: "Unauthorized board" } });
+        const deniedPrivateRead = await api("GET", `/boards/${savedBoard.id}`, { as: member, ws });
+      const boardPicker = restricted.getByRole("button", { name: /^Select board\./ });
+      await boardPicker.press("Enter");
+      const privateListed = await restricted.getByRole("group", { name: "Workspace boards" }).getByRole("button", { name: `Private retry board ${run}`, exact: true }).count();
+      check("server denies unauthorized board creation and private-board access", [401, 403].includes(deniedCreate.status) && [403, 404].includes(deniedPrivateRead.status) && privateListed === 0, `${deniedCreate.status}/${deniedPrivateRead.status}; listed=${privateListed}`);
+        await restricted.setViewportSize({ width: 320, height: 720 });
+        const overflow = await cutOffElements(restricted);
+        check("board controls remain in viewport on a narrow mobile layout", overflow.length === 0, overflow.join("; "));
+      } finally {
+        await restrictedContext.close();
+      }
+      check("board page has no uncaught browser exceptions", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  });
+
+  await scenario("boards recover from a failed list request", async () => {
+    const owner = await register("boardspageretry");
+    const board = await api("POST", "/boards", { as: owner, ws: owner.workspaceId, body: { title: `Retry board ${run}` } });
+    const context = await profile(owner);
+    try {
+      const page = await context.newPage();
+      await page.route((url) => url.pathname === "/boards" && url.origin === config.apiUrl, (route) =>
+        route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": config.appUrl }, json: { message: "Board list unavailable" } }), { times: 1 });
+      await page.goto(`${config.appUrl}/boards`);
+      const retry = page.getByRole("button", { name: "Try again" });
+      await retry.waitFor();
+      check("board list failure is presented with retry rather than an empty state", await page.getByRole("alert").filter({ hasText: "Board list unavailable" }).isVisible());
+      await retry.click();
+      await page.getByRole("heading", { name: board.body.title }).waitFor();
+      check("board list retry recovers from the persisted board", await page.getByRole("heading", { name: board.body.title }).isVisible());
+      await context.close();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+async function sprintsPage() {
+  section("Browser: sprint planning, backlog, lifecycle and permissions");
+  const owner = await register("sprintspageowner", { name: "Sprints Owner" });
+  const member = await register("sprintspagemember", { name: "Sprints Member" });
+  await join(owner, member);
+  const ws = owner.workspaceId;
+  const planned = await api("POST", "/sprints", { as: owner, ws, body: { name: `Planned ${run}`, goal: "Build the next release" } });
+  const rollover = await api("POST", "/sprints", { as: owner, ws, body: { name: `Rollover ${run}` } });
+  if ([planned, rollover].some((result) => result.status !== 201)) throw new Error(`Could not create sprint fixtures: ${describe(planned)} ${describe(rollover)}`);
+  const doneTask = await api("POST", "/tasks", { as: owner, ws, body: { title: `Done sprint task ${run}`, status: "done", sprintId: planned.body.id, storyPoints: 3 } });
+  const openTask = await api("POST", "/tasks", { as: owner, ws, body: { title: `Open sprint task ${run}`, status: "todo", sprintId: planned.body.id, storyPoints: 5 } });
+  const ownerBacklog = await api("POST", "/tasks", { as: owner, ws, body: { title: `Owner backlog task ${run}`, storyPoints: 1 } });
+  const memberBacklog = await api("POST", "/tasks", { as: owner, ws, body: { title: `Assigned backlog task ${run}`, assigneeId: member.id, storyPoints: 2 } });
+  if ([doneTask, openTask, ownerBacklog, memberBacklog].some((result) => result.status !== 201)) {
+    throw new Error(`Could not create sprint task fixtures: ${[doneTask, openTask, ownerBacklog, memberBacklog].map(describe).join("; ")}`);
+  }
+
+  const scan = async (page, label) => {
+    if (!(await page.evaluate(() => Boolean(window.axe)))) await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+    const violations = await page.evaluate(async () => {
+      const root = document.querySelector("[data-sprints-page]");
+      if (!root || !window.axe) return [{ id: "scan-root-missing", impact: "critical", targets: [] }];
+      const results = await window.axe.run(root, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+      return results.violations.map((issue) => ({ id: issue.id, impact: issue.impact, nodes: issue.nodes.map((node) => ({ target: node.target, html: node.html, summary: node.failureSummary })) }));
+    });
+    if (violations.length) console.log(`${label} Sprints accessibility violations: ${JSON.stringify(violations)}`);
+    check(`${label} Sprints has no automated WCAG 2.2 A/AA violations`, violations.length === 0, JSON.stringify(violations));
+  };
+
+  await scenario("sprint lifecycle persists and rolls unfinished work forward", async () => {
+    const context = await profile(owner);
+    try {
+      const page = await open(context, "/sprints");
+      page.errors = [];
+      page.on("pageerror", (error) => page.errors.push(error.message));
+      const board = page.getByRole("group", { name: "Sprint views" });
+      const sprintSelector = page.getByRole("combobox", { name: "Sprint" });
+      await sprintSelector.selectOption(String(planned.body.id));
+      const backlogTab = board.getByRole("button", { name: "Backlog" });
+      await backlogTab.waitFor();
+      await page.getByRole("button", { name: `Open task: Open sprint task ${run}` }).waitFor();
+      const plannedApi = await api("GET", `/sprints/${planned.body.id}`, { as: owner, ws });
+      check("sprint board shows the selected sprint and its authorized cards", plannedApi.status === 200 && await sprintSelector.inputValue() === String(planned.body.id) && await page.getByRole("button", { name: `Open task: Done sprint task ${run}` }).isVisible());
+      await scan(page, "Sprint Board");
+
+      const remoteContext = await profile(owner);
+      try {
+        const remotePage = await open(remoteContext, "/sprints");
+        await remotePage.getByRole("combobox", { name: "Sprint" }).selectOption(String(planned.body.id));
+        await remotePage.getByRole("button", { name: `Open task: Open sprint task ${run}` }).waitFor();
+        const remoteUpdate = await api("PATCH", `/tasks/${openTask.body.id}`, { as: owner, ws, body: { status: "in_progress" } });
+        await page.getByRole("region", { name: "In Progress tasks" }).getByRole("button", { name: `Open task: Open sprint task ${run}` }).waitFor();
+        await remotePage.getByRole("region", { name: "In Progress tasks" }).getByRole("button", { name: `Open task: Open sprint task ${run}` }).waitFor();
+        check("a task status update from another session moves once to the matching sprint column", remoteUpdate.status === 200 && await page.getByRole("region", { name: "To Do tasks" }).getByRole("button", { name: `Open task: Open sprint task ${run}` }).count() === 0 && (await api("GET", `/tasks/${openTask.body.id}`, { as: owner, ws })).body.status === "in_progress");
+      } finally {
+        await remoteContext.close();
+      }
+
+      await backlogTab.press("Enter");
+      await page.getByRole("heading", { name: `Planned ${run}` }).waitFor();
+      const plannedRegion = page.getByRole("region", { name: `Sprint Planned ${run}` });
+      check("Backlog view shows planned sprint task totals and workspace backlog", await plannedRegion.getByText("2 issues · 8 points", { exact: false }).isVisible() && await page.getByRole("button", { name: `Open task: Owner backlog task ${run}` }).isVisible());
+      await scan(page, "Backlog");
+
+      const taskModal = async (title) => {
+        await page.getByRole("button", { name: `Open task: ${title}` }).press("Enter");
+        const dialog = page.getByRole("dialog");
+        await dialog.waitFor();
+        await page.keyboard.press("Escape");
+        await dialog.waitFor({ state: "hidden" });
+      };
+      await taskModal(`Owner backlog task ${run}`);
+      check("backlog task opens and closes by keyboard", await page.getByRole("button", { name: `Open task: Owner backlog task ${run}` }).isVisible());
+
+      const backlogMove = page.getByLabel(`Move Owner backlog task ${run} to sprint`);
+      await backlogMove.selectOption(String(planned.body.id));
+      await page.waitForResponse((response) => new URL(response.url()).pathname === `/sprints/${planned.body.id}/tasks` && response.status() === 201);
+      const movedIntoSprint = await api("GET", `/tasks/${ownerBacklog.body.id}`, { as: owner, ws });
+      check("moving a backlog task into a sprint persists its sprint relationship", movedIntoSprint.status === 200 && movedIntoSprint.body.sprintId === planned.body.id);
+      const moveBackResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/sprints/backlog/tasks");
+      await page.getByRole("button", { name: `Move ${ownerBacklog.body.title} to backlog` }).click();
+      const movedBackResult = await moveBackResponse;
+      const movedBackToBacklog = await api("GET", "/sprints/backlog", { as: owner, ws });
+      check("moving a sprint task back to backlog clears its sprint relationship", movedBackResult.status() === 201 && Array.isArray(movedBackToBacklog.body) && movedBackToBacklog.body.some((task) => task.id === ownerBacklog.body.id), `${movedBackResult.status()}: ${JSON.stringify(movedBackToBacklog.body)}`);
+      const moveIntoResponse = page.waitForResponse((response) => new URL(response.url()).pathname === `/sprints/${planned.body.id}/tasks`);
+      await page.getByLabel(`Move ${ownerBacklog.body.title} to sprint`).selectOption(String(planned.body.id));
+      const movedIntoResult = await moveIntoResponse;
+      check("backlog reassignment remains authorized after returning a task", movedIntoResult.status() === 201, `${movedIntoResult.status()}: ${await movedIntoResult.text()}`);
+
+      const addToSprint = plannedRegion.getByRole("button", { name: `Create issue in Planned ${run}` });
+      await addToSprint.click();
+      const sprintQuickTitle = page.getByRole("textbox", { name: `New issue in Planned ${run}` });
+      await sprintQuickTitle.fill(`Quick sprint issue ${run}`);
+      await sprintQuickTitle.press("Enter");
+      await page.getByRole("button", { name: `Open task: Quick sprint issue ${run}` }).waitFor();
+      const sprintQuickTask = await api("GET", `/tasks?sprintId=${planned.body.id}`, { as: owner, ws });
+      check("keyboard quick-add persists a task in the selected sprint", Array.isArray(sprintQuickTask.body) && sprintQuickTask.body.some((task) => task.title === `Quick sprint issue ${run}`));
+
+      const createButton = page.getByRole("button", { name: "Create Sprint", exact: true });
+      await createButton.press("Enter");
+      const createDialog = page.getByRole("dialog", { name: "Create New Sprint" });
+      await createDialog.waitFor();
+      await scan(page, "Create Sprint dialog");
+      await page.keyboard.press("Escape");
+      check("Create Sprint Escape restores focus to its opener", await createDialog.count() === 0 && await createButton.evaluate((element) => document.activeElement === element));
+      await createButton.click();
+      const createForm = page.getByRole("dialog", { name: "Create New Sprint" });
+      await createForm.getByLabel("Sprint Name").fill(`Created in UI ${run}`);
+      await createForm.getByLabel("Sprint Goal").fill("Verify sprint creation");
+      let createPostCount = 0;
+      let releaseCreateRequest;
+      let interceptedCreateRequest;
+      const createRequestGate = new Promise((resolve) => { releaseCreateRequest = resolve; });
+      const createRequestStarted = new Promise((resolve) => { interceptedCreateRequest = resolve; });
+      await page.route((url) => url.pathname === "/sprints" && url.origin === config.apiUrl, async (route) => {
+        if (route.request().method() === "POST") {
+          createPostCount += 1;
+          interceptedCreateRequest();
+          await createRequestGate;
+        }
+        await route.continue();
+      });
+      const createResponsePromise = page.waitForResponse((response) => new URL(response.url()).pathname === "/sprints" && response.request().method() === "POST" && response.status() === 201);
+      await createForm.getByRole("button", { name: "Create Sprint", exact: true }).click();
+      await createRequestStarted;
+      await createForm.evaluate((form) => {
+        if (!(form instanceof HTMLFormElement)) throw new Error("Create Sprint dialog form was not found");
+        form.requestSubmit();
+        form.requestSubmit();
+      });
+      check("duplicate sprint submission is locked while the first request is pending", createPostCount === 1 && await createForm.getByRole("button", { name: "Creating…" }).isDisabled());
+      releaseCreateRequest();
+      await createResponsePromise;
+      await page.unrouteAll({ behavior: "wait" });
+      await page.getByRole("combobox", { name: "Sprint" }).locator("option").filter({ hasText: `Created in UI ${run}` }).waitFor({ state: "attached" });
+      const createdSprint = (await api("GET", "/sprints", { as: owner, ws })).body.find((sprint) => sprint.name === `Created in UI ${run}`);
+      check("creating a sprint persists its trimmed name and goal", createdSprint?.goal === "Verify sprint creation" && createdSprint.status === "planned");
+
+      await createButton.click();
+      const retryForm = page.getByRole("dialog", { name: "Create New Sprint" });
+      await retryForm.getByLabel("Sprint Name").fill(`Retry sprint ${run}`);
+      await retryForm.getByLabel("Sprint Goal").fill("Keep the draft after a service error");
+      await page.route((url) => url.pathname === "/sprints" && url.origin === config.apiUrl, (route) =>
+        route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": config.appUrl }, json: { message: "Sprint provider temporarily unavailable" } }),
+      { times: 1 });
+      await retryForm.getByRole("button", { name: "Create Sprint", exact: true }).click();
+      await page.getByText("Sprint provider temporarily unavailable", { exact: true }).waitFor();
+      check("failed sprint creation preserves the draft and allows retry", await retryForm.getByLabel("Sprint Name").inputValue() === `Retry sprint ${run}` && await retryForm.getByRole("button", { name: "Create Sprint", exact: true }).isEnabled());
+      const retryCreateResponse = page.waitForResponse((response) => new URL(response.url()).pathname === "/sprints" && response.request().method() === "POST" && response.status() === 201);
+      await retryForm.getByRole("button", { name: "Create Sprint", exact: true }).click();
+      await retryCreateResponse;
+      const retriedSprints = (await api("GET", "/sprints", { as: owner, ws })).body.filter((sprint) => sprint.name === `Retry sprint ${run}`);
+      check("retry creates the retained sprint exactly once", retriedSprints.length === 1 && retriedSprints[0].goal === "Keep the draft after a service error");
+
+      await page.getByRole("button", { name: "Create issue in Backlog" }).click();
+      const quickTitle = page.getByRole("textbox", { name: "New backlog issue" });
+      await quickTitle.fill(`Quick backlog issue ${run}`);
+      await quickTitle.press("Enter");
+      await page.getByRole("button", { name: `Open task: Quick backlog issue ${run}` }).waitFor();
+      const quickIssue = (await api("GET", "/sprints/backlog", { as: owner, ws })).body.find((task) => task.title === `Quick backlog issue ${run}`);
+      check("keyboard quick-add persists a task in the backlog", quickIssue && !quickIssue.sprintId);
+
+      const start = plannedRegion.getByRole("button", { name: "Start Sprint", exact: true });
+      await start.click();
+      const startDialog = page.getByRole("dialog", { name: `Start Sprint: Planned ${run}` });
+      await startDialog.waitFor();
+      await scan(page, "Start Sprint dialog");
+      await startDialog.getByRole("button", { name: "Cancel" }).click();
+      check("canceling Start Sprint leaves the planned sprint unchanged", (await api("GET", `/sprints/${planned.body.id}`, { as: owner, ws })).body.status === "planned");
+      await start.click();
+      await startDialog.waitFor();
+      const startDate = startDialog.getByLabel("Start Date");
+      const endDate = startDialog.getByLabel("End Date");
+      const today = new Date().toISOString().slice(0, 10);
+      await startDate.fill("2026-12-20");
+      await endDate.fill("2026-12-10");
+      const invalidStartRequest = page.waitForResponse((response) => new URL(response.url()).pathname === `/sprints/${planned.body.id}/start` && response.request().method() === "POST");
+      await startDialog.getByRole("button", { name: "Start Sprint", exact: true }).click();
+      await invalidStartRequest;
+      await page.getByRole("alert").filter({ hasText: /end date must be on or after/i }).waitFor();
+      const stillPlanned = await api("GET", `/sprints/${planned.body.id}`, { as: owner, ws });
+      check("reversed sprint dates are rejected without changing persisted status", stillPlanned.status === 200 && stillPlanned.body.status === "planned");
+      await startDate.fill(today);
+      const future = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+      await endDate.fill(future);
+      const startRequest = page.waitForResponse((response) => new URL(response.url()).pathname === `/sprints/${planned.body.id}/start` && response.request().method() === "POST");
+      await startDialog.getByRole("button", { name: "Start Sprint", exact: true }).click();
+      const startResponse = await startRequest;
+      const started = await api("GET", `/sprints/${planned.body.id}`, { as: owner, ws });
+      check("valid dates start the sprint and persist its calendar dates", startResponse.status() === 200 && started.status === 200 && started.body.status === "active" && String(started.body.startDate).slice(0, 10) === today && String(started.body.endDate).slice(0, 10) === future, JSON.stringify({ response: startResponse.status(), sprint: started.body, today, future }));
+
+      const complete = page.getByRole("button", { name: "Complete Sprint", exact: true });
+      await complete.waitFor();
+      await complete.click();
+      const completeDialog = page.getByRole("dialog", { name: `Complete Sprint: Planned ${run}` });
+      await completeDialog.waitFor();
+      await scan(page, "Complete Sprint dialog");
+      const completionSummary = await completeDialog.locator("p").innerText();
+      check("completion dialog reports persisted open and completed task counts", /1 completed/.test(completionSummary) && /3 open/.test(completionSummary), completionSummary);
+      await completeDialog.getByRole("button", { name: "Cancel" }).click();
+      check("canceling Complete Sprint keeps the active sprint and its work", (await api("GET", `/sprints/${planned.body.id}`, { as: owner, ws })).body.status === "active");
+      await complete.click();
+      await completeDialog.waitFor();
+      await completeDialog.getByLabel("Move open issues to:").selectOption(String(rollover.body.id));
+      const completeRequest = page.waitForResponse((response) => new URL(response.url()).pathname === `/sprints/${planned.body.id}/complete` && response.request().method() === "POST");
+      await completeDialog.getByRole("button", { name: "Complete Sprint", exact: true }).click();
+      const completeResponse = await completeRequest;
+      const completed = await api("GET", `/sprints/${planned.body.id}`, { as: owner, ws });
+      const openAfter = await api("GET", `/tasks/${ownerBacklog.body.id}`, { as: owner, ws });
+      const quickOpenAfter = await api("GET", `/tasks/${openTask.body.id}`, { as: owner, ws });
+      const doneAfter = await api("GET", `/tasks/${doneTask.body.id}`, { as: owner, ws });
+      const createdOpenAfter = await api("GET", "/tasks?sprintId=" + planned.body.id, { as: owner, ws });
+      check("completion marks the sprint complete, rolls open work forward, and keeps completed work", completeResponse.status() === 200 && completed.status === 200 && completed.body.status === "completed" && openAfter.body.sprintId === rollover.body.id && quickOpenAfter.body.sprintId === rollover.body.id && doneAfter.body.sprintId === planned.body.id && Array.isArray(createdOpenAfter.body) && !createdOpenAfter.body.some((task) => task.title === `Quick sprint issue ${run}`), JSON.stringify({ response: completeResponse.status(), completed: completed.body, movedOpen: openAfter.body?.sprintId, movedQuick: quickOpenAfter.body?.sprintId, retainedDone: doneAfter.body?.sprintId, remaining: createdOpenAfter.body }));
+      check("sprint lifecycle completes without uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+
+      const viewportResults = [];
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        viewportResults.push({ width, clipped: await cutOffElements(page) });
+      }
+      check("sprint controls fit supported responsive widths", viewportResults.every(({ clipped }) => clipped.length === 0), JSON.stringify(viewportResults.filter(({ clipped }) => clipped.length)));
+    } finally {
+      await context.close();
+    }
+  });
+
+  await scenario("sprint permissions scope management and backlog visibility", async () => {
+    const restrictedContext = await profile({ ...member, workspaceId: ws });
+    try {
+      const page = await open(restrictedContext, "/sprints");
+      await page.getByRole("group", { name: "Sprint views" }).waitFor();
+      await page.getByRole("button", { name: "Backlog" }).click();
+      await page.getByRole("button", { name: `Open task: Assigned backlog task ${run}` }).waitFor();
+      check("restricted member sees assigned backlog work but not another user's backlog", await page.getByRole("button", { name: `Open task: Owner backlog task ${run}` }).count() === 0 && await page.getByRole("button", { name: `Create Sprint`, exact: true }).count() === 0);
+      const deniedCreate = await api("POST", "/sprints", { as: member, ws, body: { name: "Unauthorized sprint" } });
+      const deniedAssign = await api("POST", `/sprints/${planned.body.id}/tasks`, { as: member, ws, body: { taskIds: [memberBacklog.body.id] } });
+      const deniedBacklogAssign = await api("POST", "/sprints/backlog/tasks", { as: member, ws, body: { taskIds: [memberBacklog.body.id] } });
+      check("server denies sprint creation and both assignment paths without sprints:manage", [401, 403].includes(deniedCreate.status) && [401, 403].includes(deniedAssign.status) && [401, 403].includes(deniedBacklogAssign.status), `${deniedCreate.status}/${deniedAssign.status}/${deniedBacklogAssign.status}`);
+      await scan(page, "Restricted Backlog");
+    } finally {
+      await restrictedContext.close();
+    }
+  });
+
+  await scenario("sprint loading error can be retried", async () => {
+    const context = await profile(owner);
+    try {
+      const page = await context.newPage();
+      await page.route((url) => url.pathname === "/sprints" && url.origin === config.apiUrl, (route) =>
+        route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": config.appUrl }, json: { message: "Sprint service temporarily unavailable" } }), { times: 1 });
+      await page.goto(`${config.appUrl}/sprints`);
+      await page.getByRole("alert").filter({ hasText: "Sprint service temporarily unavailable" }).waitFor();
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.getByRole("combobox", { name: "Sprint" }).selectOption(String(planned.body.id));
+      await page.getByRole("button", { name: `Open task: Done sprint task ${run}` }).waitFor();
+      check("sprint reload retry replaces the error with persisted task data", true);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+async function calendarPage() {
+  section("Browser: full calendar controls, meetings and task deadlines");
+  const owner = await register("calendarpageowner", { name: "Calendar Page Owner" });
+  const member = await register("calendarpagemember", { name: "Calendar Page Member" });
+  const outsider = await register("calendarpageoutsider", { name: "Calendar Page Outsider" });
+  await join(owner, member);
+  await join(owner, outsider);
+  const ws = owner.workspaceId;
+  const now = new Date();
+  const localDate = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  const eventDate = new Date(now.getFullYear(), now.getMonth(), 12, 10, 0, 0);
+  const nextMonthDate = new Date(now.getFullYear(), now.getMonth() + 1, 12, 10, 0, 0);
+  const eventStart = new Date(eventDate);
+  const eventEnd = new Date(eventDate);
+  eventEnd.setMinutes(eventEnd.getMinutes() + 45);
+  const meetingTitle = `Calendar page fixture ${run}`;
+  const meeting = await api("POST", "/meetings", { as: owner, ws, body: {
+    title: meetingTitle,
+    description: "Calendar page acceptance fixture",
+    startTime: eventStart.toISOString(),
+    endTime: eventEnd.toISOString(),
+    attendeeIds: [member.id],
+  } });
+  const taskTitle = `Calendar deadline fixture ${run}`;
+  const task = await api("POST", "/tasks", { as: owner, ws, body: {
+    title: taskTitle,
+    dueDate: `${localDate(eventDate)}T00:00:00.000Z`,
+    status: "todo",
+    assigneeId: owner.id,
+  } });
+  if (meeting.status !== 201 || task.status !== 201) throw new Error(`Could not create calendar fixtures: ${describe(meeting)} ${describe(task)}`);
+
+  const scan = async (page, label) => {
+    if (!(await page.evaluate(() => Boolean(window.axe)))) await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+    const violations = await page.evaluate(async () => {
+      const root = document.querySelector("[data-calendar-page]");
+      if (!root || !window.axe) return [{ id: "scan-root-missing", impact: "critical", nodes: [] }];
+      const results = await window.axe.run(root, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+      return results.violations.map((issue) => ({ id: issue.id, impact: issue.impact, nodes: issue.nodes.map((node) => ({ target: node.target, html: node.html, summary: node.failureSummary })) }));
+    });
+    if (violations.length) console.log(`${label} Calendar accessibility violations: ${JSON.stringify(violations)}`);
+    check(`${label} Calendar has no automated WCAG 2.2 A/AA violations`, violations.length === 0, JSON.stringify(violations));
+  };
+
+  await scenario("calendar date views and persisted meeting workflow", async () => {
+    const context = await profile(owner);
+    try {
+      const page = await context.newPage();
+      page.errors = [];
+      page.on("pageerror", (error) => page.errors.push(error.message));
+      await page.route((url) => url.origin === config.apiUrl && url.pathname === "/tasks" && url.searchParams.has("dueFrom"), (route) =>
+        route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": config.appUrl }, json: { message: "Task deadline feed temporarily unavailable" } }), { times: 1 });
+      await page.goto(`${config.appUrl}/calendar`);
+      await page.getByRole("alert").filter({ hasText: "Task deadline feed temporarily unavailable" }).waitFor();
+      await page.getByRole("button", { name: "Try again" }).click();
+      await page.getByText(taskTitle, { exact: true }).waitFor();
+      const eventButton = page.getByRole("button", { name: new RegExp(meetingTitle) });
+      await eventButton.waitFor();
+      check("the selected month shows authorized meetings and date-only task deadlines after retry", await page.getByText(taskTitle, { exact: true }).isVisible() && await eventButton.isVisible());
+      check("task deadline summaries are presented as noninteractive events", await page.getByRole("button", { name: taskTitle }).count() === 0);
+      await scan(page, "Calendar grid");
+
+      const daySchedule = page.getByRole("button", { name: `Schedule a meeting on ${eventDate.toLocaleDateString()}` });
+      await daySchedule.click();
+      const dayForm = page.getByRole("dialog", { name: "Schedule Meeting" });
+      await dayForm.waitFor();
+      check("the day-specific schedule action prefills its selected date", await page.getByLabel("Date", { exact: true }).inputValue() === localDate(eventDate));
+      await dayForm.getByRole("button", { name: "Close" }).click();
+      check("closing the day-specific form restores focus to its day action", await daySchedule.evaluate((element) => document.activeElement === element));
+
+      const search = page.getByRole("textbox", { name: "Search events" });
+      await search.fill("Calendar page fixture");
+      check("event search filters the visible month by title", await eventButton.isVisible() && await page.getByText(taskTitle, { exact: true }).count() === 0);
+      await search.fill("");
+      const meetingFilter = page.locator("label").filter({ hasText: "Meetings" }).first();
+      await meetingFilter.click();
+      check("meeting filter hides meetings without hiding deadline events", await eventButton.count() === 0 && await page.getByText(taskTitle, { exact: true }).isVisible());
+      await meetingFilter.click();
+
+      await page.getByRole("button", { name: "Next month" }).last().click();
+      await page.getByText(`Calendar next month ${run}`, { exact: true }).waitFor({ state: "detached", timeout: 1000 }).catch(() => undefined);
+      check("next-month navigation excludes the prior month's meeting", await page.getByRole("heading", { name: new Date(now.getFullYear(), now.getMonth() + 1, 1).toLocaleString(undefined, { month: "long", year: "numeric" }) }).isVisible() && await page.getByRole("button", { name: new RegExp(meetingTitle) }).count() === 0);
+      await page.getByRole("button", { name: "Previous month" }).last().click();
+      await page.getByRole("button", { name: new RegExp(meetingTitle) }).waitFor();
+      await page.getByRole("button", { name: "Today", exact: true }).click();
+      check("Today returns the calendar to the viewer's current month", await page.getByRole("heading", { name: now.toLocaleString(undefined, { month: "long", year: "numeric" }) }).isVisible());
+
+      const attendee = await page.getByRole("button", { name: new RegExp(`Calendar Page Member.*${member.email}`) }).count();
+      check("calendar meeting fixture is visible only to the organizer and invited member", attendee === 0 && (await api("GET", "/meetings", { as: member, ws })).body.some((item) => item.id === meeting.body.id));
+      await eventButton.press("Enter");
+      const details = page.getByRole("dialog", { name: meetingTitle });
+      await details.waitFor();
+      await scan(page, "Meeting details dialog");
+      check("meeting details place focus on the close control", await details.getByRole("button", { name: "Close meeting details" }).evaluate((element) => document.activeElement === element));
+      await details.getByRole("button", { name: "Close meeting details" }).press("Shift+Tab");
+      check("meeting details contain reverse keyboard focus", await details.getByRole("link", { name: "Join" }).evaluate((element) => document.activeElement === element));
+      await details.getByRole("link", { name: "Join" }).press("Tab");
+      await page.keyboard.press("Escape");
+      await details.waitFor({ state: "hidden" });
+      check("meeting details close with Escape and restore focus to the event", await eventButton.evaluate((element) => document.activeElement === element));
+
+      await page.getByRole("button", { name: "Schedule Meeting" }).click();
+      const formDialog = page.getByRole("dialog", { name: "Schedule Meeting" });
+      await formDialog.waitFor();
+      await scan(page, "Meeting form dialog");
+      check("meeting form places focus inside the modal", await formDialog.getByRole("button", { name: "Close" }).evaluate((element) => document.activeElement === element));
+      await formDialog.getByRole("button", { name: "Close" }).press("Shift+Tab");
+      check("meeting form contains reverse keyboard focus", await page.getByRole("button", { name: "Schedule", exact: true }).evaluate((element) => document.activeElement === element));
+      await page.keyboard.press("Escape");
+      await formDialog.waitFor({ state: "hidden" });
+      const scheduleTrigger = page.getByRole("button", { name: "Schedule Meeting" });
+      check("Escape closes the meeting form and restores its opener focus", await scheduleTrigger.evaluate((element) => document.activeElement === element));
+      await scheduleTrigger.click();
+      await formDialog.waitFor();
+      check("the global Schedule Meeting action starts with today's date", await page.getByLabel("Date", { exact: true }).inputValue() === localDate(new Date()));
+      await page.getByLabel("Meeting Title").fill(`Created calendar meeting ${run}`);
+      await page.getByLabel("Description").fill("Created in the calendar page");
+      await page.getByLabel("Date", { exact: true }).fill(localDate(nextMonthDate));
+      await page.getByLabel("Start", { exact: true }).fill("10:00");
+      await page.getByLabel("End", { exact: true }).fill("10:45");
+      const invitedMember = page.getByRole("button", { name: new RegExp(`Calendar Page Member.*${member.email}`) });
+      await invitedMember.waitFor();
+      await invitedMember.click();
+      check("meeting attendee selection is keyboard-accessible and exposes its selected state", await invitedMember.getAttribute("aria-pressed") === "true");
+
+      let rejectFirstCreate = true;
+      let createRequests = 0;
+      let releaseSuccessfulCreate;
+      let resolveSuccessfulCreateStarted;
+      const successfulCreateStarted = new Promise((resolve) => { resolveSuccessfulCreateStarted = resolve; });
+      await page.route((url) => url.origin === config.apiUrl && url.pathname === "/meetings", async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        createRequests += 1;
+        if (rejectFirstCreate) {
+          rejectFirstCreate = false;
+          await route.fulfill({ status: 503, headers: { "Access-Control-Allow-Origin": config.appUrl }, json: { message: "Meeting provider temporarily unavailable" } });
+          return;
+        }
+        resolveSuccessfulCreateStarted();
+        await new Promise((resolve) => { releaseSuccessfulCreate = resolve; });
+        await route.continue();
+      });
+      await page.getByLabel("End", { exact: true }).fill("09:00");
+      await page.getByRole("button", { name: "Schedule", exact: true }).click();
+      await formDialog.getByRole("alert").filter({ hasText: "must end after it starts" }).waitFor();
+      check("invalid meeting time is rejected before an API mutation", createRequests === 0);
+      await page.getByLabel("End", { exact: true }).fill("10:45");
+      await page.getByRole("button", { name: "Schedule", exact: true }).click();
+      await formDialog.getByRole("alert").filter({ hasText: "Meeting provider temporarily unavailable" }).waitFor();
+      check("meeting creation failure is announced without discarding the form", await page.getByLabel("Meeting Title").inputValue() === `Created calendar meeting ${run}`);
+      rejectFirstCreate = false;
+      await page.getByRole("button", { name: "Schedule", exact: true }).click();
+      await successfulCreateStarted;
+      check("meeting form prevents duplicate submission while saving", await page.getByRole("button", { name: "Saving..." }).isDisabled() && createRequests === 2);
+      await page.locator("form").evaluate((form) => { form.requestSubmit(); form.requestSubmit(); });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      check("repeated native submits do not send duplicate create requests", createRequests === 2);
+      releaseSuccessfulCreate?.();
+      await formDialog.waitFor({ state: "hidden" });
+      await page.getByRole("button", { name: "Next month" }).last().click();
+      const createdMeetings = await api("GET", `/meetings?from=${encodeURIComponent(new Date(nextMonthDate.getFullYear(), nextMonthDate.getMonth(), 1).toISOString())}&to=${encodeURIComponent(new Date(nextMonthDate.getFullYear(), nextMonthDate.getMonth() + 1, 1).toISOString())}`, { as: owner, ws });
+      const createdMeeting = Array.isArray(createdMeetings.body) ? createdMeetings.body.find((item) => item.title === `Created calendar meeting ${run}`) : null;
+      check("meeting retry persists one meeting and the selected invitee", createRequests === 2 && createdMeeting?.attendees?.some((item) => item.userId === member.id) === true && createdMeeting.description === "Created in the calendar page");
+
+      await page.getByRole("button", { name: new RegExp(`Created calendar meeting ${run}`) }).click();
+      const createdDetails = page.getByRole("dialog", { name: `Created calendar meeting ${run}` });
+      await createdDetails.getByRole("button", { name: "Edit" }).click();
+      const editDialog = page.getByRole("dialog", { name: "Edit Meeting" });
+      await editDialog.waitFor();
+      await page.getByLabel("Meeting Title").fill(`Updated calendar meeting ${run}`);
+      await page.getByRole("button", { name: "Save Changes" }).click();
+      await page.getByRole("button", { name: new RegExp(`Updated calendar meeting ${run}`) }).waitFor();
+      const updatedList = await api("GET", "/meetings", { as: owner, ws });
+      check("editing a calendar event persists the updated title", Array.isArray(updatedList.body) && updatedList.body.some((item) => item.title === `Updated calendar meeting ${run}`));
+
+      await page.getByRole("button", { name: new RegExp(`Updated calendar meeting ${run}`) }).click();
+      await page.getByRole("dialog", { name: `Updated calendar meeting ${run}` }).getByRole("button", { name: "Delete" }).click();
+      const confirmation = page.getByRole("alertdialog", { name: "Delete meeting" });
+      await confirmation.getByRole("button", { name: "Cancel" }).click();
+      check("canceling meeting deletion preserves the calendar event", await page.getByRole("button", { name: new RegExp(`Updated calendar meeting ${run}`) }).isVisible());
+      await page.getByRole("dialog", { name: `Updated calendar meeting ${run}` }).getByRole("button", { name: "Delete" }).click();
+      const confirmedDelete = page.getByRole("alertdialog", { name: "Delete meeting" });
+      await confirmedDelete.getByRole("button", { name: "Delete", exact: true }).click();
+      await page.getByRole("button", { name: new RegExp(`Updated calendar meeting ${run}`) }).waitFor({ state: "detached" });
+      const afterDelete = await api("GET", "/meetings", { as: owner, ws });
+      check("deleting a meeting removes it from both the calendar and persisted workspace list", Array.isArray(afterDelete.body) && !afterDelete.body.some((item) => item.title === `Updated calendar meeting ${run}`));
+
+      const restrictedRole = await api("POST", `/workspaces/${ws}/roles`, { as: owner, ws, body: { name: `Calendar reader ${run}`, permissions: ["tasks:read_assigned"] } });
+      if (restrictedRole.status !== 201) throw new Error(`Could not create calendar restricted role: ${describe(restrictedRole)}`);
+      const roleUpdate = await api("PATCH", `/workspaces/${ws}/members/${outsider.id}`, { as: owner, ws, body: { roleId: restrictedRole.body.id } });
+      if (roleUpdate.status !== 200) throw new Error(`Could not restrict calendar member: ${describe(roleUpdate)}`);
+      const restrictedContext = await profile({ ...outsider, workspaceId: ws });
+      try {
+        const restrictedPage = await open(restrictedContext, "/calendar");
+        await restrictedPage.getByRole("region", { name: /calendar events/i }).waitFor();
+        check("a non-invitee cannot see the private meeting or schedule meetings", await restrictedPage.getByRole("button", { name: new RegExp(meetingTitle) }).count() === 0 && await restrictedPage.getByRole("button", { name: "Schedule Meeting" }).count() === 0 && (await api("GET", "/meetings", { as: outsider, ws })).body.every((item) => item.id !== meeting.body.id));
+        check("restricted calendar task visibility follows assigned-task permissions", await restrictedPage.getByText(taskTitle, { exact: true }).count() === 0);
+      } finally {
+        await restrictedContext.close();
+      }
+
+      for (const width of [320, 375, 390, 430, 768, 1024, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 900 });
+        const clipped = await cutOffElements(page);
+        if (clipped.length) throw new Error(`${width}px calendar overflow: ${clipped.join("; ")}`);
+      }
+      check("calendar controls and event content remain reachable at nine responsive widths", true);
+      check("calendar workflow completes without uncaught browser exceptions", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+async function chatUnreadSidebar() {
+  section("Browser: chat unread counts update before opening chat");
+  const owner = await register("chatunreadowner", { name: "Chat Count Owner" });
+  const sender = await register("chatunreadmember", { name: "Chat Count Sender" });
+  await join(owner, sender);
+  const channelResponse = await api("GET", "/chat/channels", { as: owner, ws: owner.workspaceId });
+  const general = Array.isArray(channelResponse.body) ? channelResponse.body.find((channel) => channel.isGeneral) : null;
+  if (!general) throw new Error(`Could not find workspace general channel: ${describe(channelResponse)}`);
+
+  const socket = await connect(sender);
+  const sendMessage = (text) => socket.emitWithAck("send_message", { channelId: general.id, text });
+  try {
+    const first = await sendMessage(`Unread before opening chat 1 ${run}`);
+    const second = await sendMessage(`Unread before opening chat 2 ${run}`);
+    if (!first?.id || !second?.id) throw new Error("Could not persist pre-open chat messages");
+    const context = await profile(owner);
+    try {
+      const page = await open(context, "/reports");
+      const chatLink = page.locator('a[href="/chat"]');
+      const badge = chatLink.locator('[aria-label$="unread chat messages"]');
+      await badge.filter({ hasText: "2" }).waitFor();
+      const channelLink = page.locator(`a[href="/chat?channel=${encodeURIComponent(general.id)}"]`);
+      await channelLink.locator('[aria-label="2 unread"]').waitFor();
+      const third = await sendMessage(`Unread after loading sidebar ${run}`);
+      await badge.filter({ hasText: "3" }).waitFor();
+      await channelLink.locator('[aria-label="3 unread"]').waitFor();
+      check("chat nav and channel badges show persisted unread counts without opening chat", Boolean(third?.id) && await badge.innerText() === "3" && await channelLink.locator('[aria-label="3 unread"]').isVisible());
+      await page.goto(`${config.appUrl}/chat?channel=${encodeURIComponent(general.id)}`);
+      await page.getByText(`Unread after loading sidebar ${run}`, { exact: true }).waitFor();
+      await badge.waitFor({ state: "detached" });
+      check("opening the channel clears its global unread badge after the read marker", await channelLink.locator('[aria-label$="unread"]').count() === 0);
+      check("unread-count browser journey has no uncaught exceptions", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  } finally {
+    socket.disconnect();
+  }
+}
+
+async function chatPage() {
+  section("Browser: chat workspace isolation and channel recovery");
+  await scenario("channel results remain scoped during workspace changes and recover after a failed read", async () => {
+    const owner = await register("chatpageowner", { name: "Chat Page Owner" });
+    const ownerWorkspace = (await api("GET", "/workspaces", { as: owner })).body.find((item) => item.id === owner.workspaceId);
+    if (!ownerWorkspace) throw new Error("Could not load the starting workspace fixture");
+    const destination = await api("POST", "/workspaces", { as: owner, body: { name: `Chat Destination ${run}` } });
+    if (destination.status !== 201) throw new Error(`Could not create destination workspace: ${describe(destination)}`);
+    const oldChannelName = `Private Old Channel ${run}`;
+    const createdChannel = await api("POST", "/chat/channels", {
+      as: owner,
+      ws: owner.workspaceId,
+      body: { name: oldChannelName },
+    });
+    if (createdChannel.status !== 201) throw new Error(`Could not create channel fixture: ${describe(createdChannel)}`);
+    const destinationChannels = await api("GET", "/chat/channels", { as: owner, ws: destination.body.id });
+    const destinationGeneral = destinationChannels.body.find((channel) => channel.isGeneral);
+    if (!destinationGeneral) throw new Error("Destination general channel fixture was missing");
+
+    const context = await profile(owner);
+    let releaseOldResponse;
+    try {
+      const page = await open(context, "/chat");
+      const oldChannel = page.getByRole("button", { name: oldChannelName, exact: true });
+      await oldChannel.waitFor();
+      await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+      const accessibilityViolations = await page.evaluate(async () => {
+        const main = document.querySelector("main");
+        if (!main || !window.axe) return [{ id: "chat-scan-root-missing", nodes: [] }];
+        const result = await window.axe.run(main, {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+        });
+        return result.violations.map((violation) => ({
+          id: violation.id,
+          impact: violation.impact,
+          nodes: violation.nodes.map((node) => ({ target: node.target, html: node.html, summary: node.failureSummary })),
+        }));
+      });
+      if (accessibilityViolations.length > 0) console.log(`Chat accessibility details: ${JSON.stringify(accessibilityViolations)}`);
+      check("chat main content has no automated WCAG 2.2 A/AA violations", accessibilityViolations.length === 0, JSON.stringify(accessibilityViolations));
+
+      let markOldResponseStarted;
+      let markOldResponseSettled;
+      const oldResponseGate = new Promise((resolve) => { releaseOldResponse = resolve; });
+      const oldResponseStarted = new Promise((resolve) => { markOldResponseStarted = resolve; });
+      const oldResponseSettled = new Promise((resolve) => { markOldResponseSettled = resolve; });
+      await page.route(`${config.apiUrl}/chat/channels`, async (route) => {
+        if (route.request().method() !== "GET" || route.request().headers()["x-workspace-id"] !== String(owner.workspaceId)) {
+          await route.continue();
+          return;
+        }
+        const response = await route.fetch();
+        markOldResponseStarted();
+        await oldResponseGate;
+        try { await route.fulfill({ response }); } catch { /* Workspace switch cancels the stale request. */ }
+        finally { markOldResponseSettled(); }
+      }, { times: 1 });
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await oldResponseStarted;
+      await page.getByRole("button").filter({ hasText: ownerWorkspace.name }).first().click();
+      await page.getByRole("button", { name: new RegExp(destination.body.name) }).click();
+      await page.getByRole("button", { name: destinationGeneral.name.replace(/^#\s*/, ""), exact: true }).waitFor();
+      check("previous workspace channel is hidden as soon as the workspace changes", await oldChannel.count() === 0);
+      releaseOldResponse();
+      await oldResponseSettled;
+      check("a late channel response cannot restore previous workspace channels", await oldChannel.count() === 0);
+
+      await context.route(`${config.apiUrl}/chat/channels`, (route) =>
+        route.request().method() === "GET" && route.request().headers()["x-workspace-id"] === String(destination.body.id)
+          ? route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA channel list unavailable" }) })
+          : route.continue(), { times: 1 });
+      await page.evaluate(() => window.dispatchEvent(new Event("refresh-chat-channels")));
+      const channelError = page.getByRole("alert").filter({ hasText: "QA channel list unavailable" });
+      await channelError.waitFor();
+      check("channel-list failure is announced without showing another workspace's channels", await oldChannel.count() === 0 && await channelError.isVisible());
+      await page.getByRole("button", { name: "Retry channel list" }).click();
+      await channelError.waitFor({ state: "detached" });
+      await page.getByRole("button", { name: destinationGeneral.name.replace(/^#\s*/, ""), exact: true }).waitFor();
+      check("retry restores the destination channel list and clears its error", await channelError.count() === 0 && await oldChannel.count() === 0);
+
+      await page.setViewportSize({ width: 320, height: 720 });
+      check("chat remains reachable without page-level horizontal overflow at 320px", await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+      check("chat sidebar recovery journey has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+      releaseOldResponse();
+    } finally {
+      releaseOldResponse?.();
+      await context.close();
+    }
+  });
+
+  await scenario("message reactions, edits and deletion persist with author authorization", async () => {
+    const owner = await register("chatmutowner", { name: "Chat Mutation Owner" });
+    const member = await register("chatmutmember", { name: "Chat Mutation Member" });
+    await join(owner, member);
+    const channel = general(owner);
+    const context = await profile(owner);
+    const memberSocket = await connect({ ...member, workspaceId: owner.workspaceId });
+    try {
+      const page = await open(context, `/chat?channel=${encodeURIComponent(channel)}`);
+      const composer = page.getByRole("textbox", { name: "Message", exact: true });
+      await composer.waitFor();
+      const originalText = `Persisted chat message ${run}`;
+      const editedText = `Edited chat message ${run}`;
+      await composer.fill(originalText);
+      await composer.press("Enter");
+      await page.getByText(originalText, { exact: true }).waitFor();
+      const messages = await api("GET", `/chat/messages/${encodeURIComponent(channel)}`, { as: owner, ws: owner.workspaceId });
+      const stored = Array.isArray(messages.body) ? messages.body.find((message) => message.text === originalText) : null;
+      if (!stored) throw new Error(`Message did not persist: ${describe(messages)}`);
+      const message = page.locator(`#message-${stored.id}`);
+      await message.waitFor();
+
+      await message.hover();
+      await message.getByTitle("Add reaction").hover();
+      await message.getByRole("button", { name: "👍", exact: true }).click();
+      const reaction = message.getByRole("button", { name: "👍 reaction, 1 person", exact: true });
+      await reaction.waitFor();
+      const afterReaction = await api("GET", `/chat/messages/${encodeURIComponent(channel)}`, { as: owner, ws: owner.workspaceId });
+      const reacted = afterReaction.body.find((item) => item.id === stored.id);
+      check("reaction control persists a visible, accessible reaction", reacted?.reactions?.["👍"]?.includes(owner.id) && await reaction.getAttribute("aria-pressed") === "true");
+      await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+      const messageAccessibilityViolations = await page.evaluate(async () => {
+        const main = document.querySelector("main");
+        if (!main || !window.axe) return [{ id: "chat-message-scan-root-missing", nodes: [] }];
+        const result = await window.axe.run(main, {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+        });
+        return result.violations.map((violation) => ({
+          id: violation.id,
+          impact: violation.impact,
+          nodes: violation.nodes.map((node) => ({ target: node.target, html: node.html, summary: node.failureSummary })),
+        }));
+      });
+      if (messageAccessibilityViolations.length > 0) console.log(`Chat message accessibility details: ${JSON.stringify(messageAccessibilityViolations)}`);
+      check("chat message and reaction controls pass axe WCAG 2.2 A/AA", messageAccessibilityViolations.length === 0, JSON.stringify(messageAccessibilityViolations));
+
+      await message.getByTitle("Edit message").click();
+      const editField = message.getByRole("textbox", { name: "Edit message" });
+      await editField.fill(editedText);
+      await editField.press("Enter");
+      await message.getByText(editedText, { exact: true }).waitFor();
+      await message.getByText("(edited)", { exact: true }).waitFor();
+      const afterEdit = await api("GET", `/chat/messages/${encodeURIComponent(channel)}`, { as: owner, ws: owner.workspaceId });
+      const edited = afterEdit.body.find((item) => item.id === stored.id);
+      check("author edit persists and marks the message as edited", edited?.text === editedText && edited.isEdited === true);
+
+      const deniedEdit = await memberSocket.emitWithAck("edit_message", { messageId: Number(stored.id), text: "Unauthorized edit" });
+      const afterDeniedEdit = await api("GET", `/chat/messages/${encodeURIComponent(channel)}`, { as: owner, ws: owner.workspaceId });
+      check("another workspace member cannot edit the author's message", deniedEdit?.ok === false && afterDeniedEdit.body.find((item) => item.id === stored.id)?.text === editedText);
+
+      await message.getByTitle("Delete message").click();
+      const confirmDelete = page.getByRole("alertdialog", { name: "Delete Message" });
+      await confirmDelete.getByRole("button", { name: "Delete", exact: true }).click();
+      await message.waitFor({ state: "detached" });
+      const afterDelete = await api("GET", `/chat/messages/${encodeURIComponent(channel)}`, { as: owner, ws: owner.workspaceId });
+      check("author deletion removes the message from the API history", !afterDelete.body.some((item) => item.id === stored.id));
+      check("message mutation journey has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      memberSocket.disconnect();
+      await context.close();
+    }
+  });
+
+  await scenario("direct-message picker stays workspace-scoped and opens a persistent conversation", async () => {
+    const owner = await register("chatdmowner", { name: "Chat DM Owner" });
+    const member = await register("chatdmmember", { name: "Chat DM Member" });
+    const outsider = await register("chatdmoutsider", { name: "Chat DM Outsider" });
+    await join(owner, member);
+    const channelId = dmId(owner, member);
+    const context = await profile(owner);
+    try {
+      const page = await open(context, "/chat");
+      await page.getByRole("button", { name: "New direct message" }).click();
+      const search = page.getByRole("textbox", { name: "Find a teammate" });
+      await search.waitFor();
+      const picker = page.locator("div.absolute.left-2.right-2.top-12");
+      const people = await api("GET", "/chat/direct-message-users", { as: owner, ws: owner.workspaceId });
+      check("direct-message candidates are limited to active workspace members", people.status === 200 && people.body.some((person) => person.id === member.id) && !people.body.some((person) => person.id === outsider.id));
+      await search.fill(member.name);
+      const memberOption = picker.getByRole("button", { name: new RegExp(member.name) });
+      await memberOption.waitFor();
+      check("direct-message search lists an active workspace teammate", await page.getByText(outsider.name, { exact: true }).count() === 0);
+      await memberOption.click();
+      const composer = page.getByRole("textbox", { name: "Message", exact: true });
+      await composer.waitFor();
+      const text = `Workspace-scoped DM ${run}`;
+      await composer.fill(text);
+      await composer.press("Enter");
+      await page.getByText(text, { exact: true }).waitFor();
+      const history = await api("GET", `/chat/messages/${encodeURIComponent(channelId)}`, { as: owner, ws: owner.workspaceId });
+      check("direct-message selection sends and persists under the canonical participant pair", history.status === 200 && history.body.some((message) => message.text === text));
+      const deniedHistory = await api("GET", `/chat/messages/${encodeURIComponent(channelId)}`, { as: outsider, ws: outsider.workspaceId });
+      check("a user without a shared workspace cannot read the direct message", deniedHistory.status === 403 || deniedHistory.status === 404);
+      check("direct-message picker and conversation have no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  });
+
+  await scenario("declining a private-channel invitation removes access", async () => {
+    const owner = await register("chatdeclineowner", { name: "Chat Invite Owner" });
+    const member = await register("chatdeclinemember", { name: "Chat Invite Member" });
+    await join(owner, member);
+    const created = await api("POST", "/chat/channels", {
+      as: owner,
+      ws: owner.workspaceId,
+      body: { name: `Decline Invite ${run}`, memberEmails: [member.email] },
+    });
+    if (created.status !== 201 && created.status !== 200) throw new Error(`Private channel invitation setup failed: ${describe(created)}`);
+    const channelId = created.body.id;
+    const pendingBefore = await api("GET", "/chat/invitations", { as: member, ws: owner.workspaceId });
+    if (!pendingBefore.body.some((item) => item.channelId === channelId)) throw new Error(`Private channel invitation was not persisted: ${describe(pendingBefore)}`);
+    const context = await profile({ ...member, workspaceId: owner.workspaceId });
+    try {
+      const page = await open(context, "/chat");
+      const invitation = page.getByText(`#Decline Invite ${run}`, { exact: true });
+      await invitation.waitFor();
+      await page.getByRole("button", { name: "Decline invitation" }).click();
+      await invitation.waitFor({ state: "hidden" });
+      const pending = await api("GET", "/chat/invitations", { as: member, ws: owner.workspaceId });
+      const denied = await api("GET", `/chat/messages/${encodeURIComponent(channelId)}`, { as: member, ws: owner.workspaceId });
+      check("decline removes the invitation from persisted pending state", pending.status === 200 && !pending.body.some((item) => item.channelId === channelId));
+      check("declined member remains unable to read the private channel", denied.status === 403 || denied.status === 404);
+      check("invitation decline has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  });
+
+  await scenario("channel details cancel safely and persist edits", async () => {
+    const owner = await register("chatdetailowner", { name: "Chat Details Owner" });
+    const name = `Details ${run}`;
+    const created = await api("POST", "/chat/channels", {
+      as: owner,
+      ws: owner.workspaceId,
+      body: { name, description: "Original description" },
+    });
+    if (created.status !== 201 && created.status !== 200) throw new Error(`Channel detail setup failed: ${describe(created)}`);
+    const channelId = created.body.id;
+    const context = await profile(owner);
+    try {
+      const page = await open(context, `/chat?channel=${encodeURIComponent(channelId)}`);
+      const editButton = page.getByRole("button", { name: "Edit channel details" });
+      await editButton.waitFor();
+      await editButton.click();
+      const description = page.getByRole("textbox", { name: "Channel description" });
+      await description.fill("Uncommitted description");
+      await page.getByRole("button", { name: "Cancel", exact: true }).click();
+      const beforeSave = await api("GET", `/chat/info/${encodeURIComponent(channelId)}`, { as: owner, ws: owner.workspaceId });
+      check("canceling channel edits leaves persisted metadata unchanged", beforeSave.status === 200 && beforeSave.body.description === "Original description");
+
+      await editButton.click();
+      await description.fill("Updated channel description");
+      await page.getByRole("button", { name: "Save", exact: true }).click();
+      await page.getByText("Updated channel description", { exact: true }).waitFor();
+      const afterSave = await api("GET", `/chat/info/${encodeURIComponent(channelId)}`, { as: owner, ws: owner.workspaceId });
+      check("channel detail edit persists and refreshes the conversation view", afterSave.status === 200 && afterSave.body.name === name && afterSave.body.description === "Updated channel description");
+      check("channel details journey has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  });
+
+  await scenario("channel creation validates, scopes members and persists after provider retry", async () => {
+    const owner = await register("chatcreateowner", { name: "Chat Channel Owner" });
+    const member = await register("chatcreatemember", { name: "Chat Channel Member" });
+    await join(owner, member);
+    const context = await profile(owner);
+    try {
+      const page = await open(context, "/chat");
+      const openCreateDialog = page.getByRole("button", { name: "Create channel", exact: true });
+      await openCreateDialog.click();
+      const dialog = page.getByRole("dialog", { name: "Create a Channel" });
+      await dialog.waitFor();
+      const channelNameInput = dialog.getByRole("textbox", { name: /Channel Name/ });
+      const createButton = dialog.getByRole("button", { name: "Create Channel", exact: true });
+      await channelNameInput.waitFor();
+      await page.waitForFunction(() => document.activeElement?.id === "chat-channel-name");
+      check("create-channel dialog exposes labeled fields and receives initial focus", await dialog.getByLabel("Description").isVisible() && await dialog.getByLabel("Search workspace members").isVisible() && await dialog.getByLabel("Invite by email").isVisible());
+      check("whitespace-only channel names cannot be submitted", await createButton.isDisabled());
+
+      await channelNameInput.fill("   ");
+      await page.keyboard.press("Enter");
+      await dialog.getByRole("alert").getByText("Please enter a channel name.").waitFor();
+      check("keyboard submission announces required channel-name validation", await channelNameInput.getAttribute("aria-invalid") === "true");
+      await channelNameInput.fill(`Retry Channel ${run}`);
+      await dialog.getByRole("button", { name: "Oceanic Blue channel theme" }).click();
+      check("theme selection exposes the selected state", await dialog.getByRole("button", { name: "Oceanic Blue channel theme" }).getAttribute("aria-pressed") === "true");
+
+      await dialog.getByLabel("Search workspace members").fill("invalid@address");
+      await dialog.getByRole("button", { name: /Invite .* by email/ }).click();
+      await dialog.getByRole("alert").getByText("Please enter a valid email address").waitFor();
+      check("invalid manual invitation email is rejected accessibly", true);
+      await dialog.getByLabel("Search workspace members").fill("");
+      const memberChoice = dialog.getByRole("checkbox", { name: `${member.name}, ${member.email}` });
+      await memberChoice.waitFor();
+      await memberChoice.focus();
+      await memberChoice.press("Space");
+      check("workspace member selection works from the keyboard", await memberChoice.getAttribute("aria-checked") === "true");
+
+      await page.addScriptTag({ path: path.resolve("frontend/node_modules/axe-core/axe.min.js") });
+      const dialogViolations = await dialog.evaluate(async (root) => {
+        if (!window.axe) return [{ id: "axe-unavailable", nodes: [] }];
+        const results = await window.axe.run(root, {
+          runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] },
+        });
+        return results.violations.map((violation) => ({
+          id: violation.id,
+          impact: violation.impact,
+          nodes: violation.nodes.map((node) => ({ target: node.target, html: node.html, summary: node.failureSummary })),
+        }));
+      });
+      if (dialogViolations.length > 0) console.log(`Create-channel accessibility details: ${JSON.stringify(dialogViolations)}`);
+      check("create-channel dialog passes automated WCAG 2.2 A/AA checks", dialogViolations.length === 0, JSON.stringify(dialogViolations));
+
+      let releaseCreate;
+      let createStarted;
+      const createStartedPromise = new Promise((resolve) => { createStarted = resolve; });
+      const createGate = new Promise((resolve) => { releaseCreate = resolve; });
+      let createRequests = 0;
+      await page.route(`${config.apiUrl}/chat/channels`, async (route) => {
+        if (route.request().method() !== "POST") return route.continue();
+        createRequests += 1;
+        createStarted();
+        if (createRequests === 1) {
+          await route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ message: "QA channel provider unavailable" }) });
+          return;
+        }
+        await createGate;
+        await route.continue();
+      });
+      try {
+        const createResponse = page.waitForResponse((response) => response.url() === `${config.apiUrl}/chat/channels` && response.request().method() === "POST");
+        await createButton.click();
+        await createStartedPromise;
+        await createResponse;
+        await dialog.getByRole("alert").getByText("QA channel provider unavailable").waitFor();
+        check("provider failure retains the channel draft and selected member", await channelNameInput.inputValue() === `Retry Channel ${run}` && await memberChoice.getAttribute("aria-checked") === "true");
+
+        const retryResponse = page.waitForResponse((response) => response.url() === `${config.apiUrl}/chat/channels` && response.request().method() === "POST");
+        await createButton.click();
+        const pending = await page.waitForFunction(() => document.querySelector('[role="dialog"] [aria-busy="true"]') !== null).then(() => true).catch(() => false);
+        releaseCreate();
+        await retryResponse;
+        await page.getByRole("button", { name: `Retry Channel ${run}`, exact: true }).waitFor();
+        const persistedChannels = await api("GET", "/chat/channels", { as: owner, ws: owner.workspaceId });
+        const persisted = persistedChannels.body.find((channel) => channel.name === `Retry Channel ${run}`);
+        if (!persisted) throw new Error(`Created channel did not persist: ${describe(persistedChannels)}`);
+        const channelInfo = await api("GET", `/chat/info/${encodeURIComponent(persisted.id)}`, { as: owner, ws: owner.workspaceId });
+        check("retry creates one channel with its selected theme and member invitation", createRequests === 2 && channelInfo.status === 200 && channelInfo.body.bgGradient?.includes("from-blue-600") && channelInfo.body.pendingMembers.some((record) => record.id === member.id));
+        check("create-channel retry exposes a busy state while the request is held", pending);
+
+      const invitationContext = await profile(member);
+      try {
+        const invitationPage = await invitationContext.newPage();
+        invitationPage.errors = [];
+        invitationPage.on("pageerror", (error) => invitationPage.errors.push(error.message));
+        const acceptanceResponsePromise = invitationPage.waitForResponse((response) => response.url().includes(`/chat/invitations/${encodeURIComponent(persisted.id)}/accept`) && response.request().method() === "POST");
+        await invitationPage.goto(`${config.appUrl}/chat?acceptChannel=${encodeURIComponent(persisted.id)}`, { waitUntil: "domcontentloaded" });
+        const acceptanceResponse = await acceptanceResponsePromise;
+        const acceptanceBody = await acceptanceResponse.json().catch(() => null);
+        if (!acceptanceResponse.ok()) throw new Error(`Invitation deep-link request failed: ${acceptanceResponse.status()} ${JSON.stringify(acceptanceBody)}`);
+        await invitationPage.getByRole("status").getByText(/Invitation accepted/i).waitFor();
+        const acceptedChannels = await api("GET", "/chat/channels", { as: member, ws: owner.workspaceId });
+        check("authenticated invitation deep link accepts and persists channel membership", acceptedChannels.status === 200 && acceptedChannels.body.some((channel) => channel.id === persisted.id));
+        check("invitation deep-link feedback is announced accessibly", await invitationPage.getByRole("status").isVisible());
+        check("invitation deep-link acceptance has no uncaught browser errors", invitationPage.errors.length === 0, invitationPage.errors.join(" | "));
+      } finally {
+        await invitationContext.close();
+      }
+      } finally {
+        releaseCreate?.();
+      }
+      check("channel creation journey has no uncaught browser errors", page.errors.length === 0, page.errors.join(" | "));
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 export async function runUiSuite(context) {
   fs.mkdirSync(SCREENSHOTS, { recursive: true });
   const engine = process.env.QA_BROWSER ?? "chromium";
   const group = process.env.QA_UI_GROUP ?? "all";
   const browsers = { chromium, firefox, webkit };
   if (!Object.hasOwn(browsers, engine)) throw new Error(`Unknown browser engine: ${engine}`);
-  if (!["all", "account", "operator", "verification", "recovery", "reset", "login-controls", "registration-controls", "invite-controls", "settings-controls", "settings-password", "settings-email", "account-notices", "board-access", "dashboard-controls", "dashboard-recovery", "roadmap", "calendar", "workspaces-overview", "workspace-settings", "teams-directory", "projects-directory", "project-detail"].includes(group)) throw new Error(`Unknown UI group: ${group}`);
+  if (!["all", "account", "operator", "verification", "recovery", "reset", "login-controls", "registration-controls", "invite-controls", "settings-controls", "settings-password", "settings-email", "account-notices", "board-access", "boards-page", "sprints-page", "calendar-page", "chat-unread-sidebar", "chat-page", "dashboard-controls", "dashboard-recovery", "roadmap", "calendar", "workspaces-overview", "workspace-settings", "teams-directory", "projects-directory", "project-detail", "reports-page"].includes(group)) throw new Error(`Unknown UI group: ${group}`);
   if (engine !== "chromium" && group === "all") {
     throw new Error("Cross-browser runs require a focused QA_UI_GROUP until media fixtures support the engine");
   }
@@ -4716,6 +6183,26 @@ export async function runUiSuite(context) {
   try {
     if (group === "board-access") {
       await boardAccessLoss(context);
+      return;
+    }
+    if (group === "boards-page") {
+      await boardsPage();
+      return;
+    }
+    if (group === "sprints-page") {
+      await sprintsPage();
+      return;
+    }
+    if (group === "calendar-page") {
+      await calendarPage();
+      return;
+    }
+    if (group === "chat-unread-sidebar") {
+      await chatUnreadSidebar();
+      return;
+    }
+    if (group === "chat-page") {
+      await chatPage();
       return;
     }
     if (group === "settings-controls") {
@@ -4801,6 +6288,10 @@ export async function runUiSuite(context) {
     }
     if (group === "project-detail") {
       await projectDetail();
+      return;
+    }
+    if (group === "reports-page") {
+      await reportsPage();
       return;
     }
     if (group === "roadmap") {

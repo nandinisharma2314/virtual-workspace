@@ -18,7 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { sidebarPrimary } from "@/lib/uiConstants";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import Image from "next/image";
@@ -65,6 +65,9 @@ export function toggleMobileSidebar() {
 export default function Sidebar() {
   const pathname = usePathname();
   const [channelList, setChannelList] = useState<{ workspaceId: number; channels: ChatChannel[] }>();
+  const [channelUnread, setChannelUnread] = useState<{ workspaceId: number; counts: Record<string, number> }>();
+  const [directUnread, setDirectUnread] = useState<Record<string, number>>({});
+  const seenMessageIds = useRef(new Set<string>());
   const [openPath, setOpenPath] = useState<string | null>(null);
   const mobileOpen = openPath === pathname;
   const closeMobile = () => setOpenPath(null);
@@ -78,6 +81,55 @@ export default function Sidebar() {
 
   const workspaceId = currentWorkspace?.id;
   const channels = channelList && channelList.workspaceId === workspaceId ? channelList.channels : [];
+  const channelUnreadCounts = channelUnread && channelUnread.workspaceId === workspaceId ? channelUnread.counts : {};
+  const totalChatUnread = Object.values(channelUnreadCounts).reduce((total, count) => total + count, 0) +
+    Object.values(directUnread).reduce((total, count) => total + count, 0);
+
+  useEffect(() => {
+    const onActivity = (event: Event) => {
+      const activity = (event as CustomEvent<{
+        channelId?: string;
+        workspaceId?: number | null;
+        messageId?: string;
+        isDirect?: boolean;
+        isThreadReply?: boolean;
+      }>).detail;
+      if (!activity?.channelId || activity.isThreadReply) return;
+      const channelId = activity.channelId;
+      if (activity.messageId) {
+        if (seenMessageIds.current.has(activity.messageId)) return;
+        seenMessageIds.current.add(activity.messageId);
+        if (seenMessageIds.current.size > 500) {
+          const oldest = seenMessageIds.current.values().next().value;
+          if (oldest) seenMessageIds.current.delete(oldest);
+        }
+      }
+      if (activity.isDirect) {
+        setDirectUnread((previous) => ({ ...previous, [channelId]: (previous[channelId] ?? 0) + 1 }));
+      } else if (workspaceId && activity.workspaceId === workspaceId) {
+        setChannelUnread((previous) => {
+          const counts = previous?.workspaceId === workspaceId ? previous.counts : {};
+          return { workspaceId, counts: { ...counts, [channelId]: (counts[channelId] ?? 0) + 1 } };
+        });
+      }
+    };
+    const onRead = (event: Event) => {
+      const channelId = (event as CustomEvent<{ channelId?: string }>).detail?.channelId;
+      if (!channelId) return;
+      setDirectUnread((previous) => previous[channelId] ? { ...previous, [channelId]: 0 } : previous);
+      setChannelUnread((previous) => {
+        if (!previous || previous.workspaceId !== workspaceId || !previous.counts[channelId]) return previous;
+        return { workspaceId: previous.workspaceId, counts: { ...previous.counts, [channelId]: 0 } };
+      });
+    };
+    window.addEventListener("conversation-activity", onActivity);
+    window.addEventListener("conversation-read", onRead);
+    return () => {
+      window.removeEventListener("conversation-activity", onActivity);
+      window.removeEventListener("conversation-read", onRead);
+    };
+  }, [workspaceId]);
+
   useEffect(() => {
     if (!workspaceId) return;
     const controller = new AbortController();
@@ -86,12 +138,37 @@ export default function Sidebar() {
       .then((data) => {
         if (!controller.signal.aborted) {
           setChannelList({ workspaceId, channels: Array.isArray(data) ? data.slice(0, 5) : [] });
+          if (Array.isArray(data)) {
+            setChannelUnread({
+              workspaceId,
+              counts: Object.fromEntries(data.map((channel: ChatChannel) => [channel.id, channel.unreadCount ?? 0])),
+            });
+          }
         }
       })
       .catch(() => {
-        if (!controller.signal.aborted) setChannelList({ workspaceId, channels: [] });
+        if (!controller.signal.aborted) {
+          setChannelList({ workspaceId, channels: [] });
+          setChannelUnread({ workspaceId, counts: {} });
+        }
       });
     return () => controller.abort();
+  }, [workspaceId]);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    let cancelled = false;
+    fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders() })
+      .then((response) => response.ok ? response.json() : [])
+      .then((data) => {
+        if (!cancelled && Array.isArray(data)) {
+          setDirectUnread(Object.fromEntries(data
+            .filter((person: { dmChannelId?: string | null }) => person.dmChannelId)
+            .map((person: { dmChannelId: string; unreadCount?: number }) => [person.dmChannelId, person.unreadCount ?? 0])));
+        }
+      })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
   }, [workspaceId]);
 
   // Pages anyone in the workspace can open; the API enforces what they may change there.
@@ -193,6 +270,14 @@ export default function Sidebar() {
                           </span>
                           <span className={`truncate transition-opacity duration-300 ${labelClass}`}>{item.label}</span>
                         </span>
+                        {item.label === "Chat" && totalChatUnread > 0 && (
+                          <span
+                            className="ml-2 shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-black leading-4 text-white"
+                            aria-label={`${totalChatUnread} unread chat messages`}
+                          >
+                            {totalChatUnread > 99 ? "99+" : totalChatUnread}
+                          </span>
+                        )}
                       </Link>
                     </li>
                   );
@@ -223,6 +308,14 @@ export default function Sidebar() {
                       >
                         <span className="text-gray-400 font-bold text-xs shrink-0">#</span>
                         <span className={`truncate transition-opacity duration-300 ${labelClass}`}>{c.name}</span>
+                        {(channelUnreadCounts[c.id] ?? c.unreadCount ?? 0) > 0 && (
+                          <span
+                            className="ml-auto shrink-0 rounded-full bg-blue-600 px-1.5 py-0.5 text-[10px] font-black leading-4 text-white"
+                            aria-label={`${channelUnreadCounts[c.id] ?? c.unreadCount} unread`}
+                          >
+                            {(channelUnreadCounts[c.id] ?? c.unreadCount ?? 0) > 99 ? "99+" : channelUnreadCounts[c.id] ?? c.unreadCount}
+                          </span>
+                        )}
                       </Link>
                     </li>
                   ))}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { Plus, Play, CheckCircle2, Zap, LayoutGrid, List as ListIcon, X } from "lucide-react";
 import Avatar from "./Avatar";
 import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
@@ -50,6 +50,8 @@ export default function SprintsView() {
   const [isStartSprintModalOpen, setIsStartSprintModalOpen] = useState(false);
   const [isCompleteSprintModalOpen, setIsCompleteSprintModalOpen] = useState(false);
   const [sprintToStart, setSprintToStart] = useState<SprintRecord | null>(null);
+  const dialogRef = useRef<HTMLFormElement>(null);
+  const dialogOpenerRef = useRef<HTMLElement | null>(null);
 
   // Forms
   const [newSprintName, setNewSprintName] = useState("");
@@ -58,6 +60,45 @@ export default function SprintsView() {
   const [startSprintStartDate, setStartSprintStartDate] = useState(() => toDateInputValue(new Date()));
   const [startSprintEndDate, setStartSprintEndDate] = useState(() => toDateInputValue(new Date(Date.now() + 14 * 24 * 60 * 60 * 1000)));
   const [completeSprintRollover, setCompleteSprintRollover] = useState<string>("backlog");
+
+  const closeSprintDialogs = useCallback(() => {
+    setIsCreateSprintModalOpen(false);
+    setIsStartSprintModalOpen(false);
+    setIsCompleteSprintModalOpen(false);
+    setSprintToStart(null);
+  }, []);
+
+  useEffect(() => {
+    const isOpen = isCreateSprintModalOpen || isStartSprintModalOpen || isCompleteSprintModalOpen;
+    const dialog = dialogRef.current;
+    if (!isOpen || !dialog) return;
+    const opener = dialogOpenerRef.current;
+    const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])',
+    ));
+    focusable[0]?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeSprintDialogs();
+      } else if (event.key === "Tab" && focusable.length > 0) {
+        const first = focusable[0];
+        const last = focusable[focusable.length - 1];
+        if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+          event.preventDefault();
+          first.focus();
+        }
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (opener?.isConnected) opener.focus();
+    };
+  }, [closeSprintDialogs, isCompleteSprintModalOpen, isCreateSprintModalOpen, isStartSprintModalOpen]);
 
   // Quick Issue Creation
   const [quickTitle, setQuickTitle] = useState("");
@@ -70,71 +111,101 @@ export default function SprintsView() {
   // Team members
   const [teamMembers, setTeamMembers] = useState<{ id: number; name: string; avatar?: string; email: string }[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [loadedWorkspaceId, setLoadedWorkspaceId] = useState<number | null>(null);
+  const loadedWorkspaceRef = useRef<number | null>(null);
+  const requestRef = useRef<AbortController | null>(null);
+  const pendingActionsRef = useRef(new Set<string>());
+  const [pendingActions, setPendingActions] = useState<Set<string>>(new Set());
+
+  const beginAction = (key: string) => {
+    if (pendingActionsRef.current.has(key)) return false;
+    pendingActionsRef.current.add(key);
+    setPendingActions(new Set(pendingActionsRef.current));
+    return true;
+  };
+
+  const endAction = (key: string) => {
+    pendingActionsRef.current.delete(key);
+    setPendingActions(new Set(pendingActionsRef.current));
+  };
 
   const loadSprintsAndTasks = useCallback(async () => {
     const wsId = currentWorkspace?.id;
     if (!wsId) return;
-    const headers = getAuthHeaders();
+    const workspaceChanged = loadedWorkspaceRef.current !== wsId;
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
+    const { signal } = controller;
+    const headers = getAuthHeaders({ "x-workspace-id": String(wsId) });
 
-    return Promise.all([
-        fetch(`${API_URL}/workspaces/${wsId}/members`, { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch(`${API_URL}/sprints`, { headers }),
-        fetch(`${API_URL}/tasks`, { headers }).then((r) => (r.ok ? r.json() : [])),
-        fetch(`${API_URL}/sprints/backlog`, { headers }).then((r) => (r.ok ? r.json() : [])),
-      ])
-      .then(async ([membersRes, sprintsResponse, tasksRes, backlogRes]) => {
-        // Without the sprint list the page would wrongly say there are no sprints.
-        if (!sprintsResponse.ok) {
-          setLoadError(await readApiError(sprintsResponse, "Sprints could not be loaded."));
-          return;
-        }
-        const sprintsRes = await sprintsResponse.json();
-        setLoadError(null);
-
-        const normalizedMembers = Array.isArray(membersRes)
-          ? membersRes.map((m: { id?: number; userId: number; name: string; avatar?: string; email: string }) => ({
-              id: m.userId ?? m.id,
-              name: m.name,
-              avatar: m.avatar,
-              email: m.email,
-            }))
-          : [];
-        setTeamMembers(normalizedMembers);
-
-        if (Array.isArray(sprintsRes)) {
-          setSprints(sprintsRes);
-          // Keep the sprint the user is looking at; otherwise show the running sprint, or the next planned one.
-          setActiveSprintId((current) => {
-            if (current && sprintsRes.some((s: SprintRecord) => String(s.id) === current)) return current;
-            const preferred =
-              sprintsRes.find((s: SprintRecord) => s.status === "active") ?? sprintsRes.find((s: SprintRecord) => s.status === "planned");
-            return preferred ? String(preferred.id) : "";
-          });
-        }
-
-        if (Array.isArray(tasksRes)) {
-          setWorkspaceTasks(tasksRes);
-        }
-
-        if (Array.isArray(backlogRes)) {
-          setBacklogTasks(backlogRes);
-        }
-      })
-      .catch((e) => {
-        console.error("Failed to load sprints and tasks:", e);
-        setLoadError(NETWORK_ERROR_MESSAGE);
+    try {
+      const responses = await Promise.all([
+        fetch(`${API_URL}/workspaces/${wsId}/members`, { headers, signal }),
+        fetch(`${API_URL}/sprints`, { headers, signal }),
+        fetch(`${API_URL}/tasks`, { headers, signal }),
+        fetch(`${API_URL}/sprints/backlog`, { headers, signal }),
+      ]);
+      if (signal.aborted) return;
+      const failedResponse = responses.find((response) => !response.ok);
+      if (failedResponse) {
+        setLoadError(await readApiError(failedResponse, "Sprints and tasks could not be loaded."));
+        return;
+      }
+      const [membersData, sprintsData, tasksData, backlogData] = await Promise.all(responses.map((response) => response.json()));
+      if (signal.aborted) return;
+      if (![membersData, sprintsData, tasksData, backlogData].every(Array.isArray)) {
+        throw new Error("The sprint response was not in the expected format.");
+      }
+      const normalizedMembers = membersData.map((member: { id?: number; userId?: number; name: string; avatar?: string; email: string }) => ({
+        id: member.userId ?? member.id ?? 0,
+        name: member.name,
+        avatar: member.avatar,
+        email: member.email,
+      })).filter((member: { id: number }) => member.id > 0);
+      const nextSprints = sprintsData as SprintRecord[];
+      setTeamMembers(normalizedMembers);
+      setSprints(nextSprints);
+      setWorkspaceTasks(tasksData as SprintTask[]);
+      setBacklogTasks(backlogData as SprintTask[]);
+      loadedWorkspaceRef.current = wsId;
+      setLoadedWorkspaceId(wsId);
+      setLoadError(null);
+      if (workspaceChanged) {
+        setSelectedTaskId(null);
+        setIsCardModalOpen(false);
+      }
+      setActiveSprintId((current) => {
+        if (!workspaceChanged && current && nextSprints.some((sprint) => String(sprint.id) === current)) return current;
+        const preferred = nextSprints.find((sprint) => sprint.status === "active") ?? nextSprints.find((sprint) => sprint.status === "planned");
+        return preferred ? String(preferred.id) : "";
       });
+    } catch (error) {
+      if (signal.aborted) return;
+      console.error("Failed to load sprints and tasks:", error);
+      setLoadError(error instanceof Error && error.message ? error.message : NETWORK_ERROR_MESSAGE);
+    }
   }, [currentWorkspace?.id]);
 
   useEffect(() => {
-    loadSprintsAndTasks();
+    let active = true;
+    void Promise.resolve().then(() => active ? loadSprintsAndTasks() : undefined);
+    return () => {
+      active = false;
+      requestRef.current?.abort();
+    };
   }, [loadSprintsAndTasks]);
   useWorkspaceTaskChanges(currentWorkspace?.id, loadSprintsAndTasks);
 
-  const activeSprint = sprints.find((s) => String(s.id) === activeSprintId);
+  const dataMatchesWorkspace = loadedWorkspaceId === currentWorkspace?.id;
+  const visibleSprints = dataMatchesWorkspace ? sprints : [];
+  const visibleWorkspaceTasks = dataMatchesWorkspace ? workspaceTasks : [];
+  const visibleBacklogTasks = dataMatchesWorkspace ? backlogTasks : [];
+  const visibleTeamMembers = dataMatchesWorkspace ? teamMembers : [];
+  const activeSprint = visibleSprints.find((s) => String(s.id) === activeSprintId);
 
   // Filter tasks for active sprint board
-  const activeSprintTasks = workspaceTasks.filter(
+  const activeSprintTasks = visibleWorkspaceTasks.filter(
     (t) => activeSprint && t.sprintId === activeSprint.id
   );
 
@@ -148,7 +219,7 @@ export default function SprintsView() {
 
   const handleCreateSprint = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newSprintName.trim()) return;
+    if (!newSprintName.trim() || !beginAction("create-sprint")) return;
     try {
       const res = await fetch(`${API_URL}/sprints`, {
         method: "POST",
@@ -167,16 +238,20 @@ export default function SprintsView() {
       setNewSprintName("");
       setNewSprintGoal("");
       setActiveSprintId(String(created.id));
-      loadSprintsAndTasks();
+      await loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
       toast.error("The sprint could not be created");
+    } finally {
+      endAction("create-sprint");
     }
   };
 
   const handleStartSprint = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!sprintToStart) return;
+    const sprintId = sprintToStart?.id;
+    const actionKey = sprintId ? `start-sprint-${sprintId}` : "";
+    if (!sprintToStart || !actionKey || !beginAction(actionKey)) return;
     try {
       const res = await fetch(`${API_URL}/sprints/${sprintToStart.id}/start`, {
         method: "POST",
@@ -195,16 +270,20 @@ export default function SprintsView() {
       setActiveSprintId(String(sprintToStart.id));
       setSprintToStart(null);
       setActiveTab("board");
-      loadSprintsAndTasks();
+      await loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
       toast.error("The sprint could not be started");
+    } finally {
+      endAction(actionKey);
     }
   };
 
   const handleCompleteSprint = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeSprint) return;
+    const sprintId = activeSprint?.id;
+    const actionKey = sprintId ? `complete-sprint-${sprintId}` : "";
+    if (!activeSprint || !actionKey || !beginAction(actionKey)) return;
     try {
       const rolloverTarget = completeSprintRollover === "backlog" ? undefined : Number(completeSprintRollover);
       const res = await fetch(`${API_URL}/sprints/${activeSprint.id}/complete`, {
@@ -221,46 +300,64 @@ export default function SprintsView() {
       setIsCompleteSprintModalOpen(false);
       toast.success(`${activeSprint.name} completed`);
       setActiveSprintId("");
-      loadSprintsAndTasks();
+      await loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
       toast.error("The sprint could not be completed");
+    } finally {
+      endAction(actionKey);
     }
   };
 
   const handleAssignTaskToSprint = async (taskId: number, sprintId: number | null) => {
+    const actionKey = `assign-task-${taskId}`;
+    if (!beginAction(actionKey)) return;
     try {
-      // Sprint 0 means "move back to the backlog".
-      const res = await fetch(`${API_URL}/sprints/${sprintId || 0}/tasks`, {
+      const endpoint = sprintId === null ? "/sprints/backlog/tasks" : `/sprints/${sprintId}/tasks`;
+      const res = await fetch(`${API_URL}${endpoint}`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ taskIds: [taskId] }),
       });
-      if (!res.ok) toast.error(await readApiError(res, "The issue could not be moved"));
-      loadSprintsAndTasks();
+      if (!res.ok) {
+        toast.error(await readApiError(res, "The issue could not be moved"));
+        return;
+      }
+      await loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
       toast.error("The issue could not be moved");
+    } finally {
+      endAction(actionKey);
     }
   };
 
   const moveTaskToStatus = async (taskId: number, status: TaskStatus) => {
-    const task = workspaceTasks.find((t) => t.id === taskId);
+    const task = visibleWorkspaceTasks.find((t) => t.id === taskId);
     if (!task || normalizeTaskStatus(task.status) === status) return;
+    const actionKey = `update-task-status-${taskId}`;
+    if (!beginAction(actionKey)) return;
     const previous = task.status;
-    setWorkspaceTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status } : t)));
-    const failure = await updateTaskStatus(taskId, status);
-    if (failure) {
-      setWorkspaceTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: previous } : t)));
-      toast.error(failure);
-    } else {
-      loadSprintsAndTasks();
+    try {
+      setWorkspaceTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status } : t)));
+      const failure = await updateTaskStatus(taskId, status);
+      if (failure) {
+        setWorkspaceTasks((prev) => prev.map((t) => (t.id === taskId ? { ...t, status: previous } : t)));
+        toast.error(failure);
+      } else {
+        await loadSprintsAndTasks();
+      }
+    } finally {
+      endAction(actionKey);
     }
   };
 
   const handleQuickCreateIssue = async (targetSprintId: number | null) => {
+    const actionKey = `create-issue-${targetSprintId ?? "backlog"}`;
+    if (!beginAction(actionKey)) return;
     if (!quickTitle.trim()) {
       setQuickSprintTarget(null);
+      endAction(actionKey);
       return;
     }
     try {
@@ -279,15 +376,17 @@ export default function SprintsView() {
       }
       setQuickTitle("");
       setQuickSprintTarget(null);
-      loadSprintsAndTasks();
+      await loadSprintsAndTasks();
     } catch (e) {
       console.error(e);
       toast.error("The issue could not be created");
+    } finally {
+      endAction(actionKey);
     }
   };
 
   return (
-    <div className="w-full h-full flex flex-col bg-white overflow-hidden p-5">
+    <div data-sprints-page className="w-full h-full flex flex-col bg-white overflow-hidden p-5">
       {/* Top Header: Title, Active Sprint Selector, Tabs, Action Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-5 shrink-0 border-b border-gray-100 pb-4">
         <div className="flex items-center gap-4">
@@ -297,24 +396,28 @@ export default function SprintsView() {
             </div>
             <div>
               <h2 className="text-base font-black text-gray-900 tracking-tight">Sprints</h2>
-              <p className="text-[11px] text-gray-400 font-medium">Plan sprints and manage the backlog</p>
+              <p className="text-[11px] text-gray-600 font-medium">Plan sprints and manage the backlog</p>
             </div>
           </div>
 
           {/* Primary View Toggle (Board vs Backlog) */}
-          <div className="flex items-center bg-gray-100/80 p-0.5 rounded-xl ml-4">
+          <div role="group" aria-label="Sprint views" className="flex items-center bg-gray-100/80 p-0.5 rounded-xl ml-4">
             <button
+              type="button"
+              aria-pressed={activeTab === "board"}
               onClick={() => setActiveTab("board")}
               className={`flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg transition ${
-                activeTab === "board" ? "bg-white text-gray-900 shadow-xs" : "text-gray-500 hover:text-gray-900"
+                activeTab === "board" ? "bg-white text-gray-900 shadow-xs" : "text-gray-700 hover:text-gray-900"
               }`}
             >
               <LayoutGrid size={13} /> Sprint Board
             </button>
             <button
+              type="button"
+              aria-pressed={activeTab === "backlog"}
               onClick={() => setActiveTab("backlog")}
               className={`flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg transition ${
-                activeTab === "backlog" ? "bg-white text-gray-900 shadow-xs" : "text-gray-500 hover:text-gray-900"
+                activeTab === "backlog" ? "bg-white text-gray-900 shadow-xs" : "text-gray-700 hover:text-gray-900"
               }`}
             >
               <ListIcon size={13} /> Backlog
@@ -326,8 +429,12 @@ export default function SprintsView() {
         <div className="flex items-center gap-2.5">
           {canManageSprints && activeTab === "board" && activeSprint?.status === "active" && (
             <button
-              onClick={() => setIsCompleteSprintModalOpen(true)}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
+              type="button"
+              onClick={(event) => {
+                dialogOpenerRef.current = event.currentTarget;
+                setIsCompleteSprintModalOpen(true);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold transition shadow-xs"
             >
               <CheckCircle2 size={14} /> Complete Sprint
             </button>
@@ -335,7 +442,12 @@ export default function SprintsView() {
 
           {canManageSprints && (
             <button
-              onClick={() => setIsCreateSprintModalOpen(true)}
+              type="button"
+              aria-expanded={isCreateSprintModalOpen}
+              onClick={(event) => {
+                dialogOpenerRef.current = event.currentTarget;
+                setIsCreateSprintModalOpen(true);
+              }}
               className="flex items-center gap-1.5 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs"
             >
               <Plus size={14} /> Create Sprint
@@ -361,7 +473,7 @@ export default function SprintsView() {
                   aria-label="Sprint"
                   className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-xs font-extrabold text-indigo-900"
                 >
-                  {sprints.map((s) => (
+      {visibleSprints.map((s) => (
                     <option key={s.id} value={s.id}>
                       {s.name} ({s.status})
                     </option>
@@ -393,8 +505,8 @@ export default function SprintsView() {
           ) : (
             <div className="p-8 text-center bg-gray-50 rounded-2xl border border-gray-100 mb-4">
               <p className="text-sm font-bold text-gray-600">No sprint selected.</p>
-              <p className="text-xs text-gray-400 mt-1">
-                {sprints.length > 0 ? "Open the Backlog tab to start a planned sprint." : "Create a sprint to plan your next iteration."}
+              <p className="text-xs text-gray-600 mt-1">
+                {visibleSprints.length > 0 ? "Open the Backlog tab to start a planned sprint." : "Create a sprint to plan your next iteration."}
               </p>
             </div>
           )}
@@ -404,6 +516,8 @@ export default function SprintsView() {
             {boardColumns.map((col) => (
               <div
                 key={col.key}
+                role="region"
+                aria-label={`${col.title} tasks`}
                 onDragOver={(e) => {
                   if (draggedTaskId !== null) e.preventDefault();
                 }}
@@ -419,7 +533,7 @@ export default function SprintsView() {
                   <div className="flex items-center gap-2">
                     <span className={`h-2.5 w-2.5 rounded-full ${col.accent}`} />
                     <span className="text-xs font-bold text-gray-800">{col.title}</span>
-                    <span className="text-[10px] font-bold text-gray-400 bg-white px-2 py-0.5 rounded-full border border-gray-100">
+                    <span className="text-[10px] font-bold text-gray-600 bg-white px-2 py-0.5 rounded-full border border-gray-100">
                       {col.tasks.length}
                     </span>
                   </div>
@@ -428,8 +542,10 @@ export default function SprintsView() {
                 {/* Cards */}
                 <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1">
                   {col.tasks.map((task) => (
-                    <div
+                    <button
+                      type="button"
                       key={task.id}
+                      aria-label={`Open task: ${task.title}`}
                       draggable={canMoveTasks}
                       onDragStart={() => setDraggedTaskId(task.id)}
                       onDragEnd={() => setDraggedTaskId(null)}
@@ -437,7 +553,7 @@ export default function SprintsView() {
                         setSelectedTaskId(task.id);
                         setIsCardModalOpen(true);
                       }}
-                      className="bg-white rounded-xl p-3 border border-gray-200/80 shadow-2xs hover:shadow-md hover:border-indigo-300 transition-all cursor-pointer space-y-2 group"
+                      className="w-full text-left bg-white rounded-xl p-3 border border-gray-200/80 shadow-2xs hover:shadow-md hover:border-indigo-300 transition-all cursor-pointer space-y-2 group"
                     >
                       <div className="flex items-center justify-between">
                         <span
@@ -462,7 +578,7 @@ export default function SprintsView() {
                         {task.title}
                       </p>
 
-                      <div className="flex items-center justify-between pt-1 border-t border-gray-50 text-[10px] text-gray-400">
+                      <div className="flex items-center justify-between pt-1 border-t border-gray-50 text-[10px] text-gray-600">
                         <span>#{task.id}</span>
                         {task.assigneeName && (
                           <span title={task.assigneeName}>
@@ -470,7 +586,7 @@ export default function SprintsView() {
                           </span>
                         )}
                       </div>
-                    </div>
+                    </button>
                   ))}
                 </div>
               </div>
@@ -483,12 +599,12 @@ export default function SprintsView() {
       {!loadError && activeTab === "backlog" && (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-6 pr-1">
           {/* Sprints List (Planned & Active Sprints) */}
-          {sprints.map((sprint) => {
-            const sprintTasks = workspaceTasks.filter((t) => t.sprintId === sprint.id);
+          {visibleSprints.map((sprint) => {
+            const sprintTasks = visibleWorkspaceTasks.filter((t) => t.sprintId === sprint.id);
             const sprintPoints = sprintTasks.reduce((acc, t) => acc + points(t), 0);
 
             return (
-              <div key={sprint.id} className="bg-white border border-gray-200/90 rounded-2xl p-4 shadow-2xs space-y-3">
+              <div key={sprint.id} role="region" aria-label={`Sprint ${sprint.name}`} className="bg-white border border-gray-200/90 rounded-2xl p-4 shadow-2xs space-y-3">
                 {/* Sprint Header */}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
@@ -498,13 +614,13 @@ export default function SprintsView() {
                         sprint.status === "active"
                           ? "bg-emerald-100 text-emerald-700"
                           : sprint.status === "completed"
-                          ? "bg-gray-100 text-gray-500"
+                          ? "bg-gray-100 text-gray-700"
                           : "bg-blue-100 text-blue-700"
                       }`}
                     >
                       {sprint.status}
                     </span>
-                    <span className="text-xs font-bold text-gray-400">
+                    <span className="text-xs font-bold text-gray-600">
                       ({sprintTasks.length} issues · {sprintPoints} points)
                     </span>
                   </div>
@@ -512,12 +628,14 @@ export default function SprintsView() {
                   <div className="flex items-center gap-2">
                     {canManageSprints && sprint.status === "planned" && (
                       <button
+                        type="button"
                         onClick={() => {
+                          dialogOpenerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
                           setSprintToStart(sprint);
                           setStartSprintGoal(sprint.goal || "");
                           setIsStartSprintModalOpen(true);
                         }}
-                        className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition"
+                        className="px-3 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold flex items-center gap-1 shadow-xs transition"
                       >
                         <Play size={12} /> Start Sprint
                       </button>
@@ -548,19 +666,30 @@ export default function SprintsView() {
                         >
                           {t.issueType || "story"}
                         </span>
-                        <span className="text-xs font-bold text-gray-800 group-hover:text-indigo-600 transition-colors">
+                      <button
+                        type="button"
+                        aria-label={`Open task: ${t.title}`}
+                        onClick={() => {
+                          setSelectedTaskId(t.id);
+                          setIsCardModalOpen(true);
+                        }}
+                        className="text-left text-xs font-bold text-gray-800 group-hover:text-indigo-600 focus-visible:text-indigo-700 focus-visible:underline transition-colors"
+                      >
                           {t.title}
-                        </span>
+                      </button>
                       </div>
 
                       <div className="flex items-center gap-3">
                         {canManageSprints && (
                           <button
+                            type="button"
+                            disabled={pendingActions.has(`assign-task-${t.id}`)}
+                            aria-label={`Move ${t.title} to backlog`}
                             onClick={(e) => {
                               e.stopPropagation();
                               handleAssignTaskToSprint(t.id, null);
                             }}
-                            className="opacity-0 group-hover:opacity-100 text-[10px] font-bold text-gray-400 hover:text-rose-600 transition"
+                            className="text-[10px] font-bold text-gray-800 hover:text-rose-800 transition"
                           >
                             Move to Backlog
                           </button>
@@ -584,6 +713,7 @@ export default function SprintsView() {
                         <input
                           type="text"
                           autoFocus
+                          aria-label={`New issue in ${sprint.name}`}
                           placeholder="What needs to be done?"
                           value={quickTitle}
                           onChange={(e) => setQuickTitle(e.target.value)}
@@ -594,19 +724,22 @@ export default function SprintsView() {
                           className="flex-1 text-xs px-2 py-1 bg-white rounded-lg border border-gray-200 outline-none"
                         />
                         <button
+                          type="button"
+                          disabled={pendingActions.has(`create-issue-${sprint.id}`)}
                           onClick={() => handleQuickCreateIssue(sprint.id)}
                           className="px-3 py-1 bg-indigo-600 text-white rounded-lg text-xs font-bold"
                         >
-                          Create
+                          {pendingActions.has(`create-issue-${sprint.id}`) ? "Creating…" : "Create"}
                         </button>
                       </div>
                     ) : (
                       <button
+                        type="button"
                         onClick={() => {
                           setQuickSprintTarget(String(sprint.id));
                           setQuickTitle("");
                         }}
-                        className="w-full text-left py-2 px-3 text-xs font-bold text-gray-400 hover:text-indigo-600 flex items-center gap-1.5 transition"
+                        className="w-full text-left py-2 px-3 text-xs font-bold text-gray-700 hover:text-indigo-700 flex items-center gap-1.5 transition"
                       >
                         <Plus size={13} /> Create issue in {sprint.name}
                       </button>
@@ -622,15 +755,15 @@ export default function SprintsView() {
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
                 <h3 className="text-sm font-extrabold text-gray-900">Backlog</h3>
-                <span className="text-xs font-bold text-gray-400">
-                  ({backlogTasks.length} issues ·{" "}
-                  {backlogTasks.reduce((acc, t) => acc + points(t), 0)} points)
+                <span className="text-xs font-bold text-gray-600">
+                  ({visibleBacklogTasks.length} issues ·{" "}
+                  {visibleBacklogTasks.reduce((acc, t) => acc + points(t), 0)} points)
                 </span>
               </div>
             </div>
 
             <div className="space-y-1.5 border-t border-gray-100 pt-2">
-              {backlogTasks.map((t) => (
+              {visibleBacklogTasks.map((t) => (
                 <div
                   key={t.id}
                   onClick={() => {
@@ -651,15 +784,25 @@ export default function SprintsView() {
                     >
                       {t.issueType || "story"}
                     </span>
-                    <span className="text-xs font-bold text-gray-800 group-hover:text-indigo-600 transition-colors">
+                    <button
+                      type="button"
+                      aria-label={`Open task: ${t.title}`}
+                      onClick={() => {
+                        setSelectedTaskId(t.id);
+                        setIsCardModalOpen(true);
+                      }}
+                      className="text-left text-xs font-bold text-gray-800 group-hover:text-indigo-600 focus-visible:text-indigo-700 focus-visible:underline transition-colors"
+                    >
                       {t.title}
-                    </span>
+                    </button>
                   </div>
 
                   <div className="flex items-center gap-3">
                     {/* Move to Sprint dropdown */}
-                    {canManageSprints && sprints.length > 0 && (
+                    {canManageSprints && visibleSprints.length > 0 && (
                       <select
+                        disabled={pendingActions.has(`assign-task-${t.id}`)}
+                        aria-label={`Move ${t.title} to sprint`}
                         onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           if (e.target.value) {
@@ -667,12 +810,12 @@ export default function SprintsView() {
                           }
                         }}
                         defaultValue=""
-                        className="opacity-0 group-hover:opacity-100 text-[10px] font-bold bg-white border border-gray-200 rounded-lg px-2 py-1 text-gray-600 hover:text-indigo-600 transition"
+                        className="text-[10px] font-bold bg-white border border-gray-200 rounded-lg px-2 py-1 text-gray-900 transition"
                       >
                         <option value="" disabled>
                           Move to Sprint...
                         </option>
-                        {sprints
+                        {visibleSprints
                           .filter((s) => s.status !== "completed")
                           .map((s) => (
                             <option key={s.id} value={s.id}>
@@ -695,6 +838,7 @@ export default function SprintsView() {
                   <input
                     type="text"
                     autoFocus
+                      aria-label="New backlog issue"
                     placeholder="What needs to be done in backlog?"
                     value={quickTitle}
                     onChange={(e) => setQuickTitle(e.target.value)}
@@ -705,19 +849,22 @@ export default function SprintsView() {
                     className="flex-1 text-xs px-2 py-1 bg-white rounded-lg border border-gray-200 outline-none"
                   />
                   <button
+                    type="button"
+                    disabled={pendingActions.has("create-issue-backlog")}
                     onClick={() => handleQuickCreateIssue(null)}
                     className="px-3 py-1 bg-indigo-600 text-white rounded-lg text-xs font-bold"
                   >
-                    Create
+                    {pendingActions.has("create-issue-backlog") ? "Creating…" : "Create"}
                   </button>
                 </div>
               ) : (
-                <button
+                  <button
+                    type="button"
                   onClick={() => {
                     setQuickSprintTarget("backlog");
                     setQuickTitle("");
                   }}
-                  className="w-full text-left py-2 px-3 text-xs font-bold text-gray-400 hover:text-indigo-600 flex items-center gap-1.5 transition"
+                    className="w-full text-left py-2 px-3 text-xs font-bold text-gray-700 hover:text-indigo-700 flex items-center gap-1.5 transition"
                 >
                   <Plus size={13} /> Create issue in Backlog
                 </button>
@@ -731,14 +878,21 @@ export default function SprintsView() {
       {isCreateSprintModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
           <form
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-busy={pendingActions.has("create-sprint")}
+            aria-labelledby="sprint-modal-title"
+            tabIndex={-1}
             onSubmit={handleCreateSprint}
             className="w-full max-w-md bg-white rounded-3xl p-6 shadow-2xl border border-gray-100 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-sm font-black text-gray-900">Create New Sprint</h3>
+              <h3 id="sprint-modal-title" className="text-sm font-black text-gray-900">Create New Sprint</h3>
               <button
                 type="button"
-                onClick={() => setIsCreateSprintModalOpen(false)}
+                aria-label="Close create sprint dialog"
+                onClick={closeSprintDialogs}
                 className="p-1 text-gray-400 hover:text-gray-700"
               >
                 <X size={18} />
@@ -746,8 +900,9 @@ export default function SprintsView() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-500">Sprint Name</label>
+              <label htmlFor="create-sprint-name" className="text-xs font-bold text-gray-500">Sprint Name</label>
               <input
+                id="create-sprint-name"
                 type="text"
                 required
                 placeholder="e.g. Sprint 1 - Core Auth & Onboarding"
@@ -758,8 +913,9 @@ export default function SprintsView() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-500">Sprint Goal</label>
+              <label htmlFor="create-sprint-goal" className="text-xs font-bold text-gray-500">Sprint Goal</label>
               <textarea
+                id="create-sprint-goal"
                 placeholder="What is this sprint's key objective?"
                 value={newSprintGoal}
                 onChange={(e) => setNewSprintGoal(e.target.value)}
@@ -771,16 +927,17 @@ export default function SprintsView() {
             <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
               <button
                 type="button"
-                onClick={() => setIsCreateSprintModalOpen(false)}
+                onClick={closeSprintDialogs}
                 className="px-4 py-2 text-xs font-bold text-gray-500 hover:text-gray-800"
               >
                 Cancel
               </button>
               <button
                 type="submit"
+                disabled={pendingActions.has("create-sprint")}
                 className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs"
               >
-                Create Sprint
+                {pendingActions.has("create-sprint") ? "Creating…" : "Create Sprint"}
               </button>
             </div>
           </form>
@@ -791,14 +948,21 @@ export default function SprintsView() {
       {isStartSprintModalOpen && sprintToStart && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
           <form
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-busy={pendingActions.has(`start-sprint-${sprintToStart.id}`)}
+            aria-labelledby="sprint-modal-title"
+            tabIndex={-1}
             onSubmit={handleStartSprint}
             className="w-full max-w-md bg-white rounded-3xl p-6 shadow-2xl border border-gray-100 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-sm font-black text-gray-900">Start Sprint: {sprintToStart.name}</h3>
+              <h3 id="sprint-modal-title" className="text-sm font-black text-gray-900">Start Sprint: {sprintToStart.name}</h3>
               <button
                 type="button"
-                onClick={() => setIsStartSprintModalOpen(false)}
+                aria-label="Close start sprint dialog"
+                onClick={closeSprintDialogs}
                 className="p-1 text-gray-400 hover:text-gray-700"
               >
                 <X size={18} />
@@ -806,8 +970,9 @@ export default function SprintsView() {
             </div>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-500">Sprint Goal</label>
+              <label htmlFor="start-sprint-goal" className="text-xs font-bold text-gray-500">Sprint Goal</label>
               <textarea
+                id="start-sprint-goal"
                 placeholder="Define this sprint's deliverable goal..."
                 value={startSprintGoal}
                 onChange={(e) => setStartSprintGoal(e.target.value)}
@@ -818,8 +983,9 @@ export default function SprintsView() {
 
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-500">Start Date</label>
+                <label htmlFor="start-sprint-date" className="text-xs font-bold text-gray-500">Start Date</label>
                 <input
+                  id="start-sprint-date"
                   type="date"
                   value={startSprintStartDate}
                   onChange={(e) => setStartSprintStartDate(e.target.value)}
@@ -828,8 +994,9 @@ export default function SprintsView() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-bold text-gray-500">End Date</label>
+                <label htmlFor="start-sprint-end-date" className="text-xs font-bold text-gray-500">End Date</label>
                 <input
+                  id="start-sprint-end-date"
                   type="date"
                   value={startSprintEndDate}
                   onChange={(e) => setStartSprintEndDate(e.target.value)}
@@ -841,16 +1008,17 @@ export default function SprintsView() {
             <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
               <button
                 type="button"
-                onClick={() => setIsStartSprintModalOpen(false)}
+                onClick={closeSprintDialogs}
                 className="px-4 py-2 text-xs font-bold text-gray-500 hover:text-gray-800"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl shadow-xs"
+                disabled={pendingActions.has(`start-sprint-${sprintToStart.id}`)}
+                className="px-5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold rounded-xl shadow-xs"
               >
-                Start Sprint
+                {pendingActions.has(`start-sprint-${sprintToStart.id}`) ? "Starting…" : "Start Sprint"}
               </button>
             </div>
           </form>
@@ -861,14 +1029,21 @@ export default function SprintsView() {
       {isCompleteSprintModalOpen && activeSprint && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
           <form
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-busy={pendingActions.has(`complete-sprint-${activeSprint.id}`)}
+            aria-labelledby="sprint-modal-title"
+            tabIndex={-1}
             onSubmit={handleCompleteSprint}
             className="w-full max-w-md bg-white rounded-3xl p-6 shadow-2xl border border-gray-100 space-y-4"
           >
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
-              <h3 className="text-sm font-black text-gray-900">Complete Sprint: {activeSprint.name}</h3>
+              <h3 id="sprint-modal-title" className="text-sm font-black text-gray-900">Complete Sprint: {activeSprint.name}</h3>
               <button
                 type="button"
-                onClick={() => setIsCompleteSprintModalOpen(false)}
+                aria-label="Close complete sprint dialog"
+                onClick={closeSprintDialogs}
                 className="p-1 text-gray-400 hover:text-gray-700"
               >
                 <X size={18} />
@@ -884,14 +1059,15 @@ export default function SprintsView() {
             </p>
 
             <div className="space-y-1.5">
-              <label className="text-xs font-bold text-gray-500">Move open issues to:</label>
+              <label htmlFor="complete-sprint-rollover" className="text-xs font-bold text-gray-500">Move open issues to:</label>
               <select
+                id="complete-sprint-rollover"
                 value={completeSprintRollover}
                 onChange={(e) => setCompleteSprintRollover(e.target.value)}
                 className="w-full text-xs font-semibold px-3 py-2 bg-gray-50 rounded-xl border border-gray-200 outline-none"
               >
                 <option value="backlog">Backlog</option>
-                {sprints
+                {visibleSprints
                   .filter((s) => s.id !== activeSprint.id && s.status === "planned")
                   .map((s) => (
                     <option key={s.id} value={s.id}>
@@ -904,16 +1080,17 @@ export default function SprintsView() {
             <div className="flex justify-end gap-2 pt-2 border-t border-gray-100">
               <button
                 type="button"
-                onClick={() => setIsCompleteSprintModalOpen(false)}
+                onClick={closeSprintDialogs}
                 className="px-4 py-2 text-xs font-bold text-gray-500 hover:text-gray-800"
               >
                 Cancel
               </button>
               <button
                 type="submit"
+                disabled={pendingActions.has(`complete-sprint-${activeSprint.id}`)}
                 className="px-5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-xs"
               >
-                Complete Sprint
+                {pendingActions.has(`complete-sprint-${activeSprint.id}`) ? "Completing…" : "Complete Sprint"}
               </button>
             </div>
           </form>
@@ -926,7 +1103,7 @@ export default function SprintsView() {
         isOpen={isCardModalOpen}
         onClose={() => setIsCardModalOpen(false)}
         onTaskUpdated={() => loadSprintsAndTasks()}
-        workspaceMembers={teamMembers}
+        workspaceMembers={visibleTeamMembers}
       />
     </div>
   );

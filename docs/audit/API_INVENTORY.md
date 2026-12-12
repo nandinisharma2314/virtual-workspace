@@ -1,6 +1,6 @@
 # API inventory
 
-151 HTTP handler declarations across 17 controller files. Paths below follow Nest decorators. An empty guard column means the handler has no matching explicit decorator in the inventory. Check the handler, its service, and the application middleware before treating any endpoint as public. The service-call column records direct calls and excludes nested calls. IDs and tenant boundaries still require runtime verification.
+152 HTTP handler declarations across 17 controller files. Paths below follow Nest decorators. An empty guard column means the handler has no matching explicit decorator in the inventory. Check the handler, its service, and the application middleware before treating any endpoint as public. The service-call column records direct calls and excludes nested calls. IDs and tenant boundaries still require runtime verification.
 
 | Method | Path | Declared guards or permissions | Direct calls | Source |
 | --- | --- | --- | --- | --- |
@@ -95,12 +95,13 @@
 | GET | `/reports/dashboard` | UseGuards(AuthGuard, WorkspaceGuard)<br>RequirePermission(reports:view) | reportsService.getDashboardData | [reports.controller.ts:14](../../backend/src/reports/reports.controller.ts#L14) |
 | GET | `/sprints` | UseGuards(AuthGuard, WorkspaceGuard)<br>RequireWorkspace | sprintsService.findAll | [sprints.controller.ts:55](../../backend/src/sprints/sprints.controller.ts#L55) |
 | POST | `/sprints` | UseGuards(AuthGuard, WorkspaceGuard)<br>RequirePermission(sprints:manage) | sprintsService.create | [sprints.controller.ts:40](../../backend/src/sprints/sprints.controller.ts#L40) |
+| POST | `/sprints/backlog/tasks` | UseGuards(AuthGuard, WorkspaceGuard)<br>RequireWorkspace<br>RequirePermission(sprints:manage) | sprintsService.assignTasksToSprint | [sprints.controller.ts:75](../../backend/src/sprints/sprints.controller.ts#L75) |
 | DELETE | `/sprints/:id` | UseGuards(AuthGuard, WorkspaceGuard) | sprintsService.getSprintAccess, sprintsService.remove | [sprints.controller.ts:151](../../backend/src/sprints/sprints.controller.ts#L151) |
 | GET | `/sprints/:id` | UseGuards(AuthGuard, WorkspaceGuard) | sprintsService.getSprintAccess | [sprints.controller.ts:61](../../backend/src/sprints/sprints.controller.ts#L61) |
 | PATCH | `/sprints/:id` | UseGuards(AuthGuard, WorkspaceGuard) | sprintsService.getSprintAccess, sprintsService.update | [sprints.controller.ts:137](../../backend/src/sprints/sprints.controller.ts#L137) |
 | POST | `/sprints/:id/complete` | UseGuards(AuthGuard, WorkspaceGuard) | sprintsService.getSprintAccess, sprintsService.completeSprint | [sprints.controller.ts:118](../../backend/src/sprints/sprints.controller.ts#L118) |
 | POST | `/sprints/:id/start` | UseGuards(AuthGuard, WorkspaceGuard) | sprintsService.getSprintAccess, sprintsService.startSprint | [sprints.controller.ts:103](../../backend/src/sprints/sprints.controller.ts#L103) |
-| POST | `/sprints/:id/tasks` | UseGuards(AuthGuard, WorkspaceGuard) | workspacesService.requireAccess, sprintsService.assignTasksToSprint, sprintsService.getSprintAccess | [sprints.controller.ts:71](../../backend/src/sprints/sprints.controller.ts#L71) |
+| POST | `/sprints/:id/tasks` | UseGuards(AuthGuard, WorkspaceGuard) | sprintsService.getSprintAccess, sprintsService.assignTasksToSprint | [sprints.controller.ts:90](../../backend/src/sprints/sprints.controller.ts#L90) |
 | GET | `/sprints/backlog` | UseGuards(AuthGuard, WorkspaceGuard)<br>RequireWorkspace | sprintsService.getBacklog | [sprints.controller.ts:49](../../backend/src/sprints/sprints.controller.ts#L49) |
 | GET | `/tasks` | UseGuards(AuthGuard, WorkspaceGuard)<br>RequireWorkspace | tasksService.findAll | [tasks.controller.ts:69](../../backend/src/tasks/tasks.controller.ts#L69) |
 | POST | `/tasks` | UseGuards(AuthGuard, WorkspaceGuard)<br>RequirePermission(tasks:create) | tasksService.create | [tasks.controller.ts:59](../../backend/src/tasks/tasks.controller.ts#L59) |

@@ -68,6 +68,8 @@ export default function RoadmapBoard({
   // New list creation
   const [isAddingList, setIsAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState("");
+  const [isCreatingList, setIsCreatingList] = useState(false);
+  const addListTrigger = useRef<HTMLButtonElement>(null);
 
   // New task creation inside column
   const [addingTaskColId, setAddingTaskColId] = useState<number | null>(null);
@@ -123,7 +125,8 @@ export default function RoadmapBoard({
 
   const handleAddList = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newListTitle.trim() || !board?.id) return;
+    if (!newListTitle.trim() || !board?.id || isCreatingList) return;
+    setIsCreatingList(true);
     try {
       const res = await fetch(`${API_URL}/boards/${board.id}/lists`, {
         method: "POST",
@@ -137,10 +140,20 @@ export default function RoadmapBoard({
         setNewListTitle("");
         setIsAddingList(false);
         onBoardUpdated?.();
+      } else {
+        toast.error(await readApiError(res, "The column could not be created"));
       }
-    } catch (e) {
-      console.error("Failed to add list:", e);
+    } catch {
+      toast.error("The column could not be created. Check your connection and try again.");
+    } finally {
+      setIsCreatingList(false);
     }
+  };
+
+  const openTask = (taskId: number) => {
+    if (!isInteractive) return;
+    setSelectedTaskId(taskId);
+    setIsCardModalOpen(true);
   };
 
   const handleDeleteList = (list: (typeof lists)[number]) => {
@@ -316,13 +329,14 @@ export default function RoadmapBoard({
                   key={t.key}
                   type="button"
                   aria-pressed={isActive}
+                  aria-label={t.label}
                   onClick={() => setTab(t.key)}
                   className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs font-semibold transition-all focus-visible:outline-2 focus-visible:outline-indigo-600 sm:gap-1.5 sm:px-2.5 ${
-                    isActive ? "bg-white text-gray-900 shadow-xs" : "text-gray-500 hover:text-gray-800"
+                    isActive ? "bg-white text-gray-900 shadow-xs" : "text-gray-700 hover:text-gray-900"
                   }`}
                 >
                   <Icon size={13} />
-                  {t.label}
+                  <span className="hidden sm:inline">{t.label}</span>
                 </button>
               );
             })}
@@ -335,7 +349,9 @@ export default function RoadmapBoard({
             <button
               onClick={() => setIsFilterOpen(!isFilterOpen)}
               aria-expanded={isFilterOpen}
+              aria-controls={`${filterButtonId}-panel`}
               id={filterButtonId}
+              type="button"
               className="flex items-center gap-1.5 rounded-xl border border-gray-200/80 px-3 py-1.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 transition"
             >
               <Filter size={13} className={filterQuery ? "text-indigo-600" : "text-gray-400"} />
@@ -344,7 +360,12 @@ export default function RoadmapBoard({
             {isFilterOpen && (
               <>
                 <div className="fixed inset-0 z-40" onClick={() => setIsFilterOpen(false)} />
-                <div className="absolute right-0 top-full mt-2 w-56 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 p-3 flex flex-col gap-2">
+                <div
+                  id={`${filterButtonId}-panel`}
+                  role="group"
+                  aria-label="Filter board cards"
+                  className="absolute right-0 top-full mt-2 w-56 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 p-3 flex flex-col gap-2"
+                >
                   <input
                     ref={searchInput}
                     type="text"
@@ -380,7 +401,10 @@ export default function RoadmapBoard({
           {/* Add Column Button */}
           {canEditBoard && (
             <button
+              ref={addListTrigger}
+              type="button"
               onClick={() => setIsAddingList(true)}
+              aria-expanded={isAddingList}
               className="flex items-center gap-1.5 rounded-xl bg-gray-100 hover:bg-gray-200 px-3 py-1.5 text-xs font-bold text-gray-700 transition"
             >
               <Plus size={14} /> Add Column
@@ -393,10 +417,12 @@ export default function RoadmapBoard({
       {isAddingList && (
         <form
           onSubmit={handleAddList}
+          aria-label="Add board column"
           className="mb-3 p-3 bg-indigo-50/60 border border-indigo-100 rounded-2xl flex items-center gap-3 shrink-0"
         >
           <input
             type="text"
+            aria-label="New column title"
             autoFocus
             placeholder="New column title (e.g. QA, Backlog, Released)..."
             value={newListTitle}
@@ -406,13 +432,19 @@ export default function RoadmapBoard({
           <div className="flex items-center gap-2">
             <button
               type="submit"
+              disabled={isCreatingList || !newListTitle.trim()}
               className="px-4 py-2 bg-indigo-600 text-white rounded-xl text-xs font-bold hover:bg-indigo-700 transition shadow-xs"
             >
-              Add Column
+              {isCreatingList ? "Adding…" : "Add Column"}
             </button>
             <button
               type="button"
-              onClick={() => setIsAddingList(false)}
+              aria-label="Cancel adding column"
+              onClick={() => {
+                setIsAddingList(false);
+                setNewListTitle("");
+                addListTrigger.current?.focus();
+              }}
               className="p-2 text-gray-400 hover:text-gray-700 rounded-lg"
             >
               <X size={16} />
@@ -462,15 +494,19 @@ export default function RoadmapBoard({
                     <motion.div
                       layout
                       key={task.id || `card-${list.id}-${taskIdx}`}
+                      role={isInteractive ? "button" : undefined}
+                      tabIndex={isInteractive ? 0 : undefined}
+                      aria-label={isInteractive ? `Open task: ${task.title}` : undefined}
                       draggable={canMoveCards}
                       onDragStartCapture={(e) => {
                         if (!canMoveCards) return;
                         handleDragStart(e, task.id);
                       }}
-                      onClick={() => {
-                        if (!isInteractive) return;
-                        setSelectedTaskId(task.id);
-                        setIsCardModalOpen(true);
+                      onClick={() => openTask(task.id)}
+                      onKeyDown={(event) => {
+                        if (!isInteractive || (event.key !== "Enter" && event.key !== " ")) return;
+                        event.preventDefault();
+                        openTask(task.id);
                       }}
                       className="bg-white rounded-xl p-3 border border-gray-200/80 shadow-2xs hover:shadow-md hover:border-indigo-300 transition-all cursor-pointer group space-y-2.5"
                     >
@@ -542,27 +578,38 @@ export default function RoadmapBoard({
                 <div className="mt-2.5 p-2 bg-white rounded-xl border border-indigo-200 shadow-xs space-y-2 shrink-0">
                   <input
                     type="text"
+                    aria-label={`New card title in ${list.title}`}
                     autoFocus
                     placeholder="Enter card title..."
                     value={newTaskTitle}
                     onChange={(e) => setNewTaskTitle(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") handleCreateTask(list);
-                      if (e.key === "Escape") setAddingTaskColId(null);
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        void handleCreateTask(list);
+                      }
+                      if (e.key === "Escape") {
+                        setAddingTaskColId(null);
+                        setNewTaskTitle("");
+                      }
                     }}
                     className="w-full text-xs font-semibold px-2 py-1 outline-none text-gray-800"
                   />
                   <div className="flex justify-end gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setAddingTaskColId(null)}
+                      aria-label={`Cancel adding card in ${list.title}`}
+                      onClick={() => {
+                        setAddingTaskColId(null);
+                        setNewTaskTitle("");
+                      }}
                       className="p-1 text-gray-400 hover:text-gray-700"
                     >
                       <X size={14} />
                     </button>
                     <button
                       type="button"
-                      disabled={isSubmitting}
+                      disabled={isSubmitting || !newTaskTitle.trim()}
                       onClick={() => handleCreateTask(list)}
                       className="px-3 py-1 bg-indigo-600 text-white rounded-lg text-xs font-bold hover:bg-indigo-700 transition"
                     >
@@ -610,20 +657,19 @@ export default function RoadmapBoard({
               </h4>
               <div className="space-y-1.5">
                 {list.tasks?.map((task, taskIdx: number) => (
-                  <div
+                  <button
+                    type="button"
                     key={task.id || `task-row-${list.id}-${taskIdx}`}
-                    onClick={() => {
-                      if (!isInteractive) return;
-                      setSelectedTaskId(task.id);
-                      setIsCardModalOpen(true);
-                    }}
-                    className="flex items-center justify-between p-3 bg-white rounded-xl border border-gray-200/80 hover:border-indigo-300 transition cursor-pointer"
+                    aria-label={isInteractive ? `Open task: ${task.title}` : undefined}
+                    disabled={!isInteractive}
+                    onClick={() => openTask(task.id)}
+                    className="w-full flex items-center justify-between p-3 bg-white rounded-xl border border-gray-200/80 hover:border-indigo-300 transition text-left disabled:cursor-default"
                   >
                     <span className="text-xs font-bold text-gray-800">{task.title}</span>
                     <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded">
                       {task.issueType || "task"}
                     </span>
-                  </div>
+                  </button>
                 ))}
                 {loadMore(paging.columns?.find(({ id }) => id === list.id))}
               </div>
@@ -640,16 +686,15 @@ export default function RoadmapBoard({
               .map((task, idx: number) => (
                 <div key={task.id || idx} className="relative pl-6">
                   <div className="absolute w-3 h-3 bg-indigo-600 rounded-full border-2 border-white -left-[7px] top-1.5" />
-                  <div
-                    onClick={() => {
-                      if (!isInteractive) return;
-                      setSelectedTaskId(task.id);
-                      setIsCardModalOpen(true);
-                    }}
-                    className="p-3 bg-white border border-gray-100 rounded-xl hover:border-indigo-300 shadow-2xs transition cursor-pointer"
+                  <button
+                    type="button"
+                    aria-label={isInteractive ? `Open task: ${task.title}` : undefined}
+                    disabled={!isInteractive}
+                    onClick={() => openTask(task.id)}
+                    className="w-full p-3 bg-white border border-gray-100 rounded-xl hover:border-indigo-300 shadow-2xs transition cursor-pointer text-left disabled:cursor-default"
                   >
                     <span className="text-xs font-bold text-gray-800">{task.title}</span>
-                  </div>
+                  </button>
                 </div>
               ))}
           </div>

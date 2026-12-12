@@ -11,7 +11,6 @@ import {
   Req,
   HttpCode,
   HttpStatus,
-  BadRequestException,
 } from '@nestjs/common';
 import { ParseIdPipe } from '../common/parse-id.pipe.js';
 import { SprintsService } from './sprints.service.js';
@@ -27,16 +26,12 @@ import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
 import { RequirePermission } from '../workspaces/decorators/require-permission.decorator.js';
 import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
 import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
-import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
 
 @Controller('sprints')
 @UseGuards(AuthGuard, WorkspaceGuard)
 export class SprintsController {
-  constructor(
-    private readonly sprintsService: SprintsService,
-    private readonly workspacesService: WorkspacesService,
-  ) {}
+  constructor(private readonly sprintsService: SprintsService) {}
 
   @Post()
   @RequirePermission('sprints:manage')
@@ -74,31 +69,28 @@ export class SprintsController {
     return sprint;
   }
 
-  /** Adds tasks to a sprint. Sprint id 0 moves them back to the backlog of the current workspace. */
+  /** Moves tasks back to the current workspace's backlog. */
+  @Post('backlog/tasks')
+  @RequireWorkspace()
+  @RequirePermission('sprints:manage')
+  assignBacklogTasks(
+    @Body() dto: AssignSprintTasksDto,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+  ) {
+    return this.sprintsService.assignTasksToSprint(
+      workspace.id,
+      null,
+      dto.taskIds,
+    );
+  }
+
+  /** Adds tasks to a sprint. */
   @Post(':id/tasks')
   async assignTasks(
     @Param('id', ParseIdPipe) id: number,
     @Body() dto: AssignSprintTasksDto,
     @Req() req: AuthenticatedRequest,
-    @CurrentWorkspace() workspace?: WorkspaceAccess,
   ) {
-    if (id === 0) {
-      if (!workspace) {
-        throw new BadRequestException(
-          'Workspace context (x-workspace-id header) is required',
-        );
-      }
-      await this.workspacesService.requireAccess(
-        req.user.sub,
-        workspace.id,
-        'sprints:manage',
-      );
-      return this.sprintsService.assignTasksToSprint(
-        workspace.id,
-        null,
-        dto.taskIds,
-      );
-    }
     const { access } = await this.sprintsService.getSprintAccess(
       id,
       req.user.sub,

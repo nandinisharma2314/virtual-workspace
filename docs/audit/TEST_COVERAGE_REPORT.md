@@ -1,5 +1,11 @@
 # Test coverage report
 
+## Phase 24 route evidence — Boards
+
+- Fresh isolated PostgreSQL + Chromium: `QA_UI_GROUP=boards-page` **30/30 passed**. Includes URL-backed board selection, keyboard filtering/task opening across views, persisted column/task mutations and private board settings, restricted-role denials, failure/retry and nine responsive widths.
+- Automated axe scans for WCAG 2.2 A/AA passed on Board, List, Timeline, Gantt and Create Board dialog after correcting contrast and narrow-screen view control overflow.
+- Targeted frontend ESLint, frontend TypeScript, Webpack production build, QA syntax and `git diff --check` passed. Firefox was not rerun; its known local Playwright runtime incompatibility remains open.
+
 | Layer | Evidence |
 | --- | --- |
 | Unit | Final run passed 13 tests in 9 suites. Unit-only Istanbul coverage was 9.78% statements, 5.53% branches, 3.1% functions and 9.23% lines. It excludes integration and browser coverage. |
@@ -145,4 +151,20 @@ The initial `QA_UI_GROUP=workspace-settings` checkpoint passed 24/24 Chromium as
 
 ### Phase 20 — Project detail route
 
-The expanded `QA_UI_GROUP=project-detail` passed **62/62 Chromium checks** against fresh disposable PostgreSQL. In addition to project settings, membership, Board/List/Calendar/Timeline/Reports and project deletion outcomes, it verifies task-detail title/status/assignee/property edits; checklist and item create/toggle/delete; comment persistence; native Board drag/drop; task creator deletion and assignee visibility; accessible dialog focus behavior; and keyboard file open/download/delete. Nine viewport widths, tenant-scoped project denial, report totals/CSV rows and detached-but-retained task/file records are checked. The task modal now loads validated workspace members when its caller omits them. The run used the rebuilt production frontend bundle. Targeted ESLint, frontend `tsc --noEmit`, Webpack production build, `node --check qa/ui-suite.mjs`, and `git diff --check` passed. Remaining: task-detail failure cases, other List/Calendar controls, provider failure recovery, full accessibility and Firefox.
+### Phase 21 — Project detail accessibility and keyboard acceptance
+
+The final project-detail QA passed **82/82 Chromium checks** against fresh disposable PostgreSQL and the rebuilt production frontend. The result includes persisted membership/settings, Board task mutations, List filters/sorting/keyboard controls, Calendar selection/rescheduling/keyboard month navigation, Timeline plotting, Reports totals and keyboard CSV export, upload failure/retry, file open/download/delete, role denial and project deletion dependencies. Automated WCAG 2.2 A/AA scans passed for Board, Settings, List, Calendar, Timeline, Reports and Files. Keyboard checks cover view navigation, dialog containment/restoration, task actions, calendar controls, CSV export and file opening. A prior run exposed a Timeline test race; the assertion now waits for the rendered bar after the task response and passed in the final run. Targeted lint, TypeScript, production build, QA syntax and diff checks passed. Firefox/WebKit and broader release accessibility assessment remain open.
+
+Earlier Phase 20 checkpoint: project-detail QA passed 75/75 Chromium checks. Phase 21 extends this to 82/82 and adds automated accessibility scans and keyboard coverage; see the Phase 21 results above.
+
+### Phase 25 — Sprints route
+
+`QA_UI_GROUP=sprints-page` passed **31/31 Chromium checks** against a fresh isolated PostgreSQL database. The route suite verifies the explicit backlog-assignment endpoint, persisted sprint/backlog moves, cross-session status updates, role restrictions, sprint lifecycle validation and persistence, duplicate prevention, provider/load retry, axe WCAG 2.2 A/AA scans for the board/backlog/lifecycle dialogs, and nine responsive widths. The focused backend E2E test passed (1 passed, 30 skipped) for assigning a task into a sprint, returning it to backlog, persisted backlog state and rejection of a foreign-tenant task. Targeted frontend and backend lint/TypeScript, both production builds, QA syntax and diff checks passed. Firefox was not run for this route.
+
+### Phase 26 — Calendar route
+
+`QA_UI_GROUP=calendar-page` passed **32/32 Chromium checks** against fresh disposable PostgreSQL. It verifies calendar navigation and Today, event search/type filters, date-prefilled scheduling, database-backed task deadlines, organizer/invitee visibility, role-restricted task and meeting visibility, meeting details, create/edit/delete/cancel outcomes, invalid time refusal, attendee persistence, duplicate create suppression, 503 retry, stale page request protection, keyboard focus containment/restoration, no uncaught browser errors and nine viewport widths. Axe WCAG 2.2 A/AA scans passed on the calendar grid and both dialogs. Targeted frontend lint and TypeScript plus the production build passed; no backend code changed in this batch. Firefox was not run for this route.
+
+### Phase 27 — Chat workspace isolation
+
+`QA_UI_GROUP=chat-page` passed **38/38 Chromium checks** against fresh disposable PostgreSQL and the rebuilt production frontend. It verifies stale workspace response suppression, channel-list failure/retry, persisted message creation/reaction/edit/delete, author-only edit authorization, workspace-scoped DM candidate results, DM selection/send/persistence and denial to an unrelated user, private-channel invitation decline with persisted removal and denial, channel detail cancel/save persistence, channel-creation labels/focus and keyboard validation, theme selection, accessible invalid-email feedback, keyboard member selection, dialog axe WCAG 2.2 A/AA, provider-failure draft retention/retry persistence, authenticated invitation deep-link acceptance with persisted membership and announced feedback, empty/populated chat axe scans, 320 px overflow and no page exceptions. The checks exposed and drove fixes for chat contrast/list semantics, unrendered reactions, missing Enter-key validation, an unannounced manual invitation error and missing auth headers on the invitation deep-link handler. Existing history, attachment, unread and WebRTC evidence was reused. Targeted ESLint, frontend TypeScript, production build, QA syntax and diff checks passed. Firefox was not run; this does not complete the chat route's full interaction inventory.

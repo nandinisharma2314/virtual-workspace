@@ -179,7 +179,7 @@ export default function ProjectHeader({
       {/* Top Main Section */}
       <div className="px-5 pt-3 pb-1 flex flex-col justify-between">
         {/* Breadcrumb */}
-        <div className="flex items-center gap-1 text-[11.5px] font-semibold text-gray-400 mb-1">
+        <div className="flex items-center gap-1 text-[11.5px] font-semibold text-gray-600 mb-1">
           <Link href="/projects" className="hover:text-gray-700 hover:underline">Projects</Link>
           <span>&gt;</span>
           <span className="text-gray-600 font-bold">{projectName}</span>
@@ -213,7 +213,7 @@ export default function ProjectHeader({
                   )}
                 </>
               ) : (
-                <span className="text-[11px] text-gray-400 font-medium italic">
+                <span className="text-[11px] text-gray-600 font-medium italic">
                   No members assigned
                 </span>
               )}
@@ -285,7 +285,7 @@ export default function ProjectHeader({
                 type="button"
                 aria-label="Close project team dialog"
                 onClick={() => setIsAssignModalOpen(false)}
-                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
+                className="p-1.5 text-gray-600 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
               >
                 <X size={18} />
               </button>
@@ -362,12 +362,12 @@ export default function ProjectHeader({
 
             {/* Currently Assigned List */}
             <div className="mt-5">
-              <div className="text-xs font-black uppercase tracking-wider text-gray-400 mb-2">
+              <div className="text-xs font-black uppercase tracking-wider text-gray-600 mb-2">
                 Currently Assigned ({assignedMembers.length})
               </div>
 
               {assignedMembers.length === 0 ? (
-                <div className="p-4 text-center text-xs text-gray-400 italic bg-gray-50 rounded-xl">
+                <div className="p-4 text-center text-xs text-gray-600 italic bg-gray-50 rounded-xl">
                   No members are currently assigned to this project.
                 </div>
               ) : (
@@ -383,7 +383,7 @@ export default function ProjectHeader({
                         </div>
                         <div>
                           <div className="text-xs font-bold text-gray-900">{m.name}</div>
-                          <div className="text-[10px] text-gray-400">{m.email}</div>
+                          <div className="text-[10px] text-gray-600">{m.email}</div>
                         </div>
                       </div>
 
@@ -393,7 +393,7 @@ export default function ProjectHeader({
                         </span>
                         <button
                           onClick={() => handleRemoveMember(m.userId, m.name)}
-                          className="p-1 text-gray-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
+                          className="p-1 text-gray-600 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
                           title="Remove from project"
                         >
                           <Trash2 size={13} />

@@ -14,6 +14,7 @@ import {
   useProjectTasks,
 } from "@/lib/tasks";
 import CardDetailModal from "@/components/boards/CardDetailModal";
+import ProjectTaskLoadError from "@/components/projects/ProjectTaskLoadError";
 import { Plus, Calendar, CheckCircle2, X, CheckSquare } from "lucide-react";
 
 export default function ProjectBoard({ projectId }: { projectId?: string }) {
@@ -132,7 +133,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
         ) : (
           <span />
         )}
-        {canMoveTasks && <span className="hidden sm:inline text-[11.5px] font-medium text-gray-400">Drag cards between columns to change their status</span>}
+        {canMoveTasks && <span className="hidden sm:inline text-[11.5px] font-medium text-gray-600">Drag cards between columns to change their status</span>}
       </div>
 
       {loading ? (
@@ -140,7 +141,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
           <div className="h-7 w-7 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
         </div>
       ) : error ? (
-        <div className="flex-1 flex items-center justify-center p-6 text-center text-sm font-semibold text-gray-500">{error}</div>
+        <ProjectTaskLoadError message={error} onRetry={() => void reload()} />
       ) : (
         <div className="flex-1 min-h-0 p-3.5 sm:p-5 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 overflow-y-auto xl:overflow-hidden">
           {TASK_STATUSES.map((col) => {
@@ -163,12 +164,12 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                   <div className="flex items-center gap-2 min-w-0">
                     <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${col.dotClass}`} />
                     <h3 className="text-[13.5px] font-black text-gray-900 truncate">{col.label}</h3>
-                    <span className="text-[12px] font-bold text-gray-400 ml-0.5">{colTasks.length}</span>
+                    <span className="text-[12px] font-bold text-gray-600 ml-0.5">{colTasks.length}</span>
                   </div>
                   {canCreateTask && (
                     <button
                       onClick={() => openAddTask(col.id)}
-                      className="p-1 text-gray-400 hover:text-gray-700 rounded-lg hover:bg-gray-200/50 transition-colors"
+                      className="p-1 text-gray-600 hover:text-gray-700 rounded-lg hover:bg-gray-200/50 transition-colors"
                       title="Add task to column"
                       aria-label={`Add task to ${col.label}`}
                     >
@@ -200,7 +201,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                       >
                         <div className="flex items-start gap-1.5 min-w-0">
                           {col.id === "done" && (
-                            <CheckCircle2 size={16} className="text-emerald-500 shrink-0 mt-0.5" strokeWidth={2.5} />
+                            <CheckCircle2 size={16} className="text-emerald-700 shrink-0 mt-0.5" strokeWidth={2.5} />
                           )}
                           <h4 className="text-[12.5px] font-bold text-[#111827] leading-snug line-clamp-2">{task.title}</h4>
                         </div>
@@ -223,7 +224,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                           </div>
                         )}
 
-                        <div className="flex items-center justify-between pt-1 border-t border-gray-100 text-gray-400 text-[11px] font-semibold">
+                        <div className="flex items-center justify-between pt-1 border-t border-gray-100 text-gray-600 text-[11px] font-semibold">
                           <div className="flex items-center gap-1.5 text-gray-700 font-bold truncate">
                             {task.assigneeName ? (
                               <>
@@ -231,7 +232,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                                 <span className="truncate">{task.assigneeName}</span>
                               </>
                             ) : (
-                              <span className="text-gray-400 font-semibold">Unassigned</span>
+                              <span className="text-gray-600 font-semibold">Unassigned</span>
                             )}
                           </div>
                           {task.dueDate && (
@@ -244,7 +245,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                       </div>
                     ))
                   ) : (
-                    <div className="h-full flex flex-col items-center justify-center text-center p-4 text-gray-400">
+                    <div className="h-full flex flex-col items-center justify-center text-center p-4 text-gray-600">
                       <CheckSquare size={18} className="mb-1 text-gray-300" />
                       <p className="text-[11px]">No tasks</p>
                     </div>
@@ -257,7 +258,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                       onClick={() => openAddTask(col.id)}
                       className="w-full flex items-center gap-1.5 px-2 py-1.5 rounded-xl text-[12px] font-bold text-gray-500 hover:text-gray-900 hover:bg-white/80 transition-all text-left cursor-pointer"
                     >
-                      <Plus size={15} strokeWidth={2.4} className="text-gray-400" />
+                      <Plus size={15} strokeWidth={2.4} className="text-gray-600" />
                       <span>Add task</span>
                     </button>
                   </div>
@@ -285,7 +286,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                 type="button"
                 disabled={submitting}
                 onClick={() => setIsAddModalOpen(false)}
-                className="p-1 rounded-md text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
+                className="p-1 rounded-md text-gray-600 hover:text-gray-600 hover:bg-gray-100 transition-colors"
                 aria-label="Close"
               >
                 <X size={18} />
@@ -303,7 +304,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                   value={newTitle}
                   onChange={(e) => setNewTitle(e.target.value)}
                   placeholder="e.g. Implement user authentication"
-                  className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm text-gray-800 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
+                  className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm text-gray-800 placeholder:text-gray-600 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
                 />
               </div>
 
@@ -315,7 +316,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                   onChange={(e) => setNewDescription(e.target.value)}
                   placeholder="Task description or acceptance criteria..."
                   rows={2}
-                  className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm text-gray-800 placeholder:text-gray-400 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
+                  className="w-full rounded-xl border border-gray-200 bg-white px-3.5 py-2 text-sm text-gray-800 placeholder:text-gray-600 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
                 />
               </div>
 

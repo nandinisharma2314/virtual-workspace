@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { X, Search, Check } from "lucide-react";
 import Avatar from "@/components/Avatar";
 import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
@@ -82,6 +82,47 @@ function MeetingForm({ onClose, onSaved, meeting, initialDate }: Props) {
   const [search, setSearch] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const saveLock = useRef(false);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButtonRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saveLock.current) {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const focusable = [...dialog.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+      )];
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      previous?.focus();
+    };
+  }, []);
 
   useEffect(() => {
     fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders() })
@@ -116,6 +157,7 @@ function MeetingForm({ onClose, onSaved, meeting, initialDate }: Props) {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saveLock.current) return;
     setError(null);
     const start = new Date(`${form.date}T${form.startTime}:00`);
     const end = new Date(`${form.date}T${form.endTime}:00`);
@@ -128,6 +170,7 @@ function MeetingForm({ onClose, onSaved, meeting, initialDate }: Props) {
       return;
     }
 
+    saveLock.current = true;
     setIsSaving(true);
     try {
       const res = await fetch(meeting ? `${API_URL}/meetings/${meeting.id}` : `${API_URL}/meetings`, {
@@ -150,6 +193,7 @@ function MeetingForm({ onClose, onSaved, meeting, initialDate }: Props) {
     } catch {
       setError("The meeting could not be saved. Check your connection and try again.");
     } finally {
+      saveLock.current = false;
       setIsSaving(false);
     }
   };
@@ -160,17 +204,20 @@ function MeetingForm({ onClose, onSaved, meeting, initialDate }: Props) {
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/20 backdrop-blur-sm p-4" onClick={onClose}>
       <div
+        ref={dialogRef}
         className="w-full max-w-lg max-h-[92vh] flex flex-col rounded-[28px] bg-white shadow-[0_20px_60px_rgba(0,0,0,0.1)] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
         aria-modal="true"
         aria-labelledby="meeting-form-title"
+        aria-busy={isSaving}
       >
         <div className="flex items-center justify-between border-b border-gray-100 px-6 sm:px-8 py-5 bg-gray-50/50 shrink-0">
           <h3 id="meeting-form-title" className="text-[18px] font-bold text-gray-900">
             {meeting ? "Edit Meeting" : "Schedule Meeting"}
           </h3>
           <button
+            ref={closeButtonRef}
             onClick={onClose}
             className="rounded-full p-2 text-gray-400 hover:bg-gray-200 hover:text-gray-600 transition-colors"
             aria-label="Close"
@@ -181,7 +228,7 @@ function MeetingForm({ onClose, onSaved, meeting, initialDate }: Props) {
 
         <form onSubmit={handleSubmit} className="p-6 sm:p-8 space-y-5 overflow-y-auto">
           {error && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] font-medium text-red-700">{error}</div>
+            <div role="alert" aria-live="assertive" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] font-medium text-red-700">{error}</div>
           )}
           <div>
             <label htmlFor="meeting-title" className="mb-2 block text-[13px] font-bold text-gray-700">Meeting Title</label>

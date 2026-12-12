@@ -1017,7 +1017,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   )}
                 </div>
                 {info?.description && (
-                  <span className="text-[11.5px] font-medium text-gray-400 truncate mt-0.5">{info.description}</span>
+                  <span className="text-[11.5px] font-medium text-gray-600 truncate mt-0.5">{info.description}</span>
                 )}
               </div>
             </div>
@@ -1290,7 +1290,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                     <span className={`px-3 text-[11px] font-extrabold rounded-full py-0.5 mx-2 shadow-2xs ${
                       hasCustomBg
                         ? "bg-black/50 text-white/90 border border-white/20 backdrop-blur-md"
-                        : "text-gray-400 bg-white border border-gray-200"
+                        : "text-gray-600 bg-white border border-gray-200"
                     }`}>{formatDayLabel(date)}</span>
                     <div className={`h-px flex-1 ${hasCustomBg ? "bg-white/20" : "bg-gray-200"}`}></div>
                   </div>
@@ -1393,7 +1393,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                         {m.senderName}
                       </span>
                       <span
-                        className={`text-[11.5px] font-normal ${hasCustomBg ? "text-white/70" : "text-gray-400"}`}
+                        className={`text-[11.5px] font-normal ${hasCustomBg ? "text-white/70" : "text-gray-600"}`}
                         title={date?.toLocaleString()}
                       >
                         {formatMessageTime(m)}
@@ -1448,6 +1448,33 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                         hasCustomBg ? "text-white/95 drop-shadow-xs" : "text-gray-800"
                       }`}>
                         {renderMessageText(m.text)}
+                      </div>
+                    )}
+
+                    {Object.entries(m.reactions ?? {}).some(([, userIds]) => userIds.length > 0) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Message reactions">
+                        {Object.entries(m.reactions ?? {})
+                          .filter(([, userIds]) => userIds.length > 0)
+                          .map(([emoji, userIds]) => {
+                            const pressed = userIds.some((userId) => String(userId) === String(currentUser?.sub));
+                            return (
+                              <button
+                                key={emoji}
+                                type="button"
+                                aria-label={`${emoji} reaction, ${userIds.length} ${userIds.length === 1 ? "person" : "people"}`}
+                                aria-pressed={pressed}
+                                onClick={() => handleReaction(m, emoji)}
+                                className={`inline-flex min-h-7 items-center gap-1 rounded-full border px-2 text-[12px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-600 ${
+                                  pressed
+                                    ? "border-blue-300 bg-blue-50 text-blue-900"
+                                    : "border-gray-200 bg-white text-gray-800 hover:bg-gray-50"
+                                }`}
+                              >
+                                <span aria-hidden="true">{emoji}</span>
+                                <span>{userIds.length}</span>
+                              </button>
+                            );
+                          })}
                       </div>
                     )}
 

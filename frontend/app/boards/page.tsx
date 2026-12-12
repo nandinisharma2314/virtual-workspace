@@ -28,6 +28,7 @@ function BoardsPageContent() {
   const [isCreatingFromTemplate, setIsCreatingFromTemplate] = useState(false);
 
   const [isCreateBoardModalOpen, setIsCreateBoardModalOpen] = useState(false);
+  const boardDropdownTrigger = useRef<HTMLButtonElement>(null);
   const [loadedWorkspace, setLoadedWorkspace] = useState<number | null>(null);
   const [loadedBoards, setBoards] = useState<BoardRecord[]>([]);
   const [loadedBoard, setActiveBoard] = useState<BoardRecord | null>(null);
@@ -149,12 +150,16 @@ function BoardsPageContent() {
       <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden">
         <Topbar />
 
-        <main className="flex-1 min-h-0 overflow-hidden flex flex-col p-4 bg-[#FAFBFC]">
+        <main aria-label="Boards" data-board-page className="flex-1 min-h-0 overflow-hidden flex flex-col p-4 bg-[#FAFBFC]">
           {/* Top Board Bar */}
           <div className="flex items-center justify-between gap-3 mb-3 shrink-0">
             <div className="relative min-w-0">
               <button
+                ref={boardDropdownTrigger}
                 onClick={() => setIsBoardDropdownOpen(!isBoardDropdownOpen)}
+                aria-label={`Select board. Current board: ${activeBoard?.title || (loadError ? "Boards unavailable" : loading ? "Loading boards" : "No boards")}`}
+                aria-expanded={isBoardDropdownOpen}
+                aria-controls="workspace-board-options"
                 className="flex max-w-[60vw] sm:max-w-md items-center gap-2 px-3 py-1.5 bg-white border border-gray-200/80 rounded-xl shadow-xs hover:bg-gray-50 transition"
                 title={activeBoard?.title}
               >
@@ -172,7 +177,18 @@ function BoardsPageContent() {
               {isBoardDropdownOpen && (
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setIsBoardDropdownOpen(false)} />
-                  <div className="absolute left-0 top-full mt-1.5 w-60 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 p-2 space-y-1">
+                  <div
+                    id="workspace-board-options"
+                    role="group"
+                    aria-label="Workspace boards"
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        setIsBoardDropdownOpen(false);
+                        boardDropdownTrigger.current?.focus();
+                      }
+                    }}
+                    className="absolute left-0 top-full mt-1.5 w-60 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 p-2 space-y-1"
+                  >
                     <div className="text-[10px] font-extrabold uppercase tracking-wider text-gray-400 px-2 py-1">
                       Workspace Boards
                     </div>

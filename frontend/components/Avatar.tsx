@@ -4,14 +4,14 @@ import Image from "next/image";
 import { API_URL, resolveAssetUrl } from "@/lib/apis";
 
 const PALETTE = [
-  "bg-rose-400",
-  "bg-indigo-400",
-  "bg-amber-400",
-  "bg-emerald-400",
-  "bg-sky-400",
-  "bg-purple-400",
-  "bg-teal-400",
-  "bg-orange-400",
+  "bg-rose-700",
+  "bg-indigo-700",
+  "bg-amber-700",
+  "bg-emerald-700",
+  "bg-sky-700",
+  "bg-purple-700",
+  "bg-teal-700",
+  "bg-orange-700",
 ];
 
 /** Only photos served by the API, image data URLs or https links are shown. */

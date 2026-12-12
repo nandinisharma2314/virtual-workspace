@@ -5,7 +5,7 @@ import { useSearchParams } from "next/navigation";
 import ChatSidebar from "./chat/ChatSidebar";
 import ChatFeed from "./chat/ChatFeed";
 import ChatInfoPanel from "./chat/ChatInfoPanel";
-import { API_URL, readApiError } from "@/lib/apis";
+import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 
 const generalChannelOf = (workspaceId: number) => `c-general-ws-${workspaceId}`;
@@ -77,6 +77,7 @@ export default function ChatView() {
     const respond = async (channelId: string, action: "accept" | "decline") => {
       const res = await fetch(`${API_URL}/chat/invitations/${encodeURIComponent(channelId)}/${action}`, {
         method: "POST",
+        headers: getAuthHeaders(),
       });
       if (!res.ok) {
         showFeedback(await readApiError(res, "This invitation is no longer available."));
@@ -125,7 +126,7 @@ export default function ChatView() {
   return (
     <div className="flex w-full h-full min-h-0 overflow-hidden bg-white relative">
       {inviteFeedback && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 backdrop-blur-md text-white px-4 py-2 rounded-xl shadow-2xl text-[12.5px] font-bold flex items-center gap-2 border border-white/15 animate-in fade-in slide-in-from-top-2">
+        <div role="status" aria-live="polite" className="fixed top-16 left-1/2 -translate-x-1/2 z-50 bg-slate-900/95 backdrop-blur-md text-white px-4 py-2 rounded-xl shadow-2xl text-[12.5px] font-bold flex items-center gap-2 border border-white/15 animate-in fade-in slide-in-from-top-2">
           <span>{inviteFeedback}</span>
         </div>
       )}

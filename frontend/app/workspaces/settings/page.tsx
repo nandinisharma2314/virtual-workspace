@@ -97,6 +97,8 @@ export default function WorkspaceSettingsPage() {
   const { currentWorkspace, can, refreshWorkspaces, leaveWorkspace, isLoading: wsLoading } = useWorkspace();
 
   const isOwner = Boolean(currentWorkspace?.isOwner);
+  const canManageAdminRole =
+    isOwner || currentWorkspace?.currentMember?.roleName === "Admin";
   const canManageRoles = isOwner || can("roles:manage");
   const canAssignRoles = isOwner || can("members:assign_role");
   const canRemoveMembers = isOwner || can("members:remove");
@@ -1166,11 +1168,13 @@ export default function WorkspaceSettingsPage() {
                               className="rounded-xl border border-gray-200 bg-white px-2.5 py-1 text-xs font-bold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 transition-all cursor-pointer shadow-2xs"
                             >
                               {!m.roleId && <option value="">No role</option>}
-                              {workspaceRoles.map((r) => (
+                              {workspaceRoles
+                                .filter((role) => canManageAdminRole || role.name !== "Admin")
+                                .map((r) => (
                                 <option key={r.id} value={r.id}>
                                   {r.name}
                                 </option>
-                              ))}
+                                ))}
                             </select>
                           </td>
 
@@ -1816,11 +1820,13 @@ export default function WorkspaceSettingsPage() {
                   <option value="" disabled>
                     Select a role
                   </option>
-                  {workspaceRoles.map((r) => (
+                  {workspaceRoles
+                    .filter((role) => canManageAdminRole || role.name !== "Admin")
+                    .map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name} {r.isSystem ? "(Built-in)" : "(Custom)"}
                     </option>
-                  ))}
+                    ))}
                 </select>
               </div>
 

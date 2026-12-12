@@ -1,7 +1,7 @@
 "use client";
 
 import type { ChatChannel, ChatMember } from "@/lib/chatTypes";
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   X,
   Hash,
@@ -60,6 +60,11 @@ export const channelThemes = [
   },
 ];
 
+function isChatMember(value: unknown): value is ChatMember {
+  return typeof value === "object" && value !== null && "id" in value && typeof value.id === "number" &&
+    "name" in value && typeof value.name === "string" && "email" in value && typeof value.email === "string";
+}
+
 interface CreateChannelModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -79,7 +84,12 @@ export default function CreateChannelModal({
   const [selectedThemeId, setSelectedThemeId] = useState<string | null>(null);
   const selectedTheme = dynamicThemes.find((t) => t.id === selectedThemeId) ?? dynamicThemes[0] ?? channelThemes[0];
   const [teamUsers, setTeamUsers] = useState<ChatMember[]>([]);
+  const [teamUsersWorkspaceId, setTeamUsersWorkspaceId] = useState<number | null>(null);
   const [currentUser, setCurrentUser] = useState<ChatMember | null>(null);
+  const [currentUserWorkspaceId, setCurrentUserWorkspaceId] = useState<number | null>(null);
+  const [membersLoadError, setMembersLoadError] = useState<string | null>(null);
+  const [membersErrorWorkspaceId, setMembersErrorWorkspaceId] = useState<number | null>(null);
+  const [membersRetry, setMembersRetry] = useState(0);
   const [selectedUserEmails, setSelectedUserEmails] = useState<string[]>([]);
   const [manualEmail, setManualEmail] = useState("");
   const [manualEmailError, setManualEmailError] = useState("");
@@ -87,23 +97,77 @@ export default function CreateChannelModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState("");
   const [showValidation, setShowValidation] = useState(false);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  const submittingRef = useRef(false);
 
-  // Workspace members (and the current user, who is added automatically) for member selection
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  // Member choices must belong to the active workspace and current modal request.
   useEffect(() => {
     if (!isOpen || !currentWorkspace?.id) return;
+    const requestedWorkspaceId = currentWorkspace.id;
+    const controller = new AbortController();
+    void Promise.all([
+      fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders(), signal: controller.signal }),
+      fetch(`${API_URL}/auth/me`, { headers: getAuthHeaders(), signal: controller.signal }),
+    ]).then(async ([membersResponse, userResponse]) => {
+      if (!membersResponse.ok || !userResponse.ok) throw new Error("Workspace members could not be loaded.");
+      const [membersPayload, userPayload]: [unknown, unknown] = await Promise.all([membersResponse.json(), userResponse.json()]);
+      if (!Array.isArray(membersPayload) || !membersPayload.every(isChatMember) || !isChatMember(userPayload)) {
+        throw new Error("Workspace members returned an invalid response.");
+      }
+      if (controller.signal.aborted) return;
+      setTeamUsers(membersPayload);
+      setTeamUsersWorkspaceId(requestedWorkspaceId);
+      setCurrentUser(userPayload);
+      setCurrentUserWorkspaceId(requestedWorkspaceId);
+      setMembersLoadError(null);
+      setMembersErrorWorkspaceId(null);
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return;
+      setMembersLoadError(error instanceof Error ? error.message : "Workspace members could not be loaded.");
+      setMembersErrorWorkspaceId(requestedWorkspaceId);
+    });
+    return () => controller.abort();
+  }, [isOpen, currentWorkspace?.id, membersRetry]);
 
-    fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders() })
-      .then((res) => (res.ok ? res.json() : []))
-      .then((data) => setTeamUsers(Array.isArray(data) ? data : []))
-      .catch(console.error);
-
-    fetch(`${API_URL}/auth/me`, { headers: getAuthHeaders() })
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data) setCurrentUser(data);
-      })
-      .catch(console.error);
-  }, [isOpen, currentWorkspace?.id]);
+  useEffect(() => {
+    if (!isOpen) return;
+    openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const frame = requestAnimationFrame(() => nameInputRef.current?.focus());
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || !dialogRef.current) return;
+      const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )].filter((element) => element.getClientRects().length > 0);
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (!first || !last) return;
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", onKeyDown);
+      if (openerRef.current?.isConnected) openerRef.current.focus();
+    };
+  }, [isOpen]);
 
   // Clean slug handle
   const slug = channelName
@@ -113,8 +177,11 @@ export default function CreateChannelModal({
     .replace(/^-|-$/g, "");
 
   // The creator joins automatically, so only other workspace members are listed.
-  const selectableUsers = teamUsers.filter(
-    (u) => u.email && u.id !== currentUser?.id && u.email.toLowerCase() !== currentUser?.email?.toLowerCase()
+  const membersLoaded = teamUsersWorkspaceId === currentWorkspace?.id && currentUserWorkspaceId === currentWorkspace?.id;
+  const visibleTeamUsers = membersLoaded ? teamUsers : [];
+  const visibleCurrentUser = membersLoaded ? currentUser : null;
+  const visibleSelectableUsers = visibleTeamUsers.filter(
+    (u) => u.email && u.id !== visibleCurrentUser?.id && u.email.toLowerCase() !== visibleCurrentUser?.email?.toLowerCase(),
   );
 
   const toggleUserSelection = (email?: string) => {
@@ -128,7 +195,7 @@ export default function CreateChannelModal({
   };
 
   const handleSelectAll = () => {
-    const selectableEmails = selectableUsers.map((u) => u.email.toLowerCase());
+    const selectableEmails = visibleSelectableUsers.map((u) => u.email.toLowerCase());
     
     // Check if all selectable users are already selected
     const allSelected = selectableEmails.length > 0 && selectableEmails.every((em) =>
@@ -178,8 +245,9 @@ export default function CreateChannelModal({
     setSelectedUserEmails((prev) => prev.filter((e) => e.toLowerCase() !== clean));
   };
 
-  const handleCreate = async (e: React.FormEvent | React.MouseEvent) => {
+  const handleCreate = async (e: { preventDefault: () => void }) => {
     e.preventDefault();
+    if (submittingRef.current) return;
     if (!channelName.trim()) {
       setShowValidation(true);
       return;
@@ -190,6 +258,7 @@ export default function CreateChannelModal({
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     setErrorMessage("");
 
@@ -233,11 +302,12 @@ export default function CreateChannelModal({
     } catch (err) {
       setErrorMessage(err instanceof Error && err.message ? err.message : "An unexpected error occurred.");
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   };
 
-  const filteredUsers = selectableUsers.filter((u) => {
+  const filteredUsers = visibleSelectableUsers.filter((u) => {
     if (!searchMemberQuery.trim()) return true;
     const q = searchMemberQuery.toLowerCase();
     return (
@@ -262,6 +332,12 @@ export default function CreateChannelModal({
 
           {/* Modal Container */}
           <motion.div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="create-channel-title"
+            aria-describedby="create-channel-description"
+            tabIndex={-1}
             initial={{ opacity: 0, scale: 0.96, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.96, y: 8 }}
@@ -274,6 +350,7 @@ export default function CreateChannelModal({
                 onClick={onClose}
                 className="absolute top-4 right-4 h-8 w-8 rounded-full bg-black/20 hover:bg-black/35 flex items-center justify-center text-white/90 hover:text-white transition-colors"
                 title="Close"
+                aria-label="Close create channel dialog"
               >
                 <X size={17} strokeWidth={2.2} />
               </button>
@@ -283,10 +360,10 @@ export default function CreateChannelModal({
                   <Hash size={22} strokeWidth={2.5} />
                 </div>
                 <div>
-                  <h3 className="text-[19px] font-black tracking-tight text-white">
+                  <h3 id="create-channel-title" className="text-[19px] font-black tracking-tight text-white">
                     Create a Channel
                   </h3>
-                  <p className="text-[12px] font-medium text-white/80">
+                  <p id="create-channel-description" className="text-[12px] font-medium text-white/80">
                     A members-only space for a topic, project or team
                   </p>
                 </div>
@@ -300,10 +377,10 @@ export default function CreateChannelModal({
             </div>
 
             {/* Scrollable Form Body */}
-            <form onSubmit={handleCreate} className="flex-1 overflow-y-auto p-6 space-y-5 [scrollbar-width:thin]">
+              <form onSubmit={handleCreate} aria-busy={isSubmitting} className="flex-1 overflow-y-auto p-6 space-y-5 [scrollbar-width:thin]">
               {/* Error Banner */}
               {errorMessage && (
-                <div className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-red-700 text-[13px]">
+                <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-red-700 text-[13px]">
                   <AlertCircle size={16} className="shrink-0 mt-0.5" />
                   <span className="font-medium">{errorMessage}</span>
                 </div>
@@ -311,7 +388,7 @@ export default function CreateChannelModal({
 
               {/* Channel Name */}
               <div>
-                <label className="block text-[13px] font-bold text-gray-800 mb-1.5">
+                <label htmlFor="chat-channel-name" className="block text-[13px] font-bold text-gray-800 mb-1.5">
                   Channel Name <span className="text-rose-500">*</span>
                 </label>
                 <div className="relative">
@@ -319,8 +396,18 @@ export default function CreateChannelModal({
                     #
                   </div>
                   <input
+                    ref={nameInputRef}
+                    id="chat-channel-name"
+                    aria-invalid={showValidation && !channelName.trim()}
+                    aria-describedby={showValidation && !channelName.trim() ? "channel-name-error" : undefined}
                     type="text"
                     value={channelName}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                        event.preventDefault();
+                        void handleCreate(event);
+                      }
+                    }}
                     onChange={(e) => {
                       setChannelName(e.target.value);
                       if (showValidation) setShowValidation(false);
@@ -335,7 +422,7 @@ export default function CreateChannelModal({
                   />
                 </div>
                 {showValidation && !channelName.trim() && (
-                  <p className="text-[11.5px] text-rose-500 font-semibold mt-1">
+                  <p id="channel-name-error" role="alert" className="text-[11.5px] text-rose-700 font-semibold mt-1">
                     Please enter a channel name.
                   </p>
                 )}
@@ -348,10 +435,11 @@ export default function CreateChannelModal({
 
               {/* Channel Description */}
               <div>
-                <label className="block text-[13px] font-bold text-gray-800 mb-1.5">
+                <label htmlFor="chat-channel-description" className="block text-[13px] font-bold text-gray-800 mb-1.5">
                   Description <span className="text-gray-400 font-normal text-[11.5px]">(Optional)</span>
                 </label>
                 <textarea
+                  id="chat-channel-description"
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="What is this channel about? Set goals or expectations for the team..."
@@ -363,10 +451,10 @@ export default function CreateChannelModal({
 
               {/* Color Theme Selector */}
               <div>
-                <label className="block text-[13px] font-bold text-gray-800 mb-2">
+                <div id="chat-channel-theme-label" className="block text-[13px] font-bold text-gray-800 mb-2">
                   Channel Color Theme
-                </label>
-                <div className="grid grid-cols-6 gap-2">
+                </div>
+                <div className="grid grid-cols-6 gap-2" role="group" aria-labelledby="chat-channel-theme-label">
                   {dynamicThemes.map((theme) => {
                     const isSelected = selectedTheme.id === theme.id;
                     return (
@@ -378,6 +466,8 @@ export default function CreateChannelModal({
                           isSelected ? "ring-3 ring-blue-500 ring-offset-2 scale-105 shadow-md" : "opacity-85 hover:opacity-100"
                         }`}
                         title={theme.name}
+                        aria-label={`${theme.name} channel theme`}
+                        aria-pressed={isSelected}
                       >
                         {isSelected && <Check size={16} strokeWidth={3} className="text-white drop-shadow" />}
                       </button>
@@ -390,22 +480,22 @@ export default function CreateChannelModal({
               <div className="pt-2 border-t border-gray-100">
                 <div className="flex items-center justify-between mb-2">
                   <div>
-                    <label className="text-[13px] font-bold text-gray-800 flex items-center gap-1.5">
+                    <div id="chat-channel-members-label" className="text-[13px] font-bold text-gray-800 flex items-center gap-1.5">
                       <Users size={15} className="text-blue-600" />
                       <span>Add Members</span>
-                    </label>
+                    </div>
                     <p className="text-[11.5px] text-gray-500 font-medium">
                       People you add get an invitation to join
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {selectableUsers.length > 0 && (
+                    {visibleSelectableUsers.length > 0 && (
                       <button
                         type="button"
                         onClick={handleSelectAll}
                         className="text-[11.5px] font-bold text-blue-600 hover:text-blue-700 bg-blue-50/80 hover:bg-blue-100 px-2 py-0.5 rounded-md transition-colors"
                       >
-                        {selectableUsers.every(u => selectedUserEmails.some(e => e.toLowerCase() === u.email.toLowerCase()))
+                        {visibleSelectableUsers.every(u => selectedUserEmails.some(e => e.toLowerCase() === u.email.toLowerCase()))
                           ? "Deselect All"
                           : "Select All"}
                       </button>
@@ -422,7 +512,7 @@ export default function CreateChannelModal({
                 {selectedUserEmails.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 mb-2.5 max-h-24 overflow-y-auto p-2 bg-slate-50/80 rounded-xl border border-gray-200/80 [scrollbar-width:thin]">
                     {selectedUserEmails.map((email) => {
-                      const user = teamUsers.find(
+                      const user = visibleTeamUsers.find(
                         (u) => u.email?.toLowerCase() === email.toLowerCase()
                       );
                       return (
@@ -448,6 +538,7 @@ export default function CreateChannelModal({
                             onClick={() => handleRemoveEmail(email)}
                             className="p-0.5 rounded-full text-gray-400 hover:text-rose-500 hover:bg-rose-50 transition-colors ml-0.5"
                             title="Remove"
+                            aria-label={`Remove ${user?.name || email}`}
                           >
                             <X size={12} strokeWidth={2.5} />
                           </button>
@@ -468,6 +559,7 @@ export default function CreateChannelModal({
                     value={searchMemberQuery}
                     onChange={(e) => setSearchMemberQuery(e.target.value)}
                     placeholder="Search workspace members by name or email..."
+                    aria-label="Search workspace members"
                     className="w-full pl-8 pr-8 py-1.5 bg-gray-50/90 border border-gray-200 rounded-lg text-[12px] font-medium text-gray-800 placeholder:text-gray-400 focus:bg-white focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500/20 transition-all"
                   />
                   {searchMemberQuery && (
@@ -483,8 +575,17 @@ export default function CreateChannelModal({
                 </div>
 
                 {/* Team member list */}
-                <div className="max-h-44 overflow-y-auto border border-gray-200/80 rounded-xl divide-y divide-gray-100 bg-white [scrollbar-width:thin]">
-                  {filteredUsers.length > 0 ? (
+                <div role="group" aria-labelledby="chat-channel-members-label" className="max-h-44 overflow-y-auto border border-gray-200/80 rounded-xl divide-y divide-gray-100 bg-white [scrollbar-width:thin]">
+                  {membersErrorWorkspaceId === currentWorkspace?.id && membersLoadError ? (
+                    <div role="alert" className="p-3 text-center text-[12px] text-rose-800">
+                      <p>{membersLoadError}</p>
+                      <button type="button" onClick={() => setMembersRetry((retry) => retry + 1)} className="mt-1 font-bold underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-700">
+                        Retry member list
+                      </button>
+                    </div>
+                  ) : !membersLoaded ? (
+                    <p role="status" aria-live="polite" className="p-3 text-center text-[12px] text-gray-600">Loading workspace members…</p>
+                  ) : filteredUsers.length > 0 ? (
                     filteredUsers.map((u) => {
                       const isSelected = selectedUserEmails.some(
                         (e) => e.toLowerCase() === u.email?.toLowerCase()
@@ -504,6 +605,7 @@ export default function CreateChannelModal({
                           tabIndex={0}
                           role="checkbox"
                           aria-checked={isSelected}
+                          aria-label={`${u.name}, ${u.email}`}
                           className={`flex items-center justify-between px-3 py-2 cursor-pointer select-none transition-all group outline-none ${
                             isSelected
                               ? "bg-blue-50/70 border-l-3 border-l-blue-600"
@@ -575,6 +677,7 @@ export default function CreateChannelModal({
                     <div className="relative flex-1">
                       <Mail size={13} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 pointer-events-none" />
                       <input
+                        aria-label="Invite by email"
                         type="email"
                         value={manualEmail}
                         onChange={(e) => {
@@ -604,7 +707,7 @@ export default function CreateChannelModal({
                     </button>
                   </div>
                   {manualEmailError && (
-                    <p className="text-[11px] text-rose-500 font-semibold mt-1 pl-1">
+                    <p role="alert" className="text-[11px] text-rose-700 font-semibold mt-1 pl-1">
                       {manualEmailError}
                     </p>
                   )}
@@ -635,6 +738,7 @@ export default function CreateChannelModal({
                 type="button"
                 onClick={handleCreate}
                 disabled={isSubmitting || !channelName.trim()}
+                aria-busy={isSubmitting}
                 className="px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-[13px] font-extrabold shadow-sm hover:shadow transition-all disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
               >
                 {isSubmitting ? (

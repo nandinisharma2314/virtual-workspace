@@ -90,7 +90,7 @@ export default function GanttChartView({ columns, onOpenTask }: GanttChartViewPr
   return (
     <section aria-label="Gantt roadmap" className="flex-1 min-h-0 flex flex-col bg-white rounded-2xl border border-gray-200/80 overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-gray-100 shrink-0">
-        <span className="text-[12px] font-semibold text-gray-500">Bars run from when a task was created to its due date</span>
+        <span className="text-[12px] font-semibold text-gray-700">Bars run from when a task was created to its due date</span>
         <div className="flex flex-wrap items-center gap-2">
           <div role="group" aria-label="Gantt time scale" className="flex rounded-lg bg-gray-100 p-0.5">
             {(Object.keys(SCALES) as Scale[]).map((s) => (
@@ -99,7 +99,7 @@ export default function GanttChartView({ columns, onOpenTask }: GanttChartViewPr
                 type="button"
                 aria-pressed={scale === s}
                 onClick={() => setScale(s)}
-                className={`px-2.5 py-1 text-[11.5px] font-bold rounded-md ${scale === s ? "bg-white text-gray-900 shadow-xs" : "text-gray-500"}`}
+                className={`px-2.5 py-1 text-[11.5px] font-bold rounded-md ${scale === s ? "bg-white text-gray-900 shadow-xs" : "text-gray-700"}`}
               >
                 {SCALES[s].label}
               </button>
@@ -121,13 +121,13 @@ export default function GanttChartView({ columns, onOpenTask }: GanttChartViewPr
       <div className="flex-1 min-h-0 overflow-auto">
         <div className="min-w-[760px]">
           <div className="sticky top-0 z-20 flex border-b border-gray-100 bg-gray-50">
-            <div className="w-56 shrink-0 px-4 py-2 text-[12px] font-bold text-gray-500 border-r border-gray-100">Task</div>
+            <div className="w-56 shrink-0 px-4 py-2 text-[12px] font-bold text-gray-700 border-r border-gray-100">Task</div>
             <div className="flex-1 flex">
               {unitsLabels.map((d) => {
                 const isToday = scale === "days" && d.getTime() === today.getTime();
                 return (
                   <div key={d.toISOString()} className="flex-1 min-w-[26px] border-r border-gray-100 last:border-r-0 py-1.5 text-center">
-                    <div className="text-[9.5px] font-bold text-gray-400">{d.toLocaleDateString(undefined, { month: "short" })}</div>
+                    <div className="text-[9.5px] font-bold text-gray-600">{d.toLocaleDateString(undefined, { month: "short" })}</div>
                     <div className={`mx-auto text-[11px] font-black ${isToday ? "h-5 w-5 rounded-full bg-indigo-600 text-white flex items-center justify-center" : "text-gray-700"}`}>
                       {d.getDate()}
                     </div>
@@ -138,11 +138,11 @@ export default function GanttChartView({ columns, onOpenTask }: GanttChartViewPr
           </div>
 
           {totalTasks === 0 ? (
-            <div className="py-16 text-center text-sm font-semibold text-gray-400">No cards on this board yet.</div>
+            <div className="py-16 text-center text-sm font-semibold text-gray-600">No cards on this board yet.</div>
           ) : (
             columns.map((column) => (
               <div key={column.id}>
-                <div className="px-4 py-1.5 bg-gray-50/60 text-[11px] font-bold uppercase tracking-wider text-gray-500 flex items-center gap-2">
+                <div className="px-4 py-1.5 bg-gray-50/60 text-[11px] font-bold uppercase tracking-wider text-gray-700 flex items-center gap-2">
                   {column.accent && <span className={`h-2 w-2 rounded-full ${column.accent}`} />}
                   {column.title} ({column.total})
                 </div>
@@ -175,7 +175,7 @@ export default function GanttChartView({ columns, onOpenTask }: GanttChartViewPr
                             {task.title}
                           </TaskItem>
                         ) : (
-                          <span className="relative z-10 pl-3 text-[11px] font-medium text-gray-400">
+                          <span className="relative z-10 pl-3 text-[11px] font-medium text-gray-600">
                             {task.dueDate ? "Outside this range" : "No due date"}
                           </span>
                         )}

@@ -22,6 +22,15 @@ type Props = {
 };
 
 const cleanChannelName = (name: string) => (name || "").replace(/^#\s*/, "");
+const unreadKey = (workspaceId: number | null, channelId: string) => `${workspaceId ?? "none"}:${channelId}`;
+
+function isChatChannel(value: unknown): value is ChatChannel {
+  if (typeof value !== "object" || value === null || !("id" in value) || !("name" in value)) return false;
+  return typeof value.id === "string" && typeof value.name === "string" &&
+    (!("unreadCount" in value) || typeof value.unreadCount === "number") &&
+    (!("isPrivate" in value) || typeof value.isPrivate === "boolean") &&
+    (!("isGeneral" in value) || typeof value.isGeneral === "boolean");
+}
 
 type ConversationActivity = {
   channelId: string;
@@ -52,9 +61,16 @@ export default function ChatSidebar({
   const { currentWorkspace, can } = useWorkspace();
   const workspaceId = currentWorkspace?.id ?? null;
   const [users, setUsers] = useState<(ChatMember & { dmChannelId?: string; unreadCount?: number; lastMessageAt?: string | null })[]>([]);
+  const [usersWorkspaceId, setUsersWorkspaceId] = useState<number | null>(null);
   const [teams, setTeams] = useState<{ id: number; name: string }[]>([]);
+  const [teamsWorkspaceId, setTeamsWorkspaceId] = useState<number | null>(null);
   const [currentUserId, setCurrentUserId] = useState<number | null>(null);
   const [channelsList, setChannelsList] = useState<ChatChannel[]>([]);
+  const [channelsWorkspaceId, setChannelsWorkspaceId] = useState<number | null>(null);
+  const [channelLoadError, setChannelLoadError] = useState<string | null>(null);
+  const [channelErrorWorkspaceId, setChannelErrorWorkspaceId] = useState<number | null>(null);
+  const channelsRequestId = useRef(0);
+  const channelsController = useRef<AbortController | null>(null);
   const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
   const [pendingInvitations, setPendingInvitations] = useState<{ channelId: string; channelName: string; workspaceId: number; inviterName?: string }[]>([]);
   const [actionLoading, setActionLoading] = useState<string | null>(null);
@@ -74,14 +90,19 @@ export default function ChatSidebar({
   useEffect(() => {
     const onRead = (e: Event) => {
       const channelId = (e as CustomEvent<{ channelId: string }>).detail?.channelId;
-      if (channelId) setUnread((prev) => (prev[channelId] ? { ...prev, [channelId]: 0 } : prev));
+      const activeWorkspaceId = selectionRef.current.workspaceId;
+      const key = channelId ? unreadKey(channelId.startsWith("dm-") ? null : activeWorkspaceId, channelId) : null;
+      if (key) setUnread((prev) => (prev[key] ? { ...prev, [key]: 0 } : prev));
     };
     window.addEventListener("conversation-read", onRead);
     return () => window.removeEventListener("conversation-read", onRead);
   }, []);
 
   // Total unread in the browser tab title while chat is open.
-  const totalUnread = Object.values(unread).reduce((sum, n) => sum + n, 0);
+  const unreadPrefix = `${workspaceId ?? "none"}:`;
+  const totalUnread = Object.entries(unread)
+    .filter(([key]) => key.startsWith(unreadPrefix) || key.startsWith("none:"))
+    .reduce((sum, [, count]) => sum + count, 0);
   useEffect(() => {
     const base = document.title.replace(/^\(\d+\+?\) /, "");
     document.title = totalUnread > 0 ? `(${totalUnread > 99 ? "99+" : totalUnread}) ${base}` : base;
@@ -92,6 +113,10 @@ export default function ChatSidebar({
 
   const canCreateChannels = can("channels:create");
   const canManageTeams = can("teams:manage");
+  const visibleUsers = usersWorkspaceId === workspaceId ? users : [];
+  const visibleTeams = teamsWorkspaceId === workspaceId ? teams : [];
+  const visibleChannels = channelsWorkspaceId === workspaceId ? channelsList : [];
+  const visibleChannelError = channelErrorWorkspaceId === workspaceId ? channelLoadError : null;
 
   useEffect(() => {
     const token = getAuthToken();
@@ -115,7 +140,8 @@ export default function ChatSidebar({
       if (!activity.isDirect && activity.workspaceId !== ws) return;
       const isOpen = visible && activity.channelId === (dm ?? channel);
       if (isOpen && document.visibilityState === "visible") return;
-      setUnread((prev) => ({ ...prev, [activity.channelId]: (prev[activity.channelId] ?? 0) + 1 }));
+      const key = unreadKey(activity.isDirect ? null : ws, activity.channelId);
+      setUnread((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
     });
 
     return () => {
@@ -134,25 +160,41 @@ export default function ChatSidebar({
 
   const fetchChannels = useCallback(async () => {
     if (!workspaceId) return;
-    return fetch(`${API_URL}/chat/channels`, { headers: getAuthHeaders() })
-      .then(async (res) => {
-        if (!res.ok) return;
-        const data: ChatChannel[] = await res.json();
-        if (!Array.isArray(data)) return;
-        setChannelsList(data);
-        setUnread((prev) => ({
-          ...prev,
-          ...Object.fromEntries(data.map((c: { id: string; unreadCount?: number }) => [c.id, c.unreadCount ?? 0])),
-        }));
-        // A channel the user can no longer see (left, removed, deleted) falls back to #general.
-        const { selectedChannelId: current, selectedDMId: dm, onSelectChannel: select } = selectionRef.current;
-        if (!dm && current && data.length > 0 && !data.some((c) => c.id === current)) {
-          select((data.find((c) => c.isGeneral) ?? data[0]).id);
-        }
-      })
-      .catch((err) => {
-        console.error(err);
+    const requestWorkspaceId = workspaceId;
+    const requestId = ++channelsRequestId.current;
+    channelsController.current?.abort();
+    const controller = new AbortController();
+    channelsController.current = controller;
+    try {
+      const res = await fetch(`${API_URL}/chat/channels`, { headers: getAuthHeaders(), signal: controller.signal });
+      if (!res.ok) throw new Error(await readApiError(res, "Channels could not be loaded."));
+      const data: unknown = await res.json();
+      if (!Array.isArray(data)) {
+        throw new Error("Channels returned an invalid response.");
+      }
+      const channelData = data.map((value: unknown) => {
+        if (!isChatChannel(value)) throw new Error("Channels returned an invalid response.");
+        return value;
       });
+      if (requestId !== channelsRequestId.current || selectionRef.current.workspaceId !== requestWorkspaceId) return;
+      setChannelsList(channelData);
+      setChannelsWorkspaceId(requestWorkspaceId);
+      setChannelLoadError(null);
+      setChannelErrorWorkspaceId(null);
+      setUnread((prev) => ({
+        ...prev,
+              ...Object.fromEntries(channelData.map((channel) => [unreadKey(channel.id.startsWith("dm-") ? null : requestWorkspaceId, channel.id), channel.unreadCount ?? 0])),
+      }));
+      // A channel the user can no longer see (left, removed, deleted) falls back to #general.
+      const { selectedChannelId: current, selectedDMId: dm, onSelectChannel: select } = selectionRef.current;
+      if (!dm && current && channelData.length > 0 && !channelData.some((channel) => channel.id === current)) {
+        select((channelData.find((channel) => channel.isGeneral) ?? channelData[0]).id);
+      }
+    } catch (error) {
+      if (controller.signal.aborted || requestId !== channelsRequestId.current || selectionRef.current.workspaceId !== requestWorkspaceId) return;
+      setChannelLoadError(error instanceof Error && error.message ? error.message : "Channels could not be loaded.");
+      setChannelErrorWorkspaceId(requestWorkspaceId);
+    }
   }, [workspaceId]);
 
   const fetchInvitations = useCallback(() => {
@@ -192,23 +234,27 @@ export default function ChatSidebar({
 
   // Everything in the sidebar belongs to the current workspace.
   useEffect(() => {
-    fetchChannels();
-    fetchInvitations();
-
-    if (!workspaceId) return;
     let cancelled = false;
+    queueMicrotask(() => {
+      if (cancelled) return;
+      void fetchChannels();
+      void fetchInvitations();
+    });
+
+    if (!workspaceId) return () => { cancelled = true; };
     fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders() })
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => {
         if (cancelled) return;
         const list = Array.isArray(data) ? data : [];
         setUsers(list);
+        setUsersWorkspaceId(workspaceId);
         setUnread((prev) => ({
           ...prev,
           ...Object.fromEntries(
             list
               .filter((u: { dmChannelId?: string | null }) => u.dmChannelId)
-              .map((u: { dmChannelId: string; unreadCount?: number }) => [u.dmChannelId, u.unreadCount ?? 0]),
+              .map((u: { dmChannelId: string; unreadCount?: number }) => [unreadKey(null, u.dmChannelId), u.unreadCount ?? 0]),
           ),
         }));
       })
@@ -217,19 +263,24 @@ export default function ChatSidebar({
     fetch(`${API_URL}/teams`, { headers: getAuthHeaders() })
       .then((res) => (res.ok ? res.json() : []))
       .then((data) => {
-        if (!cancelled) setTeams(Array.isArray(data) ? data : []);
+        if (!cancelled) {
+          setTeams(Array.isArray(data) ? data : []);
+          setTeamsWorkspaceId(workspaceId);
+        }
       })
       .catch(console.error);
 
     const timer = setInterval(fetchInvitations, 15000);
     return () => {
       cancelled = true;
+      channelsController.current?.abort();
       clearInterval(timer);
     };
   }, [workspaceId, fetchChannels, fetchInvitations]);
 
   const handleChannelCreated = (newChannel: ChatChannel) => {
     setChannelsList(prev => [newChannel, ...prev.filter(c => c.id !== newChannel.id)]);
+    setChannelsWorkspaceId(workspaceId);
     onSelectChannel(newChannel.id);
     onSelectDM(null);
   };
@@ -268,7 +319,7 @@ export default function ChatSidebar({
     Boolean(selectedDMId) && (selectedDMId === getCanonicalDMId(targetUserId) || selectedDMId === `dm-${targetUserId}`);
 
   // People you talked to most recently come first.
-  const otherUsers = users
+  const otherUsers = visibleUsers
     .filter(u => !currentUserId || u.id !== currentUserId)
     .sort((a, b) => (b.lastMessageAt ?? "").localeCompare(a.lastMessageAt ?? "") || (a.name ?? "").localeCompare(b.name ?? ""));
   const workspaceInvitations = pendingInvitations.filter(inv => !workspaceId || inv.workspaceId === workspaceId);
@@ -417,8 +468,16 @@ export default function ChatSidebar({
               </button>
             )}
           </div>
+          {visibleChannelError && (
+            <div role="alert" className="mx-2 mb-2 rounded-lg border border-rose-200 bg-rose-50 p-2 text-[11px] text-rose-800">
+              <p>{visibleChannelError}</p>
+              <button onClick={() => void fetchChannels()} className="mt-1 rounded px-2 py-1 font-bold underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-rose-700">
+                Retry channel list
+              </button>
+            </div>
+          )}
           <div className="space-y-[1px] max-h-52 overflow-y-auto">
-            {channelsList.map((c) => {
+            {visibleChannels.map((c) => {
               const isActive = selectedChannelId === c.id && !selectedDMId;
               const isOpen = isActive && conversationVisible;
               const ChannelIcon = c.isPrivate ? Lock : Hash;
@@ -441,9 +500,9 @@ export default function ChatSidebar({
                       strokeWidth={isActive ? 2.5 : 2}
                       className={isActive ? "text-[#2563EB] shrink-0" : "text-gray-400 shrink-0"}
                     />
-                    <span className={`truncate ${!isOpen && unread[c.id] ? "font-extrabold text-gray-900" : ""}`}>{cleanChannelName(c.name)}</span>
+                    <span className={`truncate ${!isOpen && unread[unreadKey(c.id.startsWith("dm-") ? null : workspaceId, c.id)] ? "font-extrabold text-gray-900" : ""}`}>{cleanChannelName(c.name)}</span>
                   </span>
-                  {!isOpen && <UnreadBadge count={unread[c.id] ?? 0} />}
+                  {!isOpen && <UnreadBadge count={unread[unreadKey(c.id.startsWith("dm-") ? null : workspaceId, c.id)] ?? 0} />}
                 </button>
               );
             })}
@@ -493,7 +552,7 @@ export default function ChatSidebar({
                     </span>
                     <span className={`truncate ${!isOpen && unread[dmId] ? "font-extrabold text-gray-900" : ""}`}>{u.name}</span>
                   </span>
-                  {!isOpen && <UnreadBadge count={unread[dmId] ?? 0} />}
+                  {!isOpen && <UnreadBadge count={unread[unreadKey(null, dmId)] ?? 0} />}
                 </button>
               );
             })}
@@ -521,8 +580,8 @@ export default function ChatSidebar({
             )}
           </div>
           <div className="space-y-[1px] pb-0.5">
-            {teams.length > 0 ? (
-              teams.map((team) => (
+            {visibleTeams.length > 0 ? (
+              visibleTeams.map((team) => (
                 <Link
                   key={team.id}
                   href="/teams"
@@ -544,6 +603,7 @@ export default function ChatSidebar({
       </div>
 
       <CreateChannelModal
+        key={workspaceId ?? "no-workspace"}
         isOpen={isCreateModalOpen}
         onClose={() => setIsCreateModalOpen(false)}
         onChannelCreated={handleChannelCreated}

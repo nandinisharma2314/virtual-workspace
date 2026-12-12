@@ -493,7 +493,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                 )}
               </div>
               {info?.description && (
-                <p className="text-[11.5px] font-medium text-gray-400 mt-0.5 leading-snug break-words pr-2">
+                <p className="text-[11.5px] font-medium text-gray-600 mt-0.5 leading-snug break-words pr-2">
                   {info.description}
                 </p>
               )}
@@ -625,7 +625,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                   ? "bg-cover bg-center"
                   : isGradientBg
                   ? `bg-gradient-to-br ${panelBg}`
-                  : "bg-gray-100 flex items-center justify-center text-[9px] font-bold text-gray-400"
+                  : "bg-gray-100 flex items-center justify-center text-[9px] font-bold text-gray-700"
               }`}
               style={isPhotoBg ? { backgroundImage: `url('${panelBg}')` } : {}}
             >
@@ -637,16 +637,16 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                   (panelTemplateId && dynamicTemplates.find((t) => t.id === panelTemplateId)?.name) ||
                   (isGradientBg ? "Gradient Theme" : "Clean Light (Default)")}
               </div>
-              <div className="text-[10px] text-gray-400 truncate font-medium">
+              <div className="text-[10px] text-gray-600 truncate font-medium">
                 {dynamicBackgrounds.find((b) => b.image === panelBg)?.desc || (isGradientBg ? "Custom gradient" : "Clean white background")}
               </div>
             </div>
           </div>
 
           <div>
-            <div className="text-[10px] font-black uppercase tracking-wider text-gray-400 mb-1.5 flex items-center justify-between">
+            <div className="text-[10px] font-black uppercase tracking-wider text-gray-600 mb-1.5 flex items-center justify-between">
               <span>Quick Wallpapers</span>
-              <span className="text-gray-400 font-normal">{dynamicBackgrounds.length} backgrounds</span>
+              <span className="text-gray-600 font-normal">{dynamicBackgrounds.length} backgrounds</span>
             </div>
             <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
               {dynamicBackgrounds.map((bg) => {
@@ -952,7 +952,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                     </div>
                   </li>
                 )) : (
-                  <div className="text-[12px] text-gray-500 text-center py-2">No tasks for this channel</div>
+                  <li className="list-none text-[12px] text-gray-600 text-center py-2">No tasks for this channel</li>
                 )}
               </ul>
             </div>
@@ -1009,7 +1009,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                 </li>
               ))
             ) : (
-              <div className="text-[12px] text-gray-400 py-1">No files shared yet</div>
+              <li className="list-none text-[12px] text-gray-600 py-1">No files shared yet</li>
             )}
           </ul>
         </div>

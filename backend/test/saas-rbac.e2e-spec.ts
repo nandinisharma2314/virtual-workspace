@@ -602,6 +602,31 @@ describe('Multi-tenant isolation (e2e)', () => {
         .set(auth(bob))
         .send({ taskIds: [responseObject(aliceTask.body).id] })
         .expect(400);
+      const bobTask = await api()
+        .post('/tasks')
+        .set(inWs(bob))
+        .send({ title: 'Move between sprint and backlog' })
+        .expect(201);
+      const bobTaskId = responseId(responseObject(bobTask.body).id);
+      await api()
+        .post(`/sprints/${responseId(responseObject(sprint.body).id)}/tasks`)
+        .set(inWs(bob))
+        .send({ taskIds: [bobTaskId] })
+        .expect(201);
+      await api()
+        .post('/sprints/backlog/tasks')
+        .set(inWs(bob))
+        .send({ taskIds: [bobTaskId] })
+        .expect(201);
+      const backlog = await api()
+        .get('/sprints/backlog')
+        .set(inWs(bob))
+        .expect(200);
+      expect(
+        responseObjects(backlog.body).some(
+          (task) => Number(task.id) === bobTaskId,
+        ),
+      ).toBe(true);
       const started = await api()
         .post(`/sprints/${responseId(responseObject(sprint.body).id)}/start`)
         .set(auth(bob))

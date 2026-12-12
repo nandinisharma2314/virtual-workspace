@@ -181,19 +181,43 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
       }
     };
 
+    const isDeviceError = (error: unknown) =>
+      error instanceof Error &&
+      ['NotFoundError', 'NotReadableError', 'OverconstrainedError'].includes(error.name);
+
     const getMedia = async () => {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setIsVideoOff(true);
+        setIsMuted(true);
+        toast.info('Camera and microphone are unavailable. Joined in listen-only mode.');
+        return new MediaStream();
+      }
       try {
         return await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
       } catch (error) {
-        const err = error instanceof Error ? error : undefined;
-        // No camera (or it is busy): join with the microphone only.
-        if (err?.name === 'NotFoundError' || err?.name === 'NotReadableError' || err?.name === 'OverconstrainedError') {
-          const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
-          setIsVideoOff(true);
-          return audioOnly;
-        }
-        throw err;
+        if (!isDeviceError(error)) throw error;
       }
+      // No camera (or it is busy): try microphone only.
+      try {
+        const audioOnly = await navigator.mediaDevices.getUserMedia({ audio: true });
+        setIsVideoOff(true);
+        return audioOnly;
+      } catch (error) {
+        if (!isDeviceError(error)) throw error;
+      }
+      // No microphone: try camera only.
+      try {
+        const videoOnly = await navigator.mediaDevices.getUserMedia({ video: true });
+        setIsMuted(true);
+        return videoOnly;
+      } catch (error) {
+        if (!isDeviceError(error)) throw error;
+      }
+      // Neither camera nor microphone found: join in listen-only mode.
+      setIsVideoOff(true);
+      setIsMuted(true);
+      toast.info('No camera or microphone found. Joined in listen-only mode.');
+      return new MediaStream();
     };
 
     const joinCall = async () => {
@@ -242,6 +266,11 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
             title: 'Permission denied',
             message: 'Camera and microphone access were denied. Allow them in your browser settings to join the call.',
           });
+        } else if (isDeviceError(err)) {
+          setCallError({
+            title: 'No media device found',
+            message: 'No working camera or microphone was found on this device.',
+          });
         } else {
           console.error("Error starting the call", err);
           setCallError({ title: "Couldn't start the call", message: err?.message || 'Please try again.' });
@@ -259,6 +288,12 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
         // A participant who (re)joins gets a fresh connection.
         const pc = createPeerConnection(peerId);
         if (!pc) return;
+        if (!pc.getSenders().some(s => s.track?.kind === 'audio')) {
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+        }
+        if (!pc.getSenders().some(s => s.track?.kind === 'video')) {
+          pc.addTransceiver('video', { direction: 'recvonly' });
+        }
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         socket.emit('webrtc_offer', { channelId, offer, targetId: peerId, senderName: '' });
@@ -396,12 +431,15 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
   }, [socket, channelId, currentUserId, createPeerConnection, closePeer, flushCandidates, rememberName]);
 
   const toggleMute = () => {
-    if (localStreamRef.current) {
-      localStreamRef.current.getAudioTracks().forEach(track => {
-        track.enabled = isMuted;
-      });
-      setIsMuted(!isMuted);
+    const tracks = localStreamRef.current?.getAudioTracks() ?? [];
+    if (tracks.length === 0) {
+      toast.info('No microphone is available.');
+      return;
     }
+    tracks.forEach(track => {
+      track.enabled = isMuted;
+    });
+    setIsMuted(!isMuted);
   };
 
   const toggleVideo = () => {

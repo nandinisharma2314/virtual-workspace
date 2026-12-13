@@ -4,7 +4,6 @@ import React, { useState } from "react";
 import {
   X,
   Check,
-  Sparkles,
   Image as ImageIcon,
   Palette,
   Layout,
@@ -100,7 +99,7 @@ function ChatWallpaperModalBody({
         <div className="shrink-0 px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-[#FAFBFC]">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shadow-xs border border-indigo-100">
-              <Sparkles size={16} strokeWidth={2.4} />
+              <Palette size={16} strokeWidth={2.4} />
             </div>
             <div>
               <h2 className="text-[15px] font-black tracking-tight text-gray-900 flex items-center gap-1.5">
@@ -437,7 +436,7 @@ function ChatWallpaperModalBody({
                         <span>•</span>
                         <span>10:42 AM</span>
                       </div>
-                      Hey team, the new workflow templates look awesome! 🚀
+                      Hey team, the new workflow templates look great!
                     </div>
                   </div>
 

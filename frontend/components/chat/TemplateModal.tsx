@@ -5,7 +5,7 @@ import {
   List as ListIcon,
   RefreshCw,
   Search,
-  Sparkles,
+  Layers,
   ArrowLeft,
   ArrowRight,
   Home,
@@ -455,7 +455,7 @@ export default function TemplateModal({
                                     }}
                                     className="px-3 py-1 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs transition-all shadow-xs active:scale-95 flex items-center gap-1 cursor-pointer"
                                   >
-                                    <Sparkles size={11} />
+                                    <Layers size={11} />
                                     <span>Apply</span>
                                   </button>
                                 </div>
@@ -509,7 +509,7 @@ export default function TemplateModal({
                     }}
                     className="px-4 py-2 rounded-xl font-extrabold text-indigo-700 bg-white hover:bg-gray-50 shadow-md transition-all text-xs flex items-center gap-1.5 cursor-pointer active:scale-95"
                   >
-                    <Sparkles size={13} className="text-indigo-600" />
+                    <Layers size={13} className="text-indigo-600" />
                     <span>Apply Template (Full Board)</span>
                   </button>
                 </div>
@@ -603,7 +603,7 @@ export default function TemplateModal({
                 <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-100 flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
                     <div className="text-xs font-bold text-indigo-900 uppercase tracking-wide flex items-center gap-1.5">
-                      <Sparkles size={14} className="text-indigo-600" />
+                      <Layers size={14} className="text-indigo-600" />
                       Applying this template includes:
                     </div>
                     <div className="flex flex-wrap gap-2 pt-1 text-xs">
@@ -655,7 +655,7 @@ export default function TemplateModal({
                       }}
                       className="px-6 py-2 rounded-xl font-bold text-white bg-indigo-600 hover:bg-indigo-700 shadow-md hover:shadow-indigo-500/20 transition-all text-xs flex items-center gap-1.5 active:scale-95 cursor-pointer"
                     >
-                      <Sparkles size={13} />
+                      <Layers size={13} />
                       <span>Apply Template (Full Board)</span>
                     </button>
                   </div>

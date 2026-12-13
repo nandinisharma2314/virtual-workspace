@@ -75,7 +75,7 @@ export default async function Home() {
           <div className="mb-3 flex items-center justify-between gap-3.5 shrink-0">
             <div className="flex items-baseline gap-2">
               <h1 className="text-lg font-bold tracking-tight text-gray-900 leading-none">
-                {greetingFor(tzOffset)}, {firstName}! 👋
+                {greetingFor(tzOffset)}, {firstName}!
               </h1>
               <span className="text-xs text-gray-500 hidden sm:inline-block">
                 Here&apos;s what&apos;s happening with your team today.

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useTemplateStorageKey } from './templateStorage';
-import { Play, Plus, AlertCircle, Send, Clock, User, ShieldAlert, Sparkles, X } from 'lucide-react';
+import { Play, Plus, AlertCircle, Send, Clock, User, ShieldAlert, MessageSquarePlus, X } from 'lucide-react';
 import type { ChannelTemplate, TemplateTaskDraft } from '@/lib/templateConfig';
 
 interface FeedbackIntakeTabProps {
@@ -227,7 +227,7 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
             <X size={18} />
           </button>
           <div className="flex items-center gap-2 mb-4 text-blue-600">
-            <Sparkles size={20} />
+            <MessageSquarePlus size={20} />
             <h3 className="text-lg font-extrabold text-gray-900">Submit New Feedback</h3>
           </div>
           <form onSubmit={handleSubmitFeedback} className="space-y-4 text-xs">

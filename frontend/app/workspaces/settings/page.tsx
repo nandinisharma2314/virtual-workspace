@@ -17,7 +17,7 @@ import {
   X,
   Search,
   Lock,
-  Sparkles,
+  Layers,
   UserCheck,
   Building,
   Copy,
@@ -1683,7 +1683,7 @@ export default function WorkspaceSettingsPage() {
               {canManageRoles && !editingRole?.isSystem && (
                 <div className="rounded-2xl bg-indigo-50/50 border border-indigo-100/70 p-3.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
-                    <Sparkles size={14} className="text-indigo-600" />
+                    <Layers size={14} className="text-indigo-600" />
                     <span>Quick Templates:</span>
                   </span>
                   <div className="flex flex-wrap items-center gap-1.5">

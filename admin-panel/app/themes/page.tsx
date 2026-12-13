@@ -4,7 +4,7 @@ import React, { useCallback, useState, useEffect, useRef } from "react";
 import AdminTopbar from "@/components/AdminTopbar";
 import { AdminSessionChangedError, adminFetch, adminGet, appAssetUrl, readApiError, type ApiResult } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
-import { Palette, Image as ImageIcon, Plus, Trash2, RefreshCw, Sparkles, X, Loader2 } from "lucide-react";
+import { Palette, Image as ImageIcon, Plus, Trash2, RefreshCw, X, Loader2 } from "lucide-react";
 
 type Wallpaper = { id: string; name: string; image: string; desc?: string; category?: string };
 type GradientTheme = { id: string; name: string; gradient: string; category?: string };
@@ -267,7 +267,7 @@ export default function AdminThemesPage() {
                   </span>
                   <div className="flex items-center gap-2">
                     <div className="w-6 h-6 rounded-full bg-white/20 backdrop-blur-xs flex items-center justify-center">
-                      <Sparkles size={12} />
+                      <Palette size={12} />
                     </div>
                     <span className="text-xs font-black drop-shadow-xs">{th.name}</span>
                   </div>

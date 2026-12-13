@@ -137,10 +137,8 @@ function UpNextIllustration() {
       </div>
 
       {/* Paper Airplane */}
-      <div className="absolute top-2.5 right-2 text-indigo-500 transform -rotate-12">
-        <svg width="34" height="34" viewBox="0 0 24 24" fill="currentColor" className="opacity-90">
-          <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-        </svg>
+      <div className="absolute top-2.5 right-2 text-indigo-500 transform -rotate-12 opacity-90">
+        <Send size={28} strokeWidth={2} />
       </div>
 
       {/* Checklist / Task Card */}

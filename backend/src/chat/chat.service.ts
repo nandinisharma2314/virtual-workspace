@@ -13,6 +13,8 @@ import {
   channelMembers,
   chatReadStates,
   workspaceMembers,
+  workspaces,
+  workspaceRoles,
   tasks,
   meetings,
   meetingAttendees,
@@ -31,6 +33,7 @@ import {
 } from '../workspaces/workspace-access.js';
 import {
   CreateChannelDto,
+  CreatePersonalGroupDto,
   MAX_MESSAGE_LENGTH,
   UpdateChannelDto,
 } from './dto/chat.dto.js';
@@ -116,29 +119,98 @@ export class ChatService {
     return [a, b];
   }
 
-  /** People can message each other directly only when they share an active workspace. */
-  private async shareWorkspace(userA: number, userB: number): Promise<boolean> {
-    const otherWorkspaces = this.dbService.db
-      .select({ id: workspaceMembers.workspaceId })
+  private async resolveSharedWorkspaceId(
+    userA: number,
+    userB: number,
+    preferredWorkspaceId?: number,
+  ): Promise<number | null> {
+    const [membershipsA, membershipsB, ownedA, ownedB] = await Promise.all([
+      this.dbService.db
+        .select({ id: workspaceMembers.workspaceId })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.userId, userA),
+            eq(workspaceMembers.status, 'active'),
+          ),
+        ),
+      this.dbService.db
+        .select({ id: workspaceMembers.workspaceId })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.userId, userB),
+            eq(workspaceMembers.status, 'active'),
+          ),
+        ),
+      this.dbService.db
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.ownerId, userA)),
+      this.dbService.db
+        .select({ id: workspaces.id })
+        .from(workspaces)
+        .where(eq(workspaces.ownerId, userB)),
+    ]);
+
+    const setA = new Set([
+      ...membershipsA.map((r) => r.id),
+      ...ownedA.map((r) => r.id),
+    ]);
+    const shared = [...membershipsB, ...ownedB]
+      .map((r) => r.id)
+      .filter((id) => setA.has(id));
+    if (shared.length === 0) return null;
+    if (preferredWorkspaceId && shared.includes(preferredWorkspaceId)) {
+      return preferredWorkspaceId;
+    }
+    return shared[0];
+  }
+
+  private async getWorkspaceRoleLabels(
+    workspaceId: number,
+    userIds?: number[],
+  ): Promise<Map<number, string>> {
+    const [ws] = await this.dbService.db
+      .select({ ownerId: workspaces.ownerId })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .limit(1);
+
+    const rows = await this.dbService.db
+      .select({
+        userId: workspaceMembers.userId,
+        roleName: workspaceRoles.name,
+      })
       .from(workspaceMembers)
+      .leftJoin(workspaceRoles, eq(workspaceMembers.roleId, workspaceRoles.id))
       .where(
         and(
-          eq(workspaceMembers.userId, userB),
+          eq(workspaceMembers.workspaceId, workspaceId),
           eq(workspaceMembers.status, 'active'),
+          userIds && userIds.length > 0
+            ? inArray(workspaceMembers.userId, userIds)
+            : undefined,
         ),
       );
-    const rows = await this.dbService.db
-      .select({ id: workspaceMembers.workspaceId })
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.userId, userA),
-          eq(workspaceMembers.status, 'active'),
-          inArray(workspaceMembers.workspaceId, otherWorkspaces),
-        ),
-      )
-      .limit(1);
-    return rows.length > 0;
+
+    const map = new Map<number, string>();
+    if (ws?.ownerId) {
+      map.set(ws.ownerId, 'Admin');
+    }
+    for (const row of rows) {
+      const label =
+        row.userId === ws?.ownerId || row.roleName === 'Admin'
+          ? 'Admin'
+          : row.roleName || 'Member';
+      map.set(row.userId, label);
+    }
+    return map;
+  }
+
+  /** People can message each other directly only when they share an active workspace. */
+  private async shareWorkspace(userA: number, userB: number): Promise<boolean> {
+    return (await this.resolveSharedWorkspaceId(userA, userB)) !== null;
   }
 
   private async isAcceptedMember(channelId: string, userId: number) {
@@ -171,7 +243,7 @@ export class ChatService {
    * Who may read and manage a conversation:
    * - DMs: the two participants, if they share a workspace.
    * - Workspace channels: active workspace members only; #general is open to all of them,
-   *   other channels to their creator, accepted members and workspace admins.
+   *   and other channels/groups are strictly restricted to their creator and accepted members.
    */
   async getChannelAccess(
     channelId: string,
@@ -210,18 +282,26 @@ export class ChatService {
     if (!access) return NO_ACCESS;
 
     const isWorkspaceAdmin = hasPermission(access, 'workspace:manage');
+    const isTeamManager =
+      hasPermission(access, 'teams:manage') || isWorkspaceAdmin;
     const isGeneral = channel.id === generalChannelId(channel.workspaceId);
+    const isTeamChannel = channel.teamId !== null;
     const canRead =
       isGeneral ||
       isCreator ||
-      isWorkspaceAdmin ||
       (await this.isAcceptedMember(channel.id, userId));
 
     return {
       channel,
       workspaceId: channel.workspaceId,
       canRead,
-      canManage: canRead && (isCreator || isWorkspaceAdmin),
+      canManage:
+        canRead &&
+        (isGeneral
+          ? isWorkspaceAdmin
+          : isTeamChannel
+            ? isTeamManager
+            : isCreator),
     };
   }
 
@@ -570,13 +650,9 @@ export class ChatService {
 
   async getChannelsForUser(userId: number, workspaceId?: number) {
     if (!workspaceId) return [];
-    const access = await this.workspacesService.requireAccess(
-      userId,
-      workspaceId,
-    );
+    await this.workspacesService.requireAccess(userId, workspaceId);
     const generalId =
       await this.workspacesService.ensureGeneralChannelFor(workspaceId);
-    const isWorkspaceAdmin = hasPermission(access, 'workspace:manage');
 
     const myChannels = this.dbService.db
       .select({ id: channelMembers.channelId })
@@ -624,13 +700,11 @@ export class ChatService {
       .where(
         and(
           eq(channels.workspaceId, workspaceId),
-          isWorkspaceAdmin
-            ? undefined
-            : or(
-                eq(channels.id, generalId),
-                eq(channels.creatorId, userId),
-                inArray(channels.id, myChannels),
-              ),
+          or(
+            eq(channels.id, generalId),
+            eq(channels.creatorId, userId),
+            inArray(channels.id, myChannels),
+          ),
         ),
       )
       .orderBy(desc(channels.createdAt));
@@ -989,11 +1063,127 @@ export class ChatService {
       name: cleanName,
       description: dto.description?.trim() || '',
       creatorId,
+      teamId: null,
       bgGradient: gradient,
       isPrivate: true,
       isGeneral: false,
       membersCount: memberCount?.count ?? 1,
       failedInvites,
+    };
+  }
+
+  /**
+   * Lets any two (or more) workspace teammates in a personal chat create a private group
+   * by adding another teammate.
+   */
+  async createPersonalGroup(
+    creatorId: number,
+    workspaceId: number | undefined,
+    dto: CreatePersonalGroupDto,
+  ) {
+    if (!workspaceId) {
+      throw new BadRequestException(
+        'Workspace context (x-workspace-id header) is required',
+      );
+    }
+    await this.workspacesService.requireAccess(creatorId, workspaceId);
+
+    const uniqueOtherIds = Array.from(
+      new Set(dto.participantIds.filter((id) => id !== creatorId)),
+    );
+    if (uniqueOtherIds.length < 2) {
+      throw new BadRequestException(
+        'Select at least two teammates to create a group chat',
+      );
+    }
+
+    const allIds = [creatorId, ...uniqueOtherIds];
+    const [memberRows, [ws], userRows] = await Promise.all([
+      this.dbService.db
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.status, 'active'),
+            inArray(workspaceMembers.userId, allIds),
+          ),
+        ),
+      this.dbService.db
+        .select({ ownerId: workspaces.ownerId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId))
+        .limit(1),
+      this.dbService.db
+        .select({ id: users.id, name: users.name })
+        .from(users)
+        .where(inArray(users.id, allIds)),
+    ]);
+
+    const validMemberIds = new Set(memberRows.map((r) => r.userId));
+    if (ws?.ownerId) validMemberIds.add(ws.ownerId);
+    const invalidId = uniqueOtherIds.find((id) => !validMemberIds.has(id));
+    if (invalidId) {
+      throw new BadRequestException(
+        'All group members must belong to this workspace',
+      );
+    }
+
+    const nameMap = new Map(userRows.map((u) => [u.id, u.name]));
+    const providedName = dto.name ? cleanChannelName(dto.name) : '';
+    const autoName = allIds
+      .map((id) => (nameMap.get(id) || '').split(' ')[0])
+      .filter(Boolean)
+      .slice(0, 3)
+      .join(', ');
+    const finalName = (providedName || autoName || 'Group Chat').slice(0, 80);
+    const baseSlug =
+      finalName
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || 'group';
+
+    let channelId = `c-${baseSlug}-${Math.random().toString(36).substring(2, 8)}`;
+    for (let attempt = 0; ; attempt++) {
+      const inserted = await this.dbService.db
+        .insert(channels)
+        .values({
+          id: channelId,
+          name: finalName,
+          description: 'Personal group chat',
+          creatorId,
+          workspaceId,
+          teamId: null,
+          isPrivate: true,
+          isTemplate: false,
+        })
+        .onConflictDoNothing()
+        .returning({ id: channels.id });
+      if (inserted.length > 0) break;
+      if (attempt >= 5) {
+        throw new BadRequestException('Could not create the group chat');
+      }
+      channelId = `c-${baseSlug}-${Math.random().toString(36).substring(2, 8)}`;
+    }
+
+    for (const memberId of allIds) {
+      await this.addOrUpdateMembership(
+        channelId,
+        memberId,
+        'accepted',
+        creatorId,
+      );
+    }
+
+    return {
+      id: channelId,
+      name: finalName,
+      description: 'Personal group chat',
+      creatorId,
+      teamId: null,
+      isPrivate: true,
+      isGeneral: false,
+      membersCount: allIds.length,
     };
   }
 
@@ -1402,7 +1592,11 @@ export class ChatService {
     };
   }
 
-  async getChannelInfo(channelId: string, userId: number) {
+  async getChannelInfo(
+    channelId: string,
+    userId: number,
+    workspaceId?: number,
+  ) {
     const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
     const access = await this.requireChannelAccess(canonicalChannelId, userId);
 
@@ -1423,17 +1617,39 @@ export class ChatService {
         .where(inArray(users.id, participants));
 
       const otherUser = dmUsers.find((u) => u.id !== userId) || dmUsers[0];
+      const sharedWorkspaceId =
+        participants.length === 2
+          ? await this.resolveSharedWorkspaceId(
+              participants[0],
+              participants[1],
+              workspaceId,
+            )
+          : (workspaceId ?? null);
+      const roleLabels = sharedWorkspaceId
+        ? await this.getWorkspaceRoleLabels(sharedWorkspaceId, participants)
+        : new Map<number, string>();
+      const otherRole = otherUser
+        ? (roleLabels.get(otherUser.id) ?? otherUser.role ?? null)
+        : null;
+
       return {
         id: canonicalChannelId,
         name: otherUser ? `@${otherUser.name}` : canonicalChannelId,
         description: otherUser
           ? `Direct conversation with ${otherUser.name}`
           : 'Direct Message',
+        role: otherRole,
         creatorId: null,
+        teamId: null,
         avatar: otherUser?.avatar,
         status: otherUser?.status || 'Active',
         membersCount: dmUsers.length,
-        members: dmUsers.map((u) => this.memberSummary(u)),
+        members: dmUsers.map((u) =>
+          this.memberSummary({
+            ...u,
+            role: roleLabels.get(u.id) ?? u.role,
+          }),
+        ),
         pendingMembers: [],
         canManage: false,
         tasks: [],
@@ -1553,19 +1769,30 @@ export class ChatService {
       })
       .filter(Boolean);
 
+    const roleLabels = access.workspaceId
+      ? await this.getWorkspaceRoleLabels(access.workspaceId)
+      : new Map<number, string>();
+
     return {
       id: channel.id,
       name: cleanChannelName(channel.name),
       description: channel.description || '',
       creatorId: channel.creatorId,
+      teamId: channel.teamId ?? null,
       bgGradient: channel.bgGradient,
       isGeneral,
       canManage: access.canManage,
       members: Array.from(membersMap.values()).map((u) =>
-        this.memberSummary(u),
+        this.memberSummary({
+          ...u,
+          role: roleLabels.get(u.id) ?? u.role,
+        }),
       ),
       pendingMembers: pendingUsers.map((u) => ({
-        ...this.memberSummary(u),
+        ...this.memberSummary({
+          ...u,
+          role: roleLabels.get(u.id) ?? u.role,
+        }),
         invitedAt: u.invitedAt,
       })),
       tasks: mappedTasks,
@@ -1617,26 +1844,56 @@ export class ChatService {
     if (!workspaceId) return [];
     await this.workspacesService.requireAccess(userId, workspaceId);
 
-    const people = await this.dbService.db
-      .select({
-        id: users.id,
-        name: users.name,
-        email: users.email,
-        avatar: users.avatar,
-        status: users.status,
-        presence: users.presence,
-        role: users.role,
-        department: users.department,
-      })
-      .from(workspaceMembers)
-      .innerJoin(users, eq(workspaceMembers.userId, users.id))
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.status, 'active'),
-        ),
-      )
-      .orderBy(users.name);
+    const [memberRows, roleLabels, [ws]] = await Promise.all([
+      this.dbService.db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          avatar: users.avatar,
+          status: users.status,
+          presence: users.presence,
+          role: users.role,
+          department: users.department,
+        })
+        .from(workspaceMembers)
+        .innerJoin(users, eq(workspaceMembers.userId, users.id))
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.status, 'active'),
+          ),
+        )
+        .orderBy(users.name),
+      this.getWorkspaceRoleLabels(workspaceId),
+      this.dbService.db
+        .select({ ownerId: workspaces.ownerId })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspaceId))
+        .limit(1),
+    ]);
+
+    const people = [...memberRows];
+    if (ws?.ownerId && !people.some((p) => p.id === ws.ownerId)) {
+      const [ownerUser] = await this.dbService.db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          avatar: users.avatar,
+          status: users.status,
+          presence: users.presence,
+          role: users.role,
+          department: users.department,
+        })
+        .from(users)
+        .where(eq(users.id, ws.ownerId))
+        .limit(1);
+      if (ownerUser) {
+        people.push(ownerUser);
+        people.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      }
+    }
 
     const dmIdOf = (otherId: number) =>
       `dm-${Math.min(userId, otherId)}-${Math.max(userId, otherId)}`;
@@ -1663,6 +1920,7 @@ export class ChatService {
       const dmChannelId = p.id === userId ? null : dmIdOf(p.id);
       return {
         ...p,
+        role: roleLabels.get(p.id) ?? p.role ?? 'Member',
         dmChannelId,
         unreadCount: dmChannelId ? (unread.get(dmChannelId) ?? 0) : 0,
         lastMessageAt: dmChannelId ? (lastByDm.get(dmChannelId) ?? null) : null,

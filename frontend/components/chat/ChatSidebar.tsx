@@ -3,7 +3,7 @@
 import type { ChatChannel, ChatMember } from "@/lib/chatTypes";
 import Avatar from "@/components/Avatar";
 import Link from "next/link";
-import { Plus, SquarePen, Hash, Lock, Check, X, Mail, Search } from "lucide-react";
+import { Plus, SquarePen, Hash, Lock, Check, X, Mail, Search, Users } from "lucide-react";
 import { useEffect, useState, useCallback, useRef } from "react";
 import { useSearchParams } from "next/navigation";
 import CreateChannelModal from "./CreateChannelModal";
@@ -38,6 +38,7 @@ type ConversationActivity = {
   isDirect: boolean;
   isThreadReply: boolean;
   workspaceId: number | null;
+  createdAt?: string;
 };
 
 /** Small count shown next to a conversation with unread messages. */
@@ -79,6 +80,8 @@ export default function ChatSidebar({
   const [dmSearch, setDmSearch] = useState("");
   // Unread messages per conversation id (channel id or dm-<a>-<b>).
   const [unread, setUnread] = useState<Record<string, number>>({});
+  // Latest message timestamp per conversation id so active/unread chats bubble to the top.
+  const [lastActivity, setLastActivity] = useState<Record<string, string>>({});
 
   // The latest selection/callbacks, so that data loading doesn't restart on every selection.
   const selectionRef = useRef({ selectedChannelId, selectedDMId, onSelectChannel, workspaceId, conversationVisible });
@@ -86,7 +89,7 @@ export default function ChatSidebar({
     selectionRef.current = { selectedChannelId, selectedDMId, onSelectChannel, workspaceId, conversationVisible };
   }, [selectedChannelId, selectedDMId, onSelectChannel, workspaceId, conversationVisible]);
 
-  // The chat view reports conversations it has marked as read.
+  // The chat view reports conversations it has marked as read or just sent to.
   useEffect(() => {
     const onRead = (e: Event) => {
       const channelId = (e as CustomEvent<{ channelId: string }>).detail?.channelId;
@@ -94,8 +97,23 @@ export default function ChatSidebar({
       const key = channelId ? unreadKey(channelId.startsWith("dm-") ? null : activeWorkspaceId, channelId) : null;
       if (key) setUnread((prev) => (prev[key] ? { ...prev, [key]: 0 } : prev));
     };
+    const onLocalActivity = (e: Event) => {
+      const detail = (e as CustomEvent<{ channelId?: string; createdAt?: string }>).detail;
+      const channelId = detail?.channelId;
+      if (!channelId) return;
+      const activeWorkspaceId = selectionRef.current.workspaceId;
+      const key = unreadKey(channelId.startsWith("dm-") ? null : activeWorkspaceId, channelId);
+      setLastActivity((prev) => ({
+        ...prev,
+        [key]: detail?.createdAt || new Date().toISOString(),
+      }));
+    };
     window.addEventListener("conversation-read", onRead);
-    return () => window.removeEventListener("conversation-read", onRead);
+    window.addEventListener("conversation-activity-local", onLocalActivity);
+    return () => {
+      window.removeEventListener("conversation-read", onRead);
+      window.removeEventListener("conversation-activity-local", onLocalActivity);
+    };
   }, []);
 
   // Total unread in the browser tab title while chat is open.
@@ -133,14 +151,18 @@ export default function ChatSidebar({
       setPresenceMap((prev) => ({ ...prev, [userId]: status }));
     });
 
-    // New messages in conversations that aren't open here become unread.
+    // New messages in conversations that aren't open here become unread, and update recency.
     socket.on("conversation_activity", (activity: ConversationActivity) => {
       if (activity.isThreadReply) return;
       const { selectedChannelId: channel, selectedDMId: dm, workspaceId: ws, conversationVisible: visible } = selectionRef.current;
       if (!activity.isDirect && activity.workspaceId !== ws) return;
+      const key = unreadKey(activity.isDirect ? null : ws, activity.channelId);
+      setLastActivity((prev) => ({
+        ...prev,
+        [key]: activity.createdAt || new Date().toISOString(),
+      }));
       const isOpen = visible && activity.channelId === (dm ?? channel);
       if (isOpen && document.visibilityState === "visible") return;
-      const key = unreadKey(activity.isDirect ? null : ws, activity.channelId);
       setUnread((prev) => ({ ...prev, [key]: (prev[key] ?? 0) + 1 }));
     });
 
@@ -184,6 +206,17 @@ export default function ChatSidebar({
       setUnread((prev) => ({
         ...prev,
               ...Object.fromEntries(channelData.map((channel) => [unreadKey(channel.id.startsWith("dm-") ? null : requestWorkspaceId, channel.id), channel.unreadCount ?? 0])),
+      }));
+      setLastActivity((prev) => ({
+        ...prev,
+        ...Object.fromEntries(
+          channelData
+            .filter((channel) => (channel as ChatChannel & { latestMessage?: { createdAt?: string } }).latestMessage?.createdAt)
+            .map((channel) => [
+              unreadKey(channel.id.startsWith("dm-") ? null : requestWorkspaceId, channel.id),
+              (channel as ChatChannel & { latestMessage?: { createdAt?: string } }).latestMessage!.createdAt!,
+            ]),
+        ),
       }));
       // A channel the user can no longer see (left, removed, deleted) falls back to #general.
       const { selectedChannelId: current, selectedDMId: dm, onSelectChannel: select } = selectionRef.current;
@@ -257,6 +290,14 @@ export default function ChatSidebar({
               .map((u: { dmChannelId: string; unreadCount?: number }) => [unreadKey(null, u.dmChannelId), u.unreadCount ?? 0]),
           ),
         }));
+        setLastActivity((prev) => ({
+          ...prev,
+          ...Object.fromEntries(
+            list
+              .filter((u: { dmChannelId?: string | null; lastMessageAt?: string | null }) => u.dmChannelId && u.lastMessageAt)
+              .map((u: { dmChannelId: string; lastMessageAt: string }) => [unreadKey(null, u.dmChannelId), u.lastMessageAt]),
+          ),
+        }));
       })
       .catch(console.error);
 
@@ -318,10 +359,36 @@ export default function ChatSidebar({
   const isDMActive = (targetUserId: number) =>
     Boolean(selectedDMId) && (selectedDMId === getCanonicalDMId(targetUserId) || selectedDMId === `dm-${targetUserId}`);
 
-  // People you talked to most recently come first.
+  // Unread conversations come on top, followed by most recent activity, then alphabetical.
   const otherUsers = visibleUsers
     .filter(u => !currentUserId || u.id !== currentUserId)
-    .sort((a, b) => (b.lastMessageAt ?? "").localeCompare(a.lastMessageAt ?? "") || (a.name ?? "").localeCompare(b.name ?? ""));
+    .sort((a, b) => {
+      const dmA = getCanonicalDMId(a.id);
+      const dmB = getCanonicalDMId(b.id);
+      const unreadA = unread[unreadKey(null, dmA)] ?? 0;
+      const unreadB = unread[unreadKey(null, dmB)] ?? 0;
+      if ((unreadA > 0) !== (unreadB > 0)) return unreadA > 0 ? -1 : 1;
+      const timeA = lastActivity[unreadKey(null, dmA)] ?? a.lastMessageAt ?? "";
+      const timeB = lastActivity[unreadKey(null, dmB)] ?? b.lastMessageAt ?? "";
+      if (timeA !== timeB) return timeB.localeCompare(timeA);
+      if (unreadA !== unreadB) return unreadB - unreadA;
+      return (a.name ?? "").localeCompare(b.name ?? "");
+    });
+
+  const orderedChannels = [...visibleChannels].sort((a, b) => {
+    const keyA = unreadKey(a.id.startsWith("dm-") ? null : workspaceId, a.id);
+    const keyB = unreadKey(b.id.startsWith("dm-") ? null : workspaceId, b.id);
+    const unreadA = unread[keyA] ?? 0;
+    const unreadB = unread[keyB] ?? 0;
+    if ((unreadA > 0) !== (unreadB > 0)) return unreadA > 0 ? -1 : 1;
+    const genA = Boolean(a.isGeneral || (workspaceId && a.id === `c-general-ws-${workspaceId}`));
+    const genB = Boolean(b.isGeneral || (workspaceId && b.id === `c-general-ws-${workspaceId}`));
+    if (genA !== genB) return genA ? -1 : 1;
+    const timeA = lastActivity[keyA] ?? "";
+    const timeB = lastActivity[keyB] ?? "";
+    if (timeA !== timeB) return timeB.localeCompare(timeA);
+    return cleanChannelName(a.name).localeCompare(cleanChannelName(b.name));
+  });
   const workspaceInvitations = pendingInvitations.filter(inv => !workspaceId || inv.workspaceId === workspaceId);
   const dmCandidates = otherUsers.filter(u => {
     const q = dmSearch.trim().toLowerCase();
@@ -394,10 +461,17 @@ export default function ChatSidebar({
                   className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left hover:bg-gray-50"
                 >
                   <Avatar person={u.name?.split(" ")[0]?.toLowerCase()} name={u.name} avatar={u.avatar} size={22} />
-                  <span className="min-w-0">
-                    <span className="block truncate text-[12.5px] font-bold text-gray-900">{u.name}</span>
-                    <span className="block truncate text-[11px] text-gray-400">{u.email}</span>
-                  </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="flex items-center gap-1.5">
+                        <span className="truncate text-[12.5px] font-bold text-gray-900">{u.name}</span>
+                        {u.role && (
+                          <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-bold text-gray-600">
+                            {u.role}
+                          </span>
+                        )}
+                      </span>
+                      <span className="block truncate text-[11px] text-gray-400">{u.email}</span>
+                    </span>
                 </button>
               ))
             )}
@@ -477,10 +551,12 @@ export default function ChatSidebar({
             </div>
           )}
           <div className="space-y-[1px] max-h-52 overflow-y-auto">
-            {visibleChannels.map((c) => {
+            {orderedChannels.map((c) => {
               const isActive = selectedChannelId === c.id && !selectedDMId;
               const isOpen = isActive && conversationVisible;
-              const ChannelIcon = c.isPrivate ? Lock : Hash;
+              const isGeneral = Boolean(c.isGeneral || (workspaceId && c.id === `c-general-ws-${workspaceId}`));
+              const ChannelIcon = isGeneral ? Users : c.isPrivate ? Lock : Hash;
+              const displayName = isGeneral ? "Common Group" : cleanChannelName(c.name);
               return (
                 <button
                   key={c.id}
@@ -488,7 +564,7 @@ export default function ChatSidebar({
                     onSelectChannel(c.id);
                     onSelectDM(null);
                   }}
-                  className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1 text-[12.5px] font-semibold transition-all ${
+                  className={`flex w-full items-center justify-between rounded-xl px-2.5 py-1.5 text-[12.5px] font-semibold transition-all ${
                     isActive
                       ? "bg-blue-50/90 text-[#2563EB] font-extrabold shadow-2xs"
                       : "text-gray-700 hover:bg-gray-50/80 hover:text-gray-900"
@@ -496,11 +572,11 @@ export default function ChatSidebar({
                 >
                   <span className="flex items-center gap-2 truncate">
                     <ChannelIcon
-                      size={c.isPrivate ? 13 : 15}
+                      size={isGeneral ? 14 : c.isPrivate ? 13 : 15}
                       strokeWidth={isActive ? 2.5 : 2}
                       className={isActive ? "text-[#2563EB] shrink-0" : "text-gray-400 shrink-0"}
                     />
-                    <span className={`truncate ${!isOpen && unread[unreadKey(c.id.startsWith("dm-") ? null : workspaceId, c.id)] ? "font-extrabold text-gray-900" : ""}`}>{cleanChannelName(c.name)}</span>
+                    <span className={`truncate ${!isOpen && unread[unreadKey(c.id.startsWith("dm-") ? null : workspaceId, c.id)] ? "font-extrabold text-gray-900" : ""}`}>{displayName}</span>
                   </span>
                   {!isOpen && <UnreadBadge count={unread[unreadKey(c.id.startsWith("dm-") ? null : workspaceId, c.id)] ?? 0} />}
                 </button>
@@ -527,22 +603,26 @@ export default function ChatSidebar({
           <div className="space-y-[1px]">
             {otherUsers.map((u) => {
               const dmId = getCanonicalDMId(u.id);
+              const dmUnread = unread[unreadKey(null, dmId)] ?? 0;
               const isActive = isDMActive(u.id);
               const isOpen = isActive && conversationVisible;
+              const hasUnread = !isOpen && dmUnread > 0;
               const presence = presenceMap[u.id] || "offline";
               return (
                 <button
                   key={dmId}
                   onClick={() => onSelectDM(dmId)}
-                  className={`flex w-full items-center justify-between rounded-xl px-2 py-1 text-[12.5px] font-semibold transition-all ${
+                  className={`flex w-full items-center justify-between rounded-xl px-2 py-1.5 text-[12.5px] font-semibold transition-all ${
                     isActive
                       ? "bg-blue-50/90 text-[#2563EB] font-extrabold shadow-2xs"
-                      : "text-gray-700 hover:bg-gray-50/80 hover:text-gray-900"
+                      : hasUnread
+                        ? "bg-blue-50/50 text-gray-900 font-bold hover:bg-blue-50/80"
+                        : "text-gray-700 hover:bg-gray-50/80 hover:text-gray-900"
                   }`}
                 >
-                  <span className="flex items-center gap-2 truncate">
+                  <span className="flex items-center gap-2 min-w-0">
                     <span className="relative shrink-0">
-                      <Avatar person={u.name?.split(" ")[0]?.toLowerCase()} name={u.name} avatar={u.avatar} size={22} />
+                      <Avatar person={u.name?.split(" ")[0]?.toLowerCase()} name={u.name} avatar={u.avatar} size={24} />
                       <span
                         className={`absolute bottom-0 right-0 h-2 w-2 rounded-full ring-1 ring-white ${
                           presence === "online" ? "bg-emerald-500" : presence === "away" ? "bg-amber-500" : presence === "dnd" ? "bg-rose-500" : "bg-gray-300"
@@ -550,9 +630,16 @@ export default function ChatSidebar({
                         title={presence}
                       />
                     </span>
-                    <span className={`truncate ${!isOpen && unread[dmId] ? "font-extrabold text-gray-900" : ""}`}>{u.name}</span>
+                    <span className="min-w-0 text-left">
+                      <span className={`block truncate leading-tight ${hasUnread ? "font-extrabold text-gray-950" : ""}`}>{u.name}</span>
+                      {u.role && (
+                        <span className={`block truncate text-[10px] font-semibold leading-tight ${isActive ? "text-blue-600/80" : "text-gray-400"}`}>
+                          {u.role}
+                        </span>
+                      )}
+                    </span>
                   </span>
-                  {!isOpen && <UnreadBadge count={unread[unreadKey(null, dmId)] ?? 0} />}
+                  {!isOpen && <UnreadBadge count={dmUnread} />}
                 </button>
               );
             })}

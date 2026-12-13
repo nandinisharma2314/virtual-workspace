@@ -14,7 +14,6 @@ import {
   Plus,
   Trash2,
   Edit3,
-  Check,
   X,
   Search,
   Lock,
@@ -160,14 +159,22 @@ export default function WorkspaceSettingsPage() {
   const [isTransferring, setIsTransferring] = useState(false);
 
   // Member editing state
-  const [editingMemberId, setEditingMemberId] = useState<number | null>(null);
-  const [memberCustomLabelInput, setMemberCustomLabelInput] = useState("");
+  const [editingMember, setEditingMember] = useState<WorkspaceMember | null>(null);
+  const [editingMemberRoleId, setEditingMemberRoleId] = useState<number | "">("");
+  const [isUpdatingMemberRole, setIsUpdatingMemberRole] = useState(false);
+  const editMemberModalRef = useRef<HTMLDivElement>(null);
 
   const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
 
   useEffect(() => {
-    if (!isRoleModalOpen && !isInviteModalOpen) return;
-    const modal = (isInviteModalOpen ? inviteModalRef : roleModalRef).current;
+    if (!isRoleModalOpen && !isInviteModalOpen && !editingMember) return;
+    const modal = (
+      editingMember
+        ? editMemberModalRef
+        : isInviteModalOpen
+          ? inviteModalRef
+          : roleModalRef
+    ).current;
     if (!modal) return;
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusableElements = () => Array.from(
@@ -178,7 +185,8 @@ export default function WorkspaceSettingsPage() {
     const handleModalKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        if (isInviteModalOpen) setIsInviteModalOpen(false);
+        if (editingMember) setEditingMember(null);
+        else if (isInviteModalOpen) setIsInviteModalOpen(false);
         else setIsRoleModalOpen(false);
         return;
       }
@@ -200,7 +208,7 @@ export default function WorkspaceSettingsPage() {
       modal.removeEventListener("keydown", handleModalKeyDown);
       if (previouslyFocused?.isConnected) previouslyFocused.focus();
     };
-  }, [isInviteModalOpen, isRoleModalOpen]);
+  }, [isInviteModalOpen, isRoleModalOpen, editingMember]);
 
   const workspaceDataCurrent = loadedWorkspaceId === workspaceId;
   const workspaceRoles = useMemo(() => (workspaceDataCurrent ? roles : []), [workspaceDataCurrent, roles]);
@@ -292,7 +300,7 @@ export default function WorkspaceSettingsPage() {
     previousWorkspaceId.current = workspaceId;
     setMemberSearch("");
     setRoleFilter("all");
-    setEditingMemberId(null);
+    setEditingMember(null);
     setIsRoleModalOpen(false);
     setIsInviteModalOpen(false);
     setEditingRole(null);
@@ -468,54 +476,31 @@ export default function WorkspaceSettingsPage() {
   };
 
   // Update Member Role
-  const handleUpdateMemberRole = async (targetUserId: number, newRoleId: number) => {
-    if (!workspaceId) return;
+  const handleSaveMemberRole = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!workspaceId || !editingMember || !editingMemberRoleId) return;
+    setIsUpdatingMemberRole(true);
     try {
-      const res = await fetch(`${API_URL}/workspaces/${workspaceId}/members/${targetUserId}`, {
+      const res = await fetch(`${API_URL}/workspaces/${workspaceId}/members/${editingMember.userId}`, {
         method: "PATCH",
         headers: {
           "Content-Type": "application/json",
           ...getAuthHeaders(),
         },
-        body: JSON.stringify({ roleId: newRoleId }),
+        body: JSON.stringify({ roleId: Number(editingMemberRoleId) }),
       });
 
       if (res.ok) {
         toast.success("Member role updated!");
+        setEditingMember(null);
         loadWorkspaceData();
       } else {
-        const data = await res.json();
-        toast.error(data.message || "Failed to update member role");
+        toast.error(await readApiError(res, "Failed to update member role"));
       }
     } catch {
       toast.error("Error updating member role");
-    }
-  };
-
-  // Save Member Custom Label
-  const handleSaveMemberCustomLabel = async (targetUserId: number) => {
-    if (!workspaceId) return;
-    try {
-      const res = await fetch(`${API_URL}/workspaces/${workspaceId}/members/${targetUserId}`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          ...getAuthHeaders(),
-        },
-        // An empty title clears it.
-        body: JSON.stringify({ customRoleLabel: memberCustomLabelInput.trim() }),
-      });
-
-      if (res.ok) {
-        toast.success("Custom role label updated!");
-        setEditingMemberId(null);
-        loadWorkspaceData();
-      } else {
-        const data = await res.json();
-        toast.error(data.message || "Failed to update label");
-      }
-    } catch {
-      toast.error("Error updating custom label");
+    } finally {
+      setIsUpdatingMemberRole(false);
     }
   };
 
@@ -755,17 +740,58 @@ export default function WorkspaceSettingsPage() {
   // Only invitations that can still be used are listed.
   const pendingInvites = workspaceInvites.filter((inv) => inv.status === "pending" && new Date(inv.expiresAt) > new Date());
 
-  // Filtered members
+  // Filtered and hierarchy-sorted members
   const filteredMembers = useMemo(() => {
-    return workspaceMembers.filter((m) => {
-      const matchesSearch =
-        m.name?.toLowerCase().includes(memberSearch.toLowerCase()) ||
-        m.email?.toLowerCase().includes(memberSearch.toLowerCase()) ||
-        m.customRoleLabel?.toLowerCase().includes(memberSearch.toLowerCase());
-      const matchesRole = roleFilter === "all" || String(m.roleId) === roleFilter;
-      return matchesSearch && matchesRole;
+    const getRoleRank = (m: WorkspaceMember) => {
+      if (m.userId === currentWorkspace?.ownerId || m.roleName === "Admin") return 0;
+      if (m.roleName === "Manager") return 1;
+      if (m.roleName === "Team Lead") return 2;
+      if (m.roleName === "Normal Employee") return 4;
+      return 3;
+    };
+
+    return workspaceMembers
+      .filter((m) => {
+        const q = memberSearch.trim().toLowerCase();
+        const matchesSearch =
+          !q ||
+          m.name?.toLowerCase().includes(q) ||
+          m.email?.toLowerCase().includes(q) ||
+          m.roleName?.toLowerCase().includes(q);
+        const matchesRole = roleFilter === "all" || String(m.roleId) === roleFilter;
+        return matchesSearch && matchesRole;
+      })
+      .sort((a, b) => {
+        const rankDiff = getRoleRank(a) - getRoleRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        return (a.name || "").localeCompare(b.name || "");
+      });
+  }, [workspaceMembers, memberSearch, roleFilter, currentWorkspace?.ownerId]);
+
+  const roleCounts = useMemo(() => {
+    const counts = new Map<number, number>();
+    workspaceMembers.forEach((m) => {
+      if (m.roleId) {
+        counts.set(m.roleId, (counts.get(m.roleId) || 0) + 1);
+      }
     });
-  }, [workspaceMembers, memberSearch, roleFilter]);
+    return counts;
+  }, [workspaceMembers]);
+
+  const orderedFilterRoles = useMemo(() => {
+    const order = new Map<string, number>([
+      ["Admin", 0],
+      ["Manager", 1],
+      ["Team Lead", 2],
+      ["Normal Employee", 4],
+    ]);
+    return [...workspaceRoles].sort((a, b) => {
+      const rankA = order.get(a.name) ?? 3;
+      const rankB = order.get(b.name) ?? 3;
+      if (rankA !== rankB) return rankA - rankB;
+      return a.name.localeCompare(b.name);
+    });
+  }, [workspaceRoles]);
 
   // Dynamic Available Tabs based on permissions
   const availableTabs = useMemo(() => {
@@ -1046,11 +1072,78 @@ export default function WorkspaceSettingsPage() {
 
           {/* TAB 2: WORKSPACE MEMBERS */}
           {workspaceDataCurrent && activeTab === "members" && (
-            <div className="space-y-6">
-              {/* Filter & Action Bar */}
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
-                <div className="flex flex-1 items-center gap-3">
-                  <div className="relative flex-1 max-w-sm">
+            <div className="space-y-4">
+              {/* Directory Header, Role Filter Pills & Search */}
+              <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-2xs space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex items-center gap-2.5">
+                      <h2 className="text-base font-black text-gray-900 tracking-tight">
+                        Workspace Members
+                      </h2>
+                      <span className="rounded-full bg-indigo-50 border border-indigo-100 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-700">
+                        {workspaceMembers.length}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-500 font-medium mt-0.5">
+                      Organized by workspace hierarchy — Admins, Managers, Team Leads, and Employees.
+                    </p>
+                  </div>
+
+                  {canInvite && (
+                    <button
+                      onClick={handleOpenInviteModal}
+                      className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition-all cursor-pointer self-start sm:self-auto shrink-0"
+                    >
+                      <Mail size={15} />
+                      <span>Invite New Member</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-gray-100">
+                  {/* Role Quick Filter Pills */}
+                  <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter members by role">
+                    <button
+                      type="button"
+                      onClick={() => setRoleFilter("all")}
+                      className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+                        roleFilter === "all"
+                          ? "bg-gray-900 text-white shadow-2xs"
+                          : "bg-gray-100/80 text-gray-600 hover:bg-gray-200/70 hover:text-gray-900"
+                      }`}
+                    >
+                      <span>All</span>
+                      <span className={`text-[10px] font-extrabold ${roleFilter === "all" ? "text-gray-300" : "text-gray-400"}`}>
+                        {workspaceMembers.length}
+                      </span>
+                    </button>
+
+                    {orderedFilterRoles.map((r) => {
+                      const count = roleCounts.get(r.id) || 0;
+                      const isActive = roleFilter === String(r.id);
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => setRoleFilter(String(r.id))}
+                          className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer ${
+                            isActive
+                              ? "bg-indigo-600 text-white shadow-2xs"
+                              : "bg-gray-100/80 text-gray-600 hover:bg-gray-200/70 hover:text-gray-900"
+                          }`}
+                        >
+                          <span>{r.name}</span>
+                          <span className={`text-[10px] font-extrabold ${isActive ? "text-indigo-200" : "text-gray-400"}`}>
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  {/* Search */}
+                  <div className="relative w-full lg:w-64 shrink-0">
                     <Search
                       size={14}
                       className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400"
@@ -1058,209 +1151,197 @@ export default function WorkspaceSettingsPage() {
                     <input
                       type="text"
                       aria-label="Search members by name or email"
-                      placeholder="Search member by name or email..."
+                      placeholder="Search name or email..."
                       value={memberSearch}
                       onChange={(e) => setMemberSearch(e.target.value)}
-                      className="w-full rounded-xl border border-gray-200 bg-gray-50/50 py-2 pl-9 pr-4 text-xs font-medium text-gray-800 placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
+                      className="w-full rounded-xl border border-gray-200 bg-gray-50/50 py-2 pl-9 pr-8 text-xs font-medium text-gray-800 placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
                     />
+                    {memberSearch && (
+                      <button
+                        type="button"
+                        aria-label="Clear member search"
+                        onClick={() => setMemberSearch("")}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600 p-0.5 cursor-pointer"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </div>
-
-                  <select
-                    value={roleFilter}
-                    onChange={(e) => setRoleFilter(e.target.value)}
-                    aria-label="Filter members by role"
-                    className="rounded-xl border border-gray-200 bg-gray-50/50 px-3 py-2 text-xs font-semibold text-gray-700 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
-                  >
-                    <option value="all">All Roles</option>
-                    {workspaceRoles.map((r) => (
-                      <option key={r.id} value={String(r.id)}>
-                        {r.name}
-                      </option>
-                    ))}
-                  </select>
                 </div>
-
-                {canInvite && (
-                  <button
-                    onClick={handleOpenInviteModal}
-                    className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition-all cursor-pointer self-start md:self-auto"
-                  >
-                    <Mail size={15} />
-                    <span>Invite New Member</span>
-                  </button>
-                )}
               </div>
 
               {/* Members Table */}
-              <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xs">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="border-b border-gray-200 bg-gray-50/70 text-[11px] font-black uppercase tracking-wider text-gray-400">
-                      <th className="py-3 px-5">Member</th>
-                      <th className="py-3 px-5">Assigned Role</th>
-                      <th className="py-3 px-5">Custom Display Title</th>
-                      <th className="py-3 px-5">Status</th>
-                      <th className="py-3 px-5 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100 text-xs">
-                    {filteredMembers.map((m) => {
-                      // Owner, self, and higher/equal-tier roles cannot be modified by non-admins.
-                      const isOwnerRow = m.userId === currentWorkspace.ownerId;
-                      const isMe = m.userId === currentUserId;
-                      const targetIsAdmin = isOwnerRow || m.roleName === "Admin";
-                      const targetIsManager = m.roleName === "Manager";
-                      const canManageThisMember =
-                        !isOwnerRow &&
-                        !isMe &&
-                        (canManageAdminRole || (!targetIsAdmin && !targetIsManager));
-                      const canChangeRole = canAssignRoles && canManageThisMember;
-                      const assignableRoles = workspaceRoles.filter(
-                        (role) => role.name !== "Admin" && (canManageAdminRole || role.name !== "Manager"),
-                      );
-                      const isEditingThis = editingMemberId === m.memberId;
+              <div className="overflow-x-auto rounded-2xl border border-gray-200/80 bg-white shadow-2xs">
+                {filteredMembers.length === 0 ? (
+                  <div className="p-12 text-center">
+                    <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-gray-100 text-gray-400 mb-3">
+                      <Users size={20} />
+                    </div>
+                    <h3 className="text-sm font-bold text-gray-900">No members match your filter</h3>
+                    <p className="text-xs text-gray-500 mt-1">
+                      Try clearing your search or selecting All roles.
+                    </p>
+                    {(memberSearch || roleFilter !== "all") && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMemberSearch("");
+                          setRoleFilter("all");
+                        }}
+                        className="mt-3 rounded-xl bg-gray-900 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-gray-800 transition-colors cursor-pointer"
+                      >
+                        Reset Filters
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-gray-200 bg-gray-50/80 text-[11px] font-black uppercase tracking-wider text-gray-400">
+                        <th className="py-3 px-5 w-[44%]">Member</th>
+                        <th className="py-3 px-5 w-[24%]">Assigned Role</th>
+                        <th className="py-3 px-5 w-[18%]">Status</th>
+                        <th className="py-3 px-5 w-[14%] text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100 text-xs">
+                      {filteredMembers.map((m) => {
+                        // Owner, self, and higher/equal-tier roles cannot be modified by non-admins.
+                        const isOwnerRow = m.userId === currentWorkspace.ownerId;
+                        const isMe = m.userId === currentUserId;
+                        const targetIsAdmin = isOwnerRow || m.roleName === "Admin";
+                        const targetIsManager = m.roleName === "Manager";
+                        const targetIsTeamLead = m.roleName === "Team Lead";
+                        const targetIsEmployee = m.roleName === "Normal Employee";
+                        const canManageThisMember =
+                          !isOwnerRow &&
+                          !isMe &&
+                          (canManageAdminRole || (!targetIsAdmin && !targetIsManager));
+                        const canChangeRole = canAssignRoles && canManageThisMember;
+                        const canRemoveThisMember = canManageThisMember && canRemoveMembers;
 
-                      return (
-                        <tr key={m.memberId} className="hover:bg-gray-50/70 transition-colors">
-                          {/* Member info */}
-                          <td className="py-3.5 px-5">
-                            <div className="flex items-center gap-3">
-                              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-500 to-violet-500 text-xs font-black text-white shadow-xs">
-                                {m.name ? m.name[0].toUpperCase() : "U"}
-                              </div>
-                              <div>
-                                <div className="font-bold text-gray-900 flex items-center gap-1.5">
-                                  <span>{m.name}</span>
-                                  {isOwnerRow && (
-                                    <span className="rounded bg-indigo-50 text-indigo-700 border border-indigo-100 px-1.5 py-0.2 text-[9.5px] font-extrabold">
-                                      Owner
-                                    </span>
-                                  )}
-                                  {isMe && !isOwnerRow && (
-                                    <span className="rounded bg-gray-100 text-gray-600 border border-gray-200 px-1.5 py-0.2 text-[9.5px] font-extrabold">
-                                      You
-                                    </span>
-                                  )}
+                        const displayRole = targetIsAdmin ? "Admin" : m.roleName || "Member";
+                        const initials = (m.name || m.email || "U")
+                          .trim()
+                          .split(/\s+/)
+                          .slice(0, 2)
+                          .map((part) => part[0]?.toUpperCase() || "")
+                          .join("");
+
+                        const avatarGradient = targetIsAdmin
+                          ? "from-indigo-600 to-violet-600"
+                          : targetIsManager
+                            ? "from-violet-500 to-fuchsia-600"
+                            : targetIsTeamLead
+                              ? "from-amber-500 to-orange-500"
+                              : targetIsEmployee
+                                ? "from-sky-500 to-blue-600"
+                                : "from-teal-500 to-emerald-600";
+
+                        const roleBadgeStyle = targetIsAdmin
+                          ? "bg-indigo-50 text-indigo-700 border-indigo-200/80"
+                          : targetIsManager
+                            ? "bg-violet-50 text-violet-700 border-violet-200/80"
+                            : targetIsTeamLead
+                              ? "bg-amber-50 text-amber-800 border-amber-200/80"
+                              : targetIsEmployee
+                                ? "bg-slate-100/90 text-slate-700 border-slate-200"
+                                : "bg-teal-50 text-teal-700 border-teal-200/80";
+
+                        return (
+                          <tr key={m.memberId} className="group hover:bg-indigo-50/25 transition-colors">
+                            {/* Member info */}
+                            <td className="py-3.5 px-5">
+                              <div className="flex items-center gap-3.5">
+                                <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr ${avatarGradient} text-[11px] font-black text-white shadow-xs`}>
+                                  {initials || "U"}
                                 </div>
-                                <div className="text-[11px] text-gray-400 font-medium">{m.email}</div>
+                                <div className="min-w-0">
+                                  <div className="font-bold text-gray-900 flex items-center gap-1.5">
+                                    <span className="truncate">{m.name}</span>
+                                    {isOwnerRow && (
+                                      <span className="rounded-md bg-indigo-50 text-indigo-700 border border-indigo-100 px-1.5 py-0.5 text-[9.5px] font-extrabold leading-none">
+                                        Owner
+                                      </span>
+                                    )}
+                                    {isMe && !isOwnerRow && (
+                                      <span className="rounded-md bg-gray-100 text-gray-600 border border-gray-200 px-1.5 py-0.5 text-[9.5px] font-extrabold leading-none">
+                                        You
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-gray-400 font-medium truncate">{m.email}</div>
+                                </div>
                               </div>
-                            </div>
-                          </td>
+                            </td>
 
-                          {/* Role Dropdown (only when changeable) or Read-Only Badge */}
-                          <td className="py-3.5 px-5">
-                            {canChangeRole ? (
-                              <select
-                                value={m.roleId || ""}
-                                onChange={(e) => handleUpdateMemberRole(m.userId, Number(e.target.value))}
-                                aria-label={`Role for ${m.name}`}
-                                className="rounded-xl border border-gray-200 bg-white px-2.5 py-1 text-xs font-bold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer shadow-2xs"
-                              >
-                                {!m.roleId && <option value="">No role</option>}
-                                {m.roleId && !assignableRoles.some((r) => r.id === m.roleId) && (
-                                  <option value={m.roleId}>{m.roleName || "Current Role"}</option>
-                                )}
-                                {assignableRoles.map((r) => (
-                                  <option key={r.id} value={r.id}>
-                                    {r.name}
-                                  </option>
-                                ))}
-                              </select>
-                            ) : (
-                              <span className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 px-3 py-1 text-xs font-bold text-gray-700">
+                            {/* Assigned Role Badge */}
+                            <td className="py-3.5 px-5">
+                              <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${roleBadgeStyle}`}>
                                 {targetIsAdmin ? (
                                   <Shield size={12} className="text-indigo-600 shrink-0" />
-                                ) : (
-                                  <Lock size={11} className="text-gray-400 shrink-0" />
-                                )}
-                                <span>{targetIsAdmin ? "Admin" : m.roleName || "Member"}</span>
+                                ) : !canChangeRole ? (
+                                  <Lock size={11} className="opacity-60 shrink-0" />
+                                ) : null}
+                                <span>{displayRole}</span>
                               </span>
-                            )}
-                          </td>
+                            </td>
 
-                          {/* Custom Role Label */}
-                          <td className="py-3.5 px-5">
-                            {isEditingThis ? (
-                              <div className="flex items-center gap-1.5">
-                                <input
-                                  type="text"
-                                  value={memberCustomLabelInput}
-                                  onChange={(e) => setMemberCustomLabelInput(e.target.value)}
-                                  placeholder="e.g. Lead Mobile Dev"
-                                  className="rounded-lg border border-indigo-300 bg-white px-2 py-1 text-xs text-gray-800 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-                                />
-                                <button
-                                  onClick={() => handleSaveMemberCustomLabel(m.userId)}
-                                  className="p-1 rounded bg-indigo-600 text-white hover:bg-indigo-700 cursor-pointer"
-                                  title="Save label"
-                                >
-                                  <Check size={13} />
-                                </button>
-                                <button
-                                  onClick={() => setEditingMemberId(null)}
-                                  className="p-1 rounded bg-gray-200 text-gray-700 hover:bg-gray-300 cursor-pointer"
-                                  title="Cancel"
-                                >
-                                  <X size={13} />
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-2 group/label">
-                                <span className="rounded-md bg-indigo-50/70 border border-indigo-100/70 px-2 py-0.5 text-xs font-semibold text-indigo-800">
-                                  {m.customRoleLabel || m.roleName || "Member"}
-                                </span>
-                                {canChangeRole && (
-                                  <button
-                                    onClick={() => {
-                                      setEditingMemberId(m.memberId);
-                                      setMemberCustomLabelInput(m.customRoleLabel || "");
-                                    }}
-                                    className="opacity-0 group-hover/label:opacity-100 p-1 text-gray-400 hover:text-indigo-600 transition-opacity cursor-pointer"
-                                    title="Edit custom title"
-                                  >
-                                    <Edit3 size={12} />
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </td>
-
-                          {/* Status */}
-                          <td className="py-3.5 px-5">
-                            <div className="flex items-center gap-2">
+                            {/* Status */}
+                            <td className="py-3.5 px-5">
                               {m.status === "active" ? (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[10px] font-black text-emerald-700">
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-700">
                                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                                   Active
                                 </span>
                               ) : (
-                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[10px] font-black text-amber-700">
-                                  Suspended
+                                <span className="inline-flex items-center gap-1.5 rounded-full bg-gray-100 border border-gray-200 px-2.5 py-0.5 text-[10.5px] font-bold text-gray-600">
+                                  <span className="h-1.5 w-1.5 rounded-full bg-gray-400" />
+                                  Inactive
                                 </span>
                               )}
-                            </div>
-                          </td>
+                            </td>
 
-                          {/* Actions */}
-                          <td className="py-3.5 px-5 text-right">
-                            {canManageThisMember && canRemoveMembers ? (
-                              <button
-                                onClick={() => handleRemoveMember(m.userId, m.name)}
-                                className="inline-flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 p-1.5 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
-                                title="Remove member"
-                              >
-                                <Trash2 size={14} />
-                                <span>Remove</span>
-                              </button>
-                            ) : (
-                              <span className="text-gray-300 text-xs">—</span>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                            {/* Actions */}
+                            <td className="py-3.5 px-5 text-right">
+                              {canChangeRole || canRemoveThisMember ? (
+                                <div className="inline-flex items-center justify-end gap-1.5">
+                                  {canChangeRole && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingMember(m);
+                                        setEditingMemberRoleId(m.roleId || "");
+                                      }}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-600 hover:border-indigo-200 hover:bg-indigo-50 hover:text-indigo-600 transition-colors cursor-pointer"
+                                      title="Edit role"
+                                      aria-label={`Edit role for ${m.name}`}
+                                    >
+                                      <Edit3 size={14} />
+                                    </button>
+                                  )}
+                                  {canRemoveThisMember && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleRemoveMember(m.userId, m.name)}
+                                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-gray-200 bg-white text-rose-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 transition-colors cursor-pointer"
+                                      title="Remove member"
+                                      aria-label={`Remove ${m.name}`}
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              ) : (
+                                <span className="text-gray-300 text-xs">—</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                )}
               </div>
             </div>
           )}
@@ -1748,6 +1829,116 @@ export default function WorkspaceSettingsPage() {
                     </button>
                   )}
                 </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* EDIT MEMBER ROLE MODAL */}
+      {workspaceDataCurrent && editingMember && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div
+            ref={editMemberModalRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="workspace-edit-member-role-title"
+            tabIndex={-1}
+            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div className="flex items-center gap-2.5">
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">
+                  <Edit3 size={18} />
+                </span>
+                <div>
+                  <h3 id="workspace-edit-member-role-title" className="text-base font-black text-gray-900 tracking-tight">
+                    Edit Member Role
+                  </h3>
+                  <p className="text-xs text-gray-500 font-medium">
+                    Update assigned role for {editingMember.name}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                aria-label="Close edit role dialog"
+                onClick={() => setEditingMember(null)}
+                className="p-1.5 text-gray-400 hover:text-gray-600 rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveMemberRole} className="mt-4 space-y-4">
+              <div className="flex items-center gap-3 rounded-2xl border border-gray-100 bg-gray-50/70 p-3">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr from-indigo-500 to-violet-500 text-xs font-black text-white shadow-xs">
+                  {editingMember.name ? editingMember.name[0].toUpperCase() : "U"}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-bold text-gray-900">{editingMember.name}</div>
+                  <div className="truncate text-[11px] font-medium text-gray-400">{editingMember.email}</div>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="workspace-edit-member-role-select" className="block text-xs font-bold text-gray-700 mb-1.5">
+                  Assigned Role <span className="text-rose-500">*</span>
+                </label>
+                <select
+                  required
+                  id="workspace-edit-member-role-select"
+                  value={editingMemberRoleId}
+                  onChange={(e) => setEditingMemberRoleId(e.target.value ? Number(e.target.value) : "")}
+                  className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-xs font-bold text-gray-800 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
+                >
+                  {!editingMemberRoleId && (
+                    <option value="" disabled>
+                      Select a role
+                    </option>
+                  )}
+                  {(() => {
+                    const assignableRoles = workspaceRoles.filter(
+                      (role) => role.name !== "Admin" && (canManageAdminRole || role.name !== "Manager"),
+                    );
+                    return (
+                      <>
+                        {editingMember.roleId &&
+                          !assignableRoles.some((r) => r.id === editingMember.roleId) && (
+                            <option value={editingMember.roleId}>
+                              {editingMember.roleName || "Current Role"}
+                            </option>
+                          )}
+                        {assignableRoles.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </>
+                    );
+                  })()}
+                </select>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setEditingMember(null)}
+                  className="rounded-xl px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100 transition-colors cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isUpdatingMemberRole ||
+                    !editingMemberRoleId ||
+                    editingMemberRoleId === editingMember.roleId
+                  }
+                  className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
+                >
+                  {isUpdatingMemberRole ? "Saving..." : "Save Role"}
+                </button>
               </div>
             </form>
           </div>

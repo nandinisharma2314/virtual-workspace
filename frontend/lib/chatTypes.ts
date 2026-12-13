@@ -81,7 +81,9 @@ export type ChatInfo = {
   id: string;
   name: string;
   description: string;
+  role?: string | null;
   creatorId: number | null;
+  teamId?: number | null;
   avatar?: string | null;
   bgGradient?: string | null;
   isGeneral?: boolean;

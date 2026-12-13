@@ -107,13 +107,22 @@ export default function ChatView() {
     const toggleSidebar = () => setIsSidebarOpen((prev) => !prev);
     const toggleInfo = () => setIsInfoOpen((prev) => !prev);
     const showList = () => setPhonePane("list");
+    const selectChannel = (e: Event) => {
+      const id = (e as CustomEvent<{ channelId?: string }>).detail?.channelId;
+      if (!id) return;
+      setSelectedChannelId(id);
+      setSelectedDMId(null);
+      setPhonePane("conversation");
+    };
     window.addEventListener("toggle-chat-sidebar", toggleSidebar);
     window.addEventListener("toggle-chat-info", toggleInfo);
     window.addEventListener("chat-show-list", showList);
+    window.addEventListener("select-chat-channel", selectChannel);
     return () => {
       window.removeEventListener("toggle-chat-sidebar", toggleSidebar);
       window.removeEventListener("toggle-chat-info", toggleInfo);
       window.removeEventListener("chat-show-list", showList);
+      window.removeEventListener("select-chat-channel", selectChannel);
     };
   }, []);
 

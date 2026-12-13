@@ -21,6 +21,7 @@ import { isValidId } from '../common/validation.js';
 import {
   AddChannelMemberDto,
   CreateChannelDto,
+  CreatePersonalGroupDto,
   EditMessageDto,
   ReactionDto,
   UpdateChannelDto,
@@ -59,7 +60,11 @@ export class ChatController {
     @Param('channelId') channelId: string,
     @Req() req: AuthenticatedRequest,
   ) {
-    return this.chatService.getChannelInfo(channelId, req.user.sub);
+    return this.chatService.getChannelInfo(
+      channelId,
+      req.user.sub,
+      getRequestWorkspaceId(req),
+    );
   }
 
   @Patch('info/:channelId')
@@ -110,6 +115,18 @@ export class ChatController {
     @Req() req: AuthenticatedRequest,
   ) {
     return this.chatService.markRead(channelId, req.user.sub);
+  }
+
+  @Post('direct-group')
+  createPersonalGroup(
+    @Body() body: CreatePersonalGroupDto,
+    @Req() req: AuthenticatedRequest,
+  ) {
+    return this.chatService.createPersonalGroup(
+      req.user.sub,
+      getRequestWorkspaceId(req),
+      body,
+    );
   }
 
   @Post('channels')

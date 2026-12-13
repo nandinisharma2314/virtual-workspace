@@ -1,7 +1,9 @@
 import {
   ArrayMaxSize,
+  ArrayMinSize,
   IsArray,
   IsEmail,
+  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
@@ -58,6 +60,20 @@ export class UpdateChannelDto {
   @IsString()
   @MaxLength(255)
   bgGradient?: string;
+}
+
+export class CreatePersonalGroupDto {
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(80)
+  name?: string;
+
+  @IsArray()
+  @ArrayMinSize(2)
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  participantIds: number[];
 }
 
 export class AddChannelMemberDto {

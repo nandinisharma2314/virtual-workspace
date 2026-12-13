@@ -1,6 +1,6 @@
 "use client";
 
-import type { ChatInfo, ChatMember, ChatTask, ChatWallpaperChange } from "@/lib/chatTypes";
+import type { ChatInfo, ChatMember, ChatTask } from "@/lib/chatTypes";
 import Avatar from "@/components/Avatar";
 import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
@@ -10,7 +10,6 @@ import {
   UserPlus,
   Users,
   Search,
-  Sparkles,
   FileText,
   Link,
   LogOut,
@@ -19,12 +18,9 @@ import {
   Trash2,
   CheckCircle2,
   RotateCcw,
-  Check,
   Clock,
   Mic,
 } from "lucide-react";
-import { useTemplates } from "@/lib/useTemplates";
-import { useBoardBackgrounds } from "@/lib/useAdminData";
 
 import { useCallback, useEffect, useState } from "react";
 
@@ -34,7 +30,6 @@ type Props = {
   onUpdate?: () => void; // Optional callback if parent wants to refresh
 };
 
-const DEFAULT_GRADIENT = "from-indigo-600 via-indigo-700 to-purple-800";
 const cleanName = (name?: string) => (name || "").replace(/^#\s*/, "");
 
 /** Due dates are calendar dates stored at UTC midnight; format them without shifting the day. */
@@ -44,8 +39,6 @@ const formatDueDate = (iso: string) =>
 const isVoiceNoteName = (name: string) => /^Voice message \(\d+s\)\.(m4a|webm)$/i.test(name);
 
 export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
-  const dynamicBackgrounds = useBoardBackgrounds();
-  const dynamicTemplates = useTemplates();
   const [info, setInfo] = useState<ChatInfo | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [editName, setEditName] = useState("");
@@ -54,6 +47,8 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
 
   const [isAddingMember, setIsAddingMember] = useState(false);
   const [memberEmail, setMemberEmail] = useState("");
+  const [groupNameInput, setGroupNameInput] = useState("");
+  const [dmMemberSearch, setDmMemberSearch] = useState("");
   const [addMemberError, setAddMemberError] = useState("");
   const [addMemberSuccess, setAddMemberSuccess] = useState("");
   const [isAdding, setIsAdding] = useState(false);
@@ -72,42 +67,11 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
 
   const isDirectMessage = channelId.startsWith("dm-");
   const isGeneralChannel = Boolean(info?.isGeneral);
+  const isTeamGroup = Boolean(info?.teamId);
   const canManage = Boolean(info?.canManage);
   const isCreator = Boolean(currentUserId && info?.creatorId === currentUserId);
   const canLeave = !isDirectMessage && !isGeneralChannel && Boolean(info) && !isCreator;
-  const canInvite = canManage && !isDirectMessage && !isGeneralChannel;
-
-  // Wallpaper: the viewer's own choice (localStorage) wins over the channel's shared wallpaper.
-  const [personalBg, setPersonalBg] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return localStorage.getItem(`chat_bg_${channelId}`);
-    } catch {
-      return null;
-    }
-  });
-  const [panelTemplateId, setPanelTemplateId] = useState<string | null>(() => {
-    if (typeof window === "undefined") return null;
-    try {
-      return localStorage.getItem(`channel_template_${channelId}`);
-    } catch {
-      return null;
-    }
-  });
-  const channelBg = info?.bgGradient && info.bgGradient !== DEFAULT_GRADIENT && info.bgGradient !== "white" ? info.bgGradient : "";
-  const panelBg: string = personalBg ?? channelBg;
-
-  useEffect(() => {
-    const handleUpdate = (event: Event) => {
-      const e = event as CustomEvent<ChatWallpaperChange>;
-      if (e.detail?.channelId === channelId) {
-        setPersonalBg(e.detail.bg || null);
-        setPanelTemplateId(e.detail.templateId || null);
-      }
-    };
-    window.addEventListener("chat-wallpaper-updated", handleUpdate);
-    return () => window.removeEventListener("chat-wallpaper-updated", handleUpdate);
-  }, [channelId]);
+  const canInvite = isDirectMessage || (!isGeneralChannel && canManage);
 
   useEffect(() => {
     fetch(`${API_URL}/auth/me`, { headers: getAuthHeaders() })
@@ -115,59 +79,6 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
       .then(user => { if (user?.id) setCurrentUserId(Number(user.id)); })
       .catch(() => {});
   }, []);
-
-  const saveChannelWallpaper = async (bgGradient: string) => {
-    // Only channel managers change the wallpaper for everyone.
-    if (isDirectMessage || !canManage) return;
-    try {
-      const res = await fetch(`${API_URL}/chat/info/${encodeURIComponent(channelId)}`, {
-        method: "PATCH",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ bgGradient }),
-      });
-      if (res.ok) setInfo((prev) => (prev ? { ...prev, bgGradient } : prev));
-    } catch (e) {
-      console.error(e);
-    }
-  };
-
-  const handleQuickSelectBg = async (bgUrl: string) => {
-    setPersonalBg(bgUrl);
-    const matchingTemplate = dynamicTemplates.find((t) => t.templateConfig?.bgImage === bgUrl);
-    const templateId = matchingTemplate?.id;
-    try {
-      localStorage.setItem(`chat_bg_${channelId}`, bgUrl);
-      if (templateId) {
-        localStorage.setItem(`channel_template_${channelId}`, templateId);
-        setPanelTemplateId(templateId);
-      }
-    } catch {
-      // Storage unavailable: the choice lasts for this page view.
-    }
-    window.dispatchEvent(
-      new CustomEvent("chat-wallpaper-updated", {
-        detail: { channelId, bg: bgUrl, templateId },
-      })
-    );
-    await saveChannelWallpaper(bgUrl);
-  };
-
-  const handleResetBg = async () => {
-    setPersonalBg(null);
-    setPanelTemplateId(null);
-    try {
-      localStorage.removeItem(`chat_bg_${channelId}`);
-      localStorage.removeItem(`channel_template_${channelId}`);
-    } catch {
-      // ignore
-    }
-    window.dispatchEvent(
-      new CustomEvent("chat-wallpaper-updated", {
-        detail: { channelId, bg: "", templateId: null },
-      })
-    );
-    await saveChannelWallpaper("white");
-  };
 
   const handleCopyLink = async () => {
     // A plain link to the channel; it never contains session details.
@@ -193,12 +104,10 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
           setEditDesc(data.description || "");
         }
 
-        if (!channelId.startsWith("dm-")) {
-          const usersRes = await fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders() });
-          if (usersRes.ok) {
-            const data = await usersRes.json();
-            if (Array.isArray(data)) setAllUsers(data);
-          }
+        const usersRes = await fetch(`${API_URL}/chat/direct-message-users`, { headers: getAuthHeaders() });
+        if (usersRes.ok) {
+          const data = await usersRes.json();
+          if (Array.isArray(data)) setAllUsers(data);
         }
       })
       .catch((e) => {
@@ -209,6 +118,43 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
   useEffect(() => {
     fetchInfo();
   }, [fetchInfo]);
+
+  const handleCreatePersonalGroup = async (thirdUserId: number) => {
+    const existingOtherIds = (info?.members ?? [])
+      .map((m) => m.id)
+      .filter((id) => id !== currentUserId);
+    const participantIds = Array.from(new Set([...existingOtherIds, thirdUserId]));
+    if (participantIds.length < 2) return;
+
+    setIsAdding(true);
+    setAddMemberError("");
+    setAddMemberSuccess("");
+    try {
+      const res = await fetch(`${API_URL}/chat/direct-group`, {
+        method: "POST",
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          participantIds,
+          name: groupNameInput.trim() || undefined,
+        }),
+      });
+      if (!res.ok) {
+        setAddMemberError(await readApiError(res, "Failed to create group chat"));
+        return;
+      }
+      const created = await res.json();
+      toast.success(`Group "${created.name}" created!`);
+      setIsAddingMember(false);
+      setGroupNameInput("");
+      setDmMemberSearch("");
+      window.dispatchEvent(new CustomEvent("refresh-chat-channels"));
+      window.dispatchEvent(new CustomEvent("select-chat-channel", { detail: { channelId: created.id } }));
+    } catch {
+      setAddMemberError("Failed to create group chat");
+    } finally {
+      setIsAdding(false);
+    }
+  };
 
   const handleAddMember = async (targetEmail?: string) => {
     const emailToUse = (targetEmail || memberEmail).trim();
@@ -406,11 +352,8 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
   });
   const visibleMembers = sortedMembers.filter((m) => m.name.toLowerCase().includes(searchQuery.toLowerCase()));
 
-  const isPhotoBg = Boolean(panelBg && !panelBg.startsWith("from-") && !panelBg.startsWith("bg-") && panelBg !== "white" && panelBg !== "default");
-  const isGradientBg = Boolean(panelBg && (panelBg.startsWith("from-") || panelBg.startsWith("bg-")));
-
   return (
-    <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[350px] shadow-2xl lg:shadow-none lg:static lg:z-auto lg:w-[335px] xl:w-[350px] shrink-0 bg-white flex flex-col h-full overflow-hidden border-l border-gray-200/80 text-[#111827] select-none">
+    <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[340px] shadow-2xl lg:shadow-none lg:static lg:z-auto lg:w-[325px] xl:w-[340px] shrink-0 bg-[#FAFBFC] flex flex-col h-full overflow-hidden border-l border-gray-200/80 text-[#111827] select-none">
       {/* Header Bar */}
       <div className="h-12 shrink-0 border-b border-gray-200/80 px-4 flex items-center justify-between bg-white z-10">
         <h2 className="text-[14px] font-bold text-gray-900">
@@ -426,16 +369,16 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
         </button>
       </div>
 
-      <div className="flex-1 min-h-0 px-4 py-3 flex flex-col overflow-y-auto gap-3">
+      <div className="flex-1 min-h-0 px-3.5 py-3.5 flex flex-col overflow-y-auto gap-3">
 
-        {/* Channel Header Info */}
+        {/* Channel / Profile Card */}
         {isEditing ? (
-          <div className="shrink-0 flex flex-col gap-2 p-3 bg-gray-50 rounded-xl border border-gray-200 shadow-2xs">
+          <div className="shrink-0 flex flex-col gap-2 p-3.5 bg-white rounded-2xl border border-gray-200/90 shadow-2xs">
             <input
               value={editName}
               onChange={e => setEditName(e.target.value)}
               maxLength={80}
-              className="w-full bg-white border border-gray-300 rounded-lg px-2 py-1.5 text-[13px] font-extrabold text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500"
+              className="w-full bg-gray-50/50 border border-gray-200 rounded-xl px-2.5 py-1.5 text-[13px] font-extrabold text-gray-900 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
               placeholder="Channel name"
               aria-label="Channel name"
             />
@@ -443,7 +386,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
               value={editDesc}
               onChange={e => setEditDesc(e.target.value)}
               maxLength={1000}
-              className="w-full bg-white border border-gray-300 rounded-lg px-2 py-1.5 text-[11.5px] font-medium text-gray-600 focus:outline-none focus:ring-2 focus:ring-blue-500/50 focus:border-blue-500 resize-none h-16"
+              className="w-full bg-gray-50/50 border border-gray-200 rounded-xl px-2.5 py-1.5 text-[11.5px] font-medium text-gray-600 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500 resize-none h-16"
               placeholder="What is this channel about?"
               aria-label="Channel description"
             />
@@ -454,141 +397,158 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                   setEditName(cleanName(info?.name));
                   setEditDesc(info?.description || "");
                 }}
-                className="px-2.5 py-1 text-[11px] font-bold text-gray-500 hover:bg-gray-200 rounded-md transition-colors"
+                className="px-3 py-1.5 text-[11px] font-bold text-gray-500 hover:bg-gray-100 rounded-lg transition-colors"
               >
                 Cancel
               </button>
               <button
                 onClick={handleSaveInfo}
                 disabled={isSavingInfo}
-                className="px-2.5 py-1 text-[11px] font-bold text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-60 rounded-md transition-colors shadow-sm"
+                className="px-3 py-1.5 text-[11px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 rounded-lg transition-colors shadow-2xs"
               >
                 {isSavingInfo ? "Saving..." : "Save"}
               </button>
             </div>
           </div>
         ) : (
-          <div className="shrink-0 flex items-start gap-3">
-            {isDirectMessage ? (
-              <Avatar person={cleanName(info?.name).replace(/^@/, "")} name={cleanName(info?.name).replace(/^@/, "")} avatar={info?.avatar} size={44} />
-            ) : (
-              <div className={`w-11 h-11 rounded-2xl ${info?.bgGradient && info.bgGradient !== "white" && info.bgGradient.startsWith("from-") ? `bg-gradient-to-br ${info.bgGradient} text-white` : "bg-gray-100 text-gray-700"} font-black text-2xl flex items-center justify-center shrink-0 shadow-2xs`}>
-                {isGeneralChannel ? "#" : <Lock size={20} />}
-              </div>
-            )}
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <span className="text-[15px] font-extrabold text-gray-900 truncate">
-                  {info ? (isDirectMessage ? info.name : `#${cleanName(info.name)}`) : ""}
-                </span>
-                {canManage && !isDirectMessage && (
-                  <button
-                    onClick={() => setIsEditing(true)}
-                    className="text-gray-400 hover:text-gray-600 p-0.5 rounded hover:bg-gray-100 transition-colors"
-                    title="Edit channel details"
-                    aria-label="Edit channel details"
-                  >
-                    <Pencil size={13} strokeWidth={2.2} />
-                  </button>
-                )}
-              </div>
-              {info?.description && (
-                <p className="text-[11.5px] font-medium text-gray-600 mt-0.5 leading-snug break-words pr-2">
-                  {info.description}
-                </p>
-              )}
-              {!isGeneralChannel && !isDirectMessage && info && (
-                <div className="inline-flex items-center gap-1 mt-1 text-[10.5px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200/60">
-                  <Lock size={10} strokeWidth={2.5} />
-                  <span>Members only</span>
+          <div className="shrink-0 rounded-2xl border border-gray-200/80 bg-white p-3.5 shadow-2xs">
+            <div className="flex items-start gap-3">
+              {isDirectMessage ? (
+                <Avatar person={cleanName(info?.name).replace(/^@/, "")} name={cleanName(info?.name).replace(/^@/, "")} avatar={info?.avatar} size={44} />
+              ) : isGeneralChannel ? (
+                <div className="w-11 h-11 rounded-2xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-violet-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                  <Users size={20} strokeWidth={2.2} />
+                </div>
+              ) : (
+                <div className={`w-11 h-11 rounded-2xl ${info?.bgGradient && info.bgGradient !== "white" && info.bgGradient.startsWith("from-") ? `bg-gradient-to-br ${info.bgGradient} text-white` : "bg-amber-50 text-amber-700 border border-amber-200/70"} font-black text-2xl flex items-center justify-center shrink-0 shadow-2xs`}>
+                  <Lock size={19} />
                 </div>
               )}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[14.5px] font-extrabold text-gray-900 truncate">
+                    {info
+                      ? isDirectMessage
+                        ? info.name.replace(/^@/, "")
+                        : isGeneralChannel
+                          ? "Common Group"
+                          : `#${cleanName(info.name)}`
+                      : ""}
+                  </span>
+                  {isDirectMessage && info?.role && (
+                    <span className="rounded-md bg-indigo-50 border border-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700">
+                      {info.role}
+                    </span>
+                  )}
+                  {canManage && !isDirectMessage && (
+                    <button
+                      onClick={() => setIsEditing(true)}
+                      className="text-gray-400 hover:text-indigo-600 p-1 rounded-lg hover:bg-indigo-50 transition-colors"
+                      title="Edit channel details"
+                      aria-label="Edit channel details"
+                    >
+                      <Pencil size={12.5} strokeWidth={2.2} />
+                    </button>
+                  )}
+                </div>
+                {!isDirectMessage && info?.description && (
+                  <p className="text-[11.5px] font-medium text-gray-500 mt-1 leading-snug break-words">
+                    {info.description}
+                  </p>
+                )}
+                {isDirectMessage && info?.members && (() => {
+                  const other = info.members.find((m) => m.id !== currentUserId) || info.members[0];
+                  return other?.email ? (
+                    <p className="text-[11.5px] font-medium text-gray-500 mt-0.5 truncate">{other.email}</p>
+                  ) : null;
+                })()}
+                {!isGeneralChannel && !isDirectMessage && info && (
+                  <div className="inline-flex items-center gap-1 mt-1.5 text-[10px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200/60">
+                    <Lock size={10} strokeWidth={2.5} />
+                    <span>{isTeamGroup ? "Assigned team group" : "Personal group"}</span>
+                  </div>
+                )}
+              </div>
             </div>
-          </div>
-        )}
 
-        {/* Action Toolbar Row */}
-        {!isDirectMessage && (
-          <div className="shrink-0 flex items-center justify-around px-2 pt-1 pb-2 border-b border-gray-100">
-            {canInvite && (
-              <div className="flex flex-col items-center gap-1">
+            {/* Action Toolbar Row */}
+            <div className="mt-3 pt-3 border-t border-gray-100 grid grid-flow-col auto-cols-fr gap-1.5">
+              {canInvite && (
                 <button
                   onClick={() => setIsAddingMember(!isAddingMember)}
-                  className={`h-9 w-9 rounded-full border flex items-center justify-center shadow-2xs transition-all ${
+                  className={`flex flex-col items-center gap-1 rounded-xl py-2 px-1 text-[11px] font-bold transition-all cursor-pointer ${
                     isAddingMember
-                      ? "bg-blue-50 border-blue-200 text-blue-600"
-                      : "border-gray-200/90 bg-white hover:bg-gray-50 text-gray-600"
+                      ? "bg-indigo-50 text-indigo-700"
+                      : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
                   }`}
-                  title="Add people to channel"
-                  aria-label="Add people to channel"
+                  title={isDirectMessage ? "Add person to create group chat" : "Add people to channel"}
+                  aria-label={isDirectMessage ? "Add person to create group chat" : "Add people to channel"}
                 >
-                  <UserPlus size={15} strokeWidth={2} />
+                  <UserPlus size={15} strokeWidth={2.1} />
+                  <span>{isDirectMessage ? "Add to group" : "Add"}</span>
                 </button>
-                <span className="text-[11px] font-semibold text-gray-500">Add</span>
-              </div>
-            )}
-            <div className="flex flex-col items-center gap-1">
+              )}
               <button
                 onClick={() => setViewAllMembers(!viewAllMembers)}
-                className={`h-9 w-9 rounded-full border flex items-center justify-center shadow-2xs transition-all ${
+                className={`flex flex-col items-center gap-1 rounded-xl py-2 px-1 text-[11px] font-bold transition-all cursor-pointer ${
                   viewAllMembers
-                    ? "bg-blue-50 border-blue-200 text-blue-600"
-                    : "border-gray-200/90 bg-white hover:bg-gray-50 text-gray-600"
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
                 }`}
                 aria-label="Show members"
               >
-                <Users size={15} strokeWidth={2} />
+                <Users size={15} strokeWidth={2.1} />
+                <span>Members</span>
               </button>
-              <span className="text-[11px] font-semibold text-gray-500">Members</span>
-            </div>
-            <div className="flex flex-col items-center gap-1">
               <button
                 onClick={() => setShowSearch(!showSearch)}
-                className={`h-9 w-9 rounded-full border flex items-center justify-center shadow-2xs transition-all ${
+                className={`flex flex-col items-center gap-1 rounded-xl py-2 px-1 text-[11px] font-bold transition-all cursor-pointer ${
                   showSearch
-                    ? "bg-blue-50 border-blue-200 text-blue-600"
-                    : "border-gray-200/90 bg-white hover:bg-gray-50 text-gray-600"
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
                 }`}
                 aria-label="Search members"
               >
-                <Search size={15} strokeWidth={2} />
+                <Search size={15} strokeWidth={2.1} />
+                <span>Search</span>
               </button>
-              <span className="text-[11px] font-semibold text-gray-500">Search</span>
-            </div>
-            <div className="flex flex-col items-center gap-1 relative">
-              <button
-                onClick={() => setShowMore(!showMore)}
-                className={`h-9 w-9 rounded-full border flex items-center justify-center shadow-2xs transition-all ${
-                  showMore
-                    ? "bg-gray-100 border-gray-300 text-gray-900"
-                    : "border-gray-200/90 bg-white hover:bg-gray-50 text-gray-600"
-                }`}
-                aria-label="More actions"
-              >
-                <MoreVertical size={15} strokeWidth={2} />
-              </button>
-              <span className="text-[11px] font-semibold text-gray-500">More</span>
-
-              {showMore && (
-                <div className="absolute top-12 right-0 w-44 bg-white rounded-xl shadow-lg border border-gray-100 py-1 z-50 overflow-hidden">
+              {!isDirectMessage && (
+                <div className="relative flex">
                   <button
-                    onClick={handleCopyLink}
-                    className="w-full px-3 py-2 text-[12px] font-semibold text-gray-700 flex items-center gap-2 hover:bg-gray-50 transition-colors"
+                    onClick={() => setShowMore(!showMore)}
+                    className={`w-full flex flex-col items-center gap-1 rounded-xl py-2 px-1 text-[11px] font-bold transition-all cursor-pointer ${
+                      showMore
+                        ? "bg-gray-100 text-gray-900"
+                        : "text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+                    }`}
+                    aria-label="More actions"
                   >
-                    <Link size={14} className={linkCopied ? "text-green-500" : "text-gray-400"} />
-                    {linkCopied ? "Copied!" : "Copy link"}
+                    <MoreVertical size={15} strokeWidth={2.1} />
+                    <span>More</span>
                   </button>
-                  {canLeave && (
-                    <>
-                      <div className="h-px bg-gray-100 w-full my-0.5" />
+
+                  {showMore && (
+                    <div className="absolute top-12 right-0 w-44 bg-white rounded-xl shadow-lg border border-gray-100 py-1 z-50 overflow-hidden">
                       <button
-                        onClick={handleLeaveChannel}
-                        className="w-full px-3 py-2 text-[12px] font-semibold text-red-600 flex items-center gap-2 hover:bg-red-50 transition-colors"
+                        onClick={handleCopyLink}
+                        className="w-full px-3 py-2 text-[12px] font-semibold text-gray-700 flex items-center gap-2 hover:bg-gray-50 transition-colors"
                       >
-                        <LogOut size={14} className="text-red-500" />
-                        Leave channel
+                        <Link size={14} className={linkCopied ? "text-green-500" : "text-gray-400"} />
+                        {linkCopied ? "Copied!" : "Copy link"}
                       </button>
-                    </>
+                      {canLeave && (
+                        <>
+                          <div className="h-px bg-gray-100 w-full my-0.5" />
+                          <button
+                            onClick={handleLeaveChannel}
+                            className="w-full px-3 py-2 text-[12px] font-semibold text-red-600 flex items-center gap-2 hover:bg-red-50 transition-colors"
+                          >
+                            <LogOut size={14} className="text-red-500" />
+                            Leave channel
+                          </button>
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
               )}
@@ -596,101 +556,17 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
           </div>
         )}
 
-        {/* Chat Wallpaper & Template Card */}
-        <div className="shrink-0 bg-gray-50/80 border border-gray-200/80 rounded-2xl p-3 flex flex-col gap-2.5 shadow-2xs">
-          <div className="flex items-center justify-between">
-            <div className="flex items-center gap-1.5 text-[12px] font-black text-gray-900">
-              <Sparkles size={13} className="text-indigo-600" />
-              <span>Chat Wallpaper & Templates</span>
-            </div>
-            {panelBg && panelBg !== "white" && panelBg !== "default" && (
-              <button
-                onClick={handleResetBg}
-                className="text-[10.5px] font-bold text-gray-400 hover:text-rose-600 transition-colors"
-                title={canManage ? "Reset for everyone" : "Use the channel's wallpaper"}
-              >
-                Reset
-              </button>
-            )}
-          </div>
-          {!isDirectMessage && !canManage && (
-            <p className="text-[10.5px] text-gray-400 -mt-1">Your choice only changes how this channel looks for you.</p>
-          )}
-
-          {/* Active Preview Thumbnail & Name */}
-          <div className="flex items-center gap-2.5 p-1.5 rounded-xl bg-white border border-gray-200/70 shadow-2xs">
-            <div
-              className={`w-11 h-8 rounded-lg overflow-hidden shrink-0 border border-black/10 relative ${
-                isPhotoBg
-                  ? "bg-cover bg-center"
-                  : isGradientBg
-                  ? `bg-gradient-to-br ${panelBg}`
-                  : "bg-gray-100 flex items-center justify-center text-[9px] font-bold text-gray-700"
-              }`}
-              style={isPhotoBg ? { backgroundImage: `url('${panelBg}')` } : {}}
-            >
-              {!isPhotoBg && !isGradientBg && "White"}
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-[11.5px] font-extrabold text-gray-900 truncate">
-                {dynamicBackgrounds.find((b) => b.image === panelBg)?.name ||
-                  (panelTemplateId && dynamicTemplates.find((t) => t.id === panelTemplateId)?.name) ||
-                  (isGradientBg ? "Gradient Theme" : "Clean Light (Default)")}
-              </div>
-              <div className="text-[10px] text-gray-600 truncate font-medium">
-                {dynamicBackgrounds.find((b) => b.image === panelBg)?.desc || (isGradientBg ? "Custom gradient" : "Clean white background")}
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <div className="text-[10px] font-black uppercase tracking-wider text-gray-600 mb-1.5 flex items-center justify-between">
-              <span>Quick Wallpapers</span>
-              <span className="text-gray-600 font-normal">{dynamicBackgrounds.length} backgrounds</span>
-            </div>
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-              {dynamicBackgrounds.map((bg) => {
-                const isSelected = panelBg === bg.image;
-                return (
-                  <button
-                    key={bg.id}
-                    onClick={() => handleQuickSelectBg(bg.image)}
-                    title={bg.name}
-                    aria-label={bg.name}
-                    className={`h-9 w-12 rounded-lg bg-cover bg-center shrink-0 border relative transition-all cursor-pointer overflow-hidden ${
-                      isSelected
-                        ? "ring-2 ring-indigo-600 border-transparent scale-105 shadow-sm"
-                        : "border-black/10 hover:border-black/30 hover:scale-105 opacity-80 hover:opacity-100"
-                    }`}
-                    style={{ backgroundImage: `url('${bg.image}')` }}
-                  >
-                    {isSelected && (
-                      <div className="absolute inset-0 bg-indigo-600/40 flex items-center justify-center text-white">
-                        <Check size={12} strokeWidth={3} />
-                      </div>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          <button
-            onClick={() => window.dispatchEvent(new CustomEvent("open-chat-wallpaper-modal"))}
-            className="w-full py-1.5 px-3 rounded-xl bg-white hover:bg-gray-100 border border-gray-200 text-indigo-700 hover:text-indigo-800 text-[11.5px] font-extrabold flex items-center justify-center gap-1.5 transition-all shadow-2xs cursor-pointer"
-          >
-            <Sparkles size={12} className="text-indigo-600" />
-            <span>Customize Wallpaper &amp; Templates</span>
-          </button>
-        </div>
-
-        {/* Add Member Section */}
+        {/* Add Member Section (Personal DMs -> create group chat, Personal Group -> add member, Team Group -> Admin/Manager only) */}
         {isAddingMember && canInvite && (
-          <div className="shrink-0 bg-blue-50/60 p-3 border border-blue-100 rounded-xl flex flex-col gap-2.5">
+          <div className="shrink-0 bg-white p-3.5 border border-indigo-200/80 rounded-2xl flex flex-col gap-2.5 shadow-2xs">
             <div className="flex items-center justify-between">
               <label className="text-[12px] font-bold text-gray-900 flex items-center gap-1.5">
-                <UserPlus size={14} className="text-blue-600" />
-                <span>Add people to #{cleanName(info?.name)}</span>
+                <UserPlus size={14} className="text-indigo-600" />
+                <span>
+                  {isDirectMessage
+                    ? "Add teammate to create group"
+                    : `Add people to #${cleanName(info?.name)}`}
+                </span>
               </label>
               <button
                 onClick={() => setIsAddingMember(false)}
@@ -701,24 +577,45 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
               </button>
             </div>
 
-            <div className="flex gap-1.5">
-              <input
-                type="email"
-                value={memberEmail}
-                onChange={e => setMemberEmail(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') handleAddMember(); }}
-                placeholder="name@company.com"
-                aria-label="Email address"
-                className="flex-1 min-w-0 bg-white border border-gray-300 rounded-lg px-2.5 py-1.5 text-[12px] focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-              />
-              <button
-                onClick={() => handleAddMember()}
-                disabled={isAdding || !memberEmail.trim()}
-                className="bg-blue-600 text-white px-3 py-1.5 rounded-lg text-[12px] font-bold hover:bg-blue-700 disabled:opacity-50 transition-colors shrink-0"
-              >
-                {isAdding ? "Adding..." : "Add"}
-              </button>
-            </div>
+            {isDirectMessage ? (
+              <>
+                <input
+                  type="text"
+                  value={groupNameInput}
+                  onChange={e => setGroupNameInput(e.target.value)}
+                  placeholder="Group name (optional)"
+                  aria-label="Group name"
+                  className="w-full bg-gray-50/70 border border-gray-200 rounded-xl px-2.5 py-1.5 text-[12px] focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+                <input
+                  type="text"
+                  value={dmMemberSearch}
+                  onChange={e => setDmMemberSearch(e.target.value)}
+                  placeholder="Search teammate..."
+                  aria-label="Search teammate"
+                  className="w-full bg-gray-50/70 border border-gray-200 rounded-xl px-2.5 py-1.5 text-[12px] focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+              </>
+            ) : (
+              <div className="flex gap-1.5">
+                <input
+                  type="email"
+                  value={memberEmail}
+                  onChange={e => setMemberEmail(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') handleAddMember(); }}
+                  placeholder="name@company.com"
+                  aria-label="Email address"
+                  className="flex-1 min-w-0 bg-gray-50/70 border border-gray-200 rounded-xl px-2.5 py-1.5 text-[12px] focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-500/30"
+                />
+                <button
+                  onClick={() => handleAddMember()}
+                  disabled={isAdding || !memberEmail.trim()}
+                  className="bg-indigo-600 text-white px-3 py-1.5 rounded-xl text-[12px] font-bold hover:bg-indigo-700 disabled:opacity-50 transition-colors shrink-0 cursor-pointer"
+                >
+                  {isAdding ? "Adding..." : "Add"}
+                </button>
+              </div>
+            )}
 
             {addMemberError && (
               <p className="text-[11px] text-red-500 font-medium">{addMemberError}</p>
@@ -734,30 +631,40 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
             {(() => {
               const memberIds = new Set(members.map((m) => m.id));
               const pendingIds = new Set((info?.pendingMembers ?? []).map((m) => m.id));
-              const nonMembers = allUsers.filter(u => !memberIds.has(u.id) && !pendingIds.has(u.id));
+              const q = dmMemberSearch.trim().toLowerCase();
+              const nonMembers = allUsers.filter(
+                (u) =>
+                  !memberIds.has(u.id) &&
+                  !pendingIds.has(u.id) &&
+                  (!isDirectMessage || !q || u.name.toLowerCase().includes(q) || u.email.toLowerCase().includes(q)),
+              );
               if (nonMembers.length === 0) return null;
 
               return (
-                <div className="mt-1">
-                  <span className="text-[11px] font-bold text-gray-500 uppercase tracking-wider block mb-1">
-                    Workspace members
+                <div className="mt-0.5">
+                  <span className="text-[10.5px] font-bold text-gray-500 uppercase tracking-wider block mb-1.5">
+                    Workspace teammates
                   </span>
-                  <div className="max-h-28 overflow-y-auto divide-y divide-gray-100 bg-white rounded-lg border border-gray-200">
+                  <div className="max-h-36 overflow-y-auto divide-y divide-gray-100 bg-gray-50/40 rounded-xl border border-gray-200/80">
                     {nonMembers.map(u => (
-                      <div key={u.id} className="flex items-center justify-between p-1.5 px-2 hover:bg-gray-50 transition-colors">
+                      <div key={u.id} className="flex items-center justify-between p-1.5 px-2.5 hover:bg-white transition-colors">
                         <div className="flex items-center gap-2 min-w-0">
-                          <Avatar person={u.name.split(' ')[0].toLowerCase()} name={u.name} avatar={u.avatar} size={20} />
+                          <Avatar person={u.name.split(' ')[0].toLowerCase()} name={u.name} avatar={u.avatar} size={22} />
                           <div className="truncate">
                             <p className="text-[11.5px] font-bold text-gray-800 truncate leading-tight">{u.name}</p>
-                            <p className="text-[10px] text-gray-400 truncate">{u.email}</p>
+                            <p className="text-[10px] text-gray-400 truncate">{u.role || u.email}</p>
                           </div>
                         </div>
                         <button
-                          onClick={() => handleAddMember(u.email)}
+                          onClick={() =>
+                            isDirectMessage
+                              ? handleCreatePersonalGroup(u.id)
+                              : handleAddMember(u.email)
+                          }
                           disabled={isAdding}
-                          className="px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 text-[11px] font-extrabold transition-colors shrink-0 ml-1"
+                          className="px-2 py-0.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-[11px] font-extrabold transition-colors shrink-0 ml-1 cursor-pointer"
                         >
-                          + Invite
+                          {isDirectMessage ? "+ Group" : "+ Invite"}
                         </button>
                       </div>
                     ))}
@@ -769,7 +676,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
         )}
 
         {/* Members Section */}
-        <div className="shrink-0 flex flex-col gap-1.5">
+        <div className="shrink-0 rounded-2xl border border-gray-200/80 bg-white p-3.5 flex flex-col gap-2 shadow-2xs">
           {showSearch && (
             <div className="pb-1">
               <input
@@ -811,7 +718,9 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                             {m.name} {isYou && <span className="text-gray-500 font-normal">(You)</span>}
                           </span>
                           <span className="text-[11px] text-gray-500 leading-tight mt-0.5">
-                            {info?.creatorId === m.id ? "Channel creator" : "Member"}
+                            {info?.creatorId === m.id
+                              ? `${m.role || "Member"} · Channel creator`
+                              : m.role || "Member"}
                           </span>
                         </div>
                       </div>
@@ -917,9 +826,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
 
         {/* Tasks Section */}
         {!isDirectMessage && (
-          <>
-            <div className="h-px bg-gray-100 w-full shrink-0" />
-            <div className="shrink-0">
+          <div className="shrink-0 rounded-2xl border border-gray-200/80 bg-white p-3.5 shadow-2xs">
               <div className="flex items-center justify-between mb-1.5">
                 <span className="text-[12px] font-bold text-gray-900">
                   Tasks
@@ -956,13 +863,10 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                 )}
               </ul>
             </div>
-          </>
         )}
 
-        <div className="h-px bg-gray-100 w-full shrink-0" />
-
         {/* Files Section */}
-        <div className="shrink-0 pb-2">
+        <div className="shrink-0 rounded-2xl border border-gray-200/80 bg-white p-3.5 shadow-2xs pb-3">
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-[12px] font-bold text-gray-900">
               Shared Files

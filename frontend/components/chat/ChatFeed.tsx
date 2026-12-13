@@ -37,10 +37,11 @@ import {
   CheckSquare,
   FileText,
   ArrowLeft,
+  Users,
+  Lock,
 } from "lucide-react";
 import ChatWallpaperModal from "./ChatWallpaperModal";
 import { useTemplates } from "@/lib/useTemplates";
-import { useBoardBackgrounds } from "@/lib/useAdminData";
 import TemplateTabRenderer from "./templates/TemplateTabRenderer";
 
 const VideoCall = dynamic(() => import("./VideoCall"), { ssr: false });
@@ -246,7 +247,6 @@ const getFileIconProps = (name: string, type?: string) => {
 };
 
 export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }: { channelId?: string, refreshTrigger?: number }) {
-  const dynamicBackgrounds = useBoardBackgrounds();
   const [activeTab, setActiveTab] = useState("Messages");
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -289,11 +289,21 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
   const [incomingCallOffer, setIncomingCallOffer] = useState<CallOffer | null>(null);
   const isDirectMessage = channelId.startsWith("dm-");
   const isGeneralChannel = Boolean(currentWorkspace && channelId === `c-general-ws-${currentWorkspace.id}`);
-  // Channel creators and workspace admins (decided by the server) can ring the whole channel.
-  const isAdmin = Boolean(info?.canManage) || isDirectMessage;
   const canManageTasks = Boolean(currentWorkspace?.isOwner) || can("tasks:edit_all");
   const canCreateTasks = Boolean(currentWorkspace?.isOwner) || can("tasks:create");
-  const channelLabel = info?.name ? (isDirectMessage ? info.name : `#${info.name}`) : isDirectMessage ? "Direct message" : "";
+  const channelLabel = isGeneralChannel
+    ? "Common Group"
+    : info?.name
+      ? isDirectMessage
+        ? info.name.replace(/^@/, "")
+        : `#${info.name}`
+      : isDirectMessage
+        ? "Direct message"
+        : "";
+  const dmPartner = isDirectMessage
+    ? info?.members?.find((m) => String(m.id) !== currentUserId) || info?.members?.[0]
+    : null;
+  const dmRole = isDirectMessage ? info?.role || dmPartner?.role || null : null;
 
   // Stable props for the call overlay: new objects here would restart the call on every render.
   const callUser = useMemo(
@@ -674,7 +684,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
   const matchingTemplate = dynamicTemplates.find(
     (t) => t.id === activeTemplateId || t.templateConfig?.bgImage === chatBg
   );
-  const matchingPhotoName = dynamicBackgrounds.find((b) => b.image === chatBg)?.name;
 
   const topLevelMessages = useMemo(() => messages.filter((m) => !m.parentId), [messages]);
   const repliesByParent = useMemo(() => {
@@ -730,6 +739,14 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
       toast.error(result.error || "Message could not be sent");
       return false;
     }
+    window.dispatchEvent(
+      new CustomEvent("conversation-activity-local", {
+        detail: {
+          channelId: canonicalConversationId(channelId, currentUserId),
+          createdAt: new Date().toISOString(),
+        },
+      }),
+    );
     return true;
   };
 
@@ -961,7 +978,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
     setTimeout(() => setCopied(false), 2000);
   };
 
-  const renderMessageText = (text: string) => {
+  const renderMessageText = (text: string, isOwn = false) => {
     const lines = text.split("\n");
     return lines.map((line, idx) => {
       const parts = line.split(/(@\w+(?:\s+\w+)?)/g);
@@ -972,10 +989,12 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
               return (
                 <span
                   key={pIdx}
-                  className={`font-bold px-1 py-0.5 rounded-md mx-0.5 ${
-                    hasCustomBg
-                      ? "bg-blue-500/30 text-blue-200 border border-blue-400/30"
-                      : "bg-blue-50 text-[#2563EB]"
+                  className={`font-bold px-1.5 py-0.5 rounded-md mx-0.5 ${
+                    isOwn
+                      ? "bg-white/20 text-white"
+                      : hasCustomBg
+                        ? "bg-blue-500/30 text-blue-200 border border-blue-400/30"
+                        : "bg-indigo-50 text-indigo-700"
                   }`}
                 >
                   {part}
@@ -995,140 +1014,144 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
 
       <div className="flex-1 min-w-0 border-r border-gray-200/80 bg-white flex flex-col h-full overflow-hidden select-none">
         {/* Top Header Bar */}
-        <div className="shrink-0 border-b border-gray-200/80 px-3 sm:px-5 flex flex-col justify-between bg-white z-10 pt-2">
-          <div className="flex items-center justify-between gap-2 sm:gap-4">
-            <div className="flex items-center gap-1 min-w-0">
+        <div className="shrink-0 border-b border-gray-200/80 bg-white z-10 px-4 sm:px-6 pt-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 onClick={() => window.dispatchEvent(new CustomEvent("chat-show-list"))}
-                className="md:hidden -ml-1 shrink-0 rounded-lg p-1.5 text-gray-500 hover:bg-gray-50 hover:text-gray-800"
+                className="md:hidden -ml-1 shrink-0 rounded-xl p-1.5 text-gray-500 hover:bg-gray-100 hover:text-gray-800"
                 aria-label="Back to conversations"
                 title="Back to conversations"
               >
                 <ArrowLeft size={18} />
               </button>
-              <div className="flex flex-col min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="text-[17px] font-black tracking-tight text-gray-900 truncate">{channelLabel}</span>
-                  {matchingTemplate && (
-                    <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10.5px] font-bold flex items-center gap-1 shadow-2xs">
-                      <Sparkles size={11} className="text-indigo-500" />
-                      <span>{matchingTemplate.name}</span>
+
+              {isDirectMessage ? (
+                <Avatar
+                  person={dmPartner?.avatarPerson || channelLabel.split(" ")[0]?.toLowerCase()}
+                  name={channelLabel}
+                  avatar={info?.avatar ?? dmPartner?.avatar}
+                  size={38}
+                />
+              ) : isGeneralChannel ? (
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-500/20">
+                  <Users size={18} strokeWidth={2.3} />
+                </div>
+              ) : (
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border bg-amber-50 border-amber-200/70 text-amber-700">
+                  <Lock size={16} strokeWidth={2.4} />
+                </div>
+              )}
+
+              <div className="min-w-0">
+                <div className="flex items-center gap-2 min-w-0">
+                  <h2
+                    className={
+                      isGeneralChannel
+                        ? "text-[17px] font-extrabold tracking-tight bg-gradient-to-r from-gray-950 via-indigo-950 to-indigo-700 bg-clip-text text-transparent truncate"
+                        : "text-[16px] font-black tracking-tight text-gray-900 truncate"
+                    }
+                  >
+                    {channelLabel}
+                  </h2>
+                  {isDirectMessage && dmRole && (
+                    <span
+                      className={`shrink-0 rounded-md border px-2 py-0.5 text-[10.5px] font-bold ${
+                        dmRole === "Admin"
+                          ? "bg-indigo-50 text-indigo-700 border-indigo-200/80"
+                          : dmRole === "Manager"
+                            ? "bg-violet-50 text-violet-700 border-violet-200/80"
+                            : dmRole === "Team Lead"
+                              ? "bg-amber-50 text-amber-800 border-amber-200/80"
+                              : "bg-slate-100 text-slate-700 border-slate-200"
+                      }`}
+                    >
+                      {dmRole}
+                    </span>
+                  )}
+                  {!isDirectMessage && !isGeneralChannel && info && (
+                    <span className="shrink-0 rounded-md border border-amber-200/80 bg-amber-50 px-2 py-0.5 text-[10.5px] font-bold text-amber-800">
+                      Private Group
                     </span>
                   )}
                 </div>
-                {info?.description && (
-                  <span className="text-[11.5px] font-medium text-gray-600 truncate mt-0.5">{info.description}</span>
+                {isDirectMessage ? (
+                  dmPartner?.email ? (
+                    <p className="text-[11.5px] font-medium text-gray-500 truncate mt-0.5">
+                      {dmPartner.email}
+                    </p>
+                  ) : null
+                ) : (
+                  <p className="text-[11.5px] font-medium text-gray-500 truncate mt-0.5">
+                    {info?.description || `${info?.members?.length ?? 0} members`}
+                  </p>
                 )}
               </div>
             </div>
 
             {/* Right actions */}
-            <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-              <div className="hidden sm:flex items-center -space-x-1.5 overflow-hidden">
-                {info?.members?.slice(0, 4).map((m, i: number) => (
-                  <Avatar key={i} person={m.avatarPerson} name={m.name} avatar={m.avatar} size={26} ring />
-                ))}
-                {(info?.members.length ?? 0) > 4 && (
-                  <span className="flex h-[26px] items-center justify-center rounded-full bg-gray-100 px-2 text-[11px] font-black text-gray-700 ring-2 ring-white shadow-2xs">
-                    +{(info?.members.length ?? 0) - 4}
-                  </span>
-                )}
-              </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                onClick={() => setIsWallpaperModalOpen(true)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[12px] font-bold transition-colors cursor-pointer ${
+                  hasCustomBg
+                    ? "bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100"
+                    : "border-gray-200 bg-white text-gray-700 hover:bg-gray-50 hover:text-indigo-600"
+                }`}
+                title="Customize wallpaper & templates"
+                aria-label="Customize wallpaper & templates"
+              >
+                <Sparkles size={14} className={hasCustomBg ? "text-indigo-600" : "text-gray-500"} />
+                <span className="hidden sm:inline">Customize</span>
+              </button>
 
-              <div className="flex items-center gap-1.5">
-                {/* Wallpaper & Templates Button */}
-                <button
-                  onClick={() => setIsWallpaperModalOpen(true)}
-                  className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-bold transition-all shadow-2xs cursor-pointer ${
-                    hasCustomBg
-                      ? "bg-indigo-50 border-indigo-200 text-indigo-700 hover:bg-indigo-100"
-                      : "border-gray-200/90 bg-white hover:bg-gray-50 text-gray-700 hover:text-indigo-600"
-                  }`}
-                  title="Change chat background wallpaper & templates"
-                >
-                  <Sparkles size={13} className={hasCustomBg ? "text-indigo-600" : "text-gray-500"} />
-                  <span className="hidden sm:inline">{matchingPhotoName ? matchingPhotoName.split(' ')[0] : hasCustomBg ? "Wallpaper" : "Templates"}</span>
-                </button>
-
-                {can("channels:create") && (
-                  <button
-                    onClick={() => window.dispatchEvent(new CustomEvent('open-create-channel'))}
-                    className="hidden md:flex items-center gap-1.5 rounded-full border border-gray-200/90 bg-white hover:bg-gray-50 text-gray-700 hover:text-blue-600 px-3 py-1.5 text-[12px] font-bold transition-all shadow-2xs"
-                    title="Create New Channel"
-                  >
-                    <Plus size={13} strokeWidth={2.5} />
-                    <span>New Channel</span>
-                  </button>
-                )}
-
-                <button
-                  onClick={() => {
-                    setIsInCall(true);
-                    setIncomingCallOffer(null);
-                  }}
-                  className="flex items-center gap-1.5 rounded-full bg-[#5E43FF] px-3 sm:px-4 py-1.5 text-[12px] font-bold text-white hover:bg-indigo-600 transition-colors shadow-sm"
-                  aria-label="Join call"
-                >
-                  <Video size={14} strokeWidth={2.5} />
-                  <span className="hidden sm:inline">Join call</span>
-                </button>
-                
-                {/* Ring Channel Button */}
-                {isAdmin && (
-                  <button
-                    onClick={() => {
-                      setIsInCall(true);
-                      setIncomingCallOffer(null);
-                      socketRef.current?.emit('invite_video_call', { channelId, channelName: channelLabel });
-                    }}
-                    className="flex items-center justify-center w-8 h-8 rounded-full bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors shadow-sm border border-indigo-200"
-                    title="Ring entire channel"
-                  >
-                    <PhoneCall size={14} strokeWidth={2.5} />
-                  </button>
-                )}
-              </div>
+              <button
+                onClick={() => {
+                  setIsInCall(true);
+                  setIncomingCallOffer(null);
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-[12px] font-bold text-white hover:bg-indigo-700 transition-colors shadow-xs cursor-pointer"
+                aria-label="Join call"
+              >
+                <Video size={14} strokeWidth={2.4} />
+                <span className="hidden sm:inline">Join call</span>
+              </button>
 
               <button
                 onClick={() => window.dispatchEvent(new CustomEvent("toggle-chat-info"))}
-                className="text-gray-400 hover:text-gray-700 p-1 rounded-lg hover:bg-gray-50 transition-colors"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-500 hover:bg-gray-50 hover:text-gray-800 transition-colors cursor-pointer"
                 title="Conversation details"
                 aria-label="Conversation details"
               >
-                <Info size={18} />
+                <Info size={16} />
               </button>
             </div>
           </div>
 
-          {/* Tabs row */}
-          <div className="flex items-center gap-4 sm:gap-6 mt-2 -mb-px overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          {/* Navigation Tabs */}
+          <div className="flex items-center gap-5 mt-3 -mb-px overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {tabs.map((tab) => {
               const isActive = activeTab === tab;
               return (
                 <button
                   key={tab}
                   onClick={() => setActiveTab(tab)}
-                  className={`pb-2 text-[13px] font-bold border-b-2 transition-all flex shrink-0 items-center gap-1.5 cursor-pointer ${
+                  className={`pb-2.5 text-[12.5px] font-bold border-b-2 transition-all flex shrink-0 items-center gap-1.5 cursor-pointer ${
                     isActive
-                      ? "border-[#0C66E4] text-[#0C66E4]"
+                      ? "border-indigo-600 text-indigo-600"
                       : "border-transparent text-gray-500 hover:text-gray-800"
                   }`}
                 >
                   {tab === "Messages" ? (
-                    <MessageSquare size={13} className={isActive ? "text-[#0C66E4]" : "text-gray-400"} />
+                    <MessageSquare size={14} className={isActive ? "text-indigo-600" : "text-gray-400"} />
                   ) : tab === "Tasks" ? (
-                    <CheckSquare size={13} className={isActive ? "text-[#0C66E4]" : "text-gray-400"} />
+                    <CheckSquare size={14} className={isActive ? "text-indigo-600" : "text-gray-400"} />
                   ) : tab === "Files" ? (
-                    <FileText size={13} className={isActive ? "text-[#0C66E4]" : "text-gray-400"} />
+                    <FileText size={14} className={isActive ? "text-indigo-600" : "text-gray-400"} />
                   ) : (
-                    <Layout size={13} className={isActive ? "text-[#0C66E4]" : "text-gray-400"} />
+                    <Layout size={14} className={isActive ? "text-indigo-600" : "text-gray-400"} />
                   )}
                   <span>{tab === "Messages" ? "Chat" : tab}</span>
-                  {matchingTemplate && !["Messages", "Tasks", "Files"].includes(tab) && (
-                    <span className="text-[9px] px-1.5 py-0.2 rounded-full bg-indigo-100 text-indigo-700 font-extrabold">
-                      Template
-                    </span>
-                  )}
                 </button>
               );
             })}
@@ -1138,7 +1161,11 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         {activeTab === "Messages" && (
           <div
             className={`flex-1 min-h-0 flex flex-col justify-between overflow-hidden relative transition-colors duration-300 ${
-              !hasCustomBg ? "bg-white" : isGradBg ? `bg-gradient-to-br ${chatBg}` : ""
+              !hasCustomBg
+                ? "bg-gradient-to-br from-slate-50 via-indigo-50/45 to-sky-50/50"
+                : isGradBg
+                  ? `bg-gradient-to-br ${chatBg}`
+                  : ""
             }`}
             style={
               isPhotoBg
@@ -1151,8 +1178,13 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                 : {}
             }
           >
-            {/* Ambient Dark Overlay for contrast when wallpaper is active */}
-            {hasCustomBg && (
+            {/* Subtle ambient glass sheen on light mode, or dark overlay on wallpapers */}
+            {!hasCustomBg ? (
+              <div className="pointer-events-none absolute inset-0 overflow-hidden z-0">
+                <div className="absolute -top-24 -right-24 h-72 w-72 rounded-full bg-indigo-200/35 blur-3xl" />
+                <div className="absolute -bottom-24 -left-24 h-72 w-72 rounded-full bg-sky-200/35 blur-3xl" />
+              </div>
+            ) : (
               <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-[0.4px] pointer-events-none z-0" />
             )}
 
@@ -1231,32 +1263,27 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                     Try again
                   </button>
                 </div>
-              ) : (
-              <div className="flex flex-col gap-3 pb-6 pt-6 px-1 max-w-4xl">
+              ) : !isDirectMessage ? (
+              <div className="flex flex-col gap-3 pb-4 pt-4 px-1 max-w-4xl">
                 <h1 className={`text-[22px] lg:text-[24px] font-extrabold mb-1 break-words ${
                   hasCustomBg ? "text-white drop-shadow-md" : "text-gray-900"
                 }`}>
-                  {isDirectMessage
-                    ? `This is the beginning of your conversation with ${(info?.name || "").replace(/^@/, "") || "this person"}`
-                    : `Welcome to ${channelLabel || "the channel"}`}
+                  {`Welcome to ${channelLabel || "the channel"}`}
                 </h1>
                 <p className={`text-[13.5px] font-medium ${
                   hasCustomBg ? "text-white/90 drop-shadow-xs font-semibold" : "text-gray-600"
                 }`}>
-                  {isDirectMessage
-                    ? "Only the two of you can see these messages."
-                    : isGeneralChannel
-                      ? "Everyone in the workspace is in this channel. Share announcements, files and tasks with the whole team."
-                      : "This is the start of the channel. Messages, files and tasks shared here are visible to its members."}
+                  {isGeneralChannel
+                    ? "Everyone in the workspace is in this channel. Share announcements, files and tasks with the whole team."
+                    : "This is the start of the channel. Messages, files and tasks shared here are visible to its members."}
                 </p>
 
-                {!isDirectMessage && (
                 <div className="flex flex-col sm:flex-row gap-4 mt-4">
                   {info?.canManage && !isGeneralChannel && (
                     <button type="button" onClick={() => setIsInviteModalOpen(true)} className={`flex-1 rounded-2xl p-5 border cursor-pointer hover:shadow-md transition-all flex flex-col text-left ${
                         hasCustomBg
                           ? "bg-slate-900/60 backdrop-blur-md border-white/15 text-white shadow-xl hover:bg-slate-900/75 hover:border-white/25"
-                          : "bg-[#FDF1F5] border-pink-100/50 hover:border-pink-200"
+                          : "bg-white/75 backdrop-blur-md border-pink-200/70 shadow-2xs hover:bg-white/90"
                     }`}>
                       <h3 className={`font-extrabold text-[14px] mb-1 ${hasCustomBg ? "text-white" : "text-gray-900"}`}>Invite people</h3>
                       <p className={`text-[12.5px] font-medium ${hasCustomBg ? "text-white/75" : "text-gray-600"}`}>Add teammates to this channel by email</p>
@@ -1266,15 +1293,14 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   <button type="button" onClick={() => setIsWallpaperModalOpen(true)} className={`flex-1 rounded-2xl p-5 border cursor-pointer hover:shadow-md transition-all flex flex-col text-left ${
                         hasCustomBg
                           ? "bg-slate-900/60 backdrop-blur-md border-white/15 text-white shadow-xl hover:bg-slate-900/75 hover:border-white/25"
-                          : "bg-[#FFF8E6] border-amber-100/50 hover:border-amber-200"
+                          : "bg-white/75 backdrop-blur-md border-amber-200/70 shadow-2xs hover:bg-white/90"
                   }`}>
                     <h3 className={`font-extrabold text-[14px] mb-1 ${hasCustomBg ? "text-white" : "text-gray-900"}`}>Browse templates</h3>
                     <p className={`text-[12.5px] font-medium ${hasCustomBg ? "text-white/75" : "text-gray-600"}`}>Explore channel templates &amp; backgrounds</p>
                   </button>
                 </div>
-                )}
               </div>
-              )}
+              ) : null}
 
               {topLevelMessages.map((m, index) => {
                 const date = messageDate(m);
@@ -1297,13 +1323,15 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                 )}
                 <div
                   id={`message-${m.id}`}
-                  className={`group flex items-start gap-3 transition-all shrink-0 relative ${
-                    hasCustomBg
-                      ? "rounded-xl px-2.5 py-1.5 -mx-1 hover:bg-white/10 transition-colors"
-                      : "rounded-xl px-2 py-1 -mx-2 hover:bg-gray-50/60 transition-colors"
+                  className={`group flex items-end gap-2.5 shrink-0 relative ${
+                    isOwnMessage ? "flex-row-reverse" : ""
                   }`}
                 >
-                  <div className="absolute -top-3 right-4 opacity-0 group-hover:opacity-100 transition-opacity bg-white border border-gray-200 rounded-lg shadow-sm flex items-center p-0.5 z-10">
+                  <div
+                    className={`absolute -top-3 ${
+                      isOwnMessage ? "left-4" : "right-4"
+                    } opacity-0 group-hover:opacity-100 transition-opacity bg-white/95 backdrop-blur-md border border-gray-200/90 rounded-xl shadow-md flex items-center p-0.5 z-10`}
+                  >
                     <div className="group/reaction relative flex items-center">
                       <div className="absolute right-full mr-1 bg-white border border-gray-200 rounded-lg shadow-sm items-center p-0.5 hidden group-hover/reaction:flex gap-0.5">
                         {['👍', '❤️', '😂', '😮', '😢'].map(emoji => (
@@ -1380,34 +1408,34 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                     )}
                   </div>
 
-                  <div className="shrink-0 pt-0.5">
-                    <Avatar person={m.senderPerson} name={m.senderName} avatar={m.senderAvatar} size={32} />
+                  <div className="shrink-0 mb-0.5">
+                    <Avatar person={m.senderPerson} name={m.senderName} avatar={m.senderAvatar} size={30} />
                   </div>
 
-                  <div className="flex-1 min-w-0 pr-2">
+                  <div className={`max-w-[78%] sm:max-w-[70%] min-w-0 flex flex-col ${isOwnMessage ? "items-end" : "items-start"}`}>
                     {/* Sender Header */}
-                    <div className="flex items-baseline gap-2.5 mb-0.5">
-                      <span className={`text-[13.5px] font-bold ${
-                        hasCustomBg ? "text-white drop-shadow-sm" : "text-gray-900"
+                    <div className={`flex items-baseline gap-2 mb-1 px-1 ${isOwnMessage ? "flex-row-reverse" : ""}`}>
+                      <span className={`text-[12px] font-bold ${
+                        hasCustomBg ? "text-white drop-shadow-sm" : "text-gray-800"
                       }`}>
-                        {m.senderName}
+                        {isOwnMessage ? "You" : m.senderName}
                       </span>
                       <span
-                        className={`text-[11.5px] font-normal ${hasCustomBg ? "text-white/70" : "text-gray-600"}`}
+                        className={`text-[10.5px] font-medium ${hasCustomBg ? "text-white/70" : "text-gray-400"}`}
                         title={date?.toLocaleString()}
                       >
                         {formatMessageTime(m)}
                       </span>
                       {m.isEdited && (
-                        <span className={`text-[10px] font-medium ml-1 ${
+                        <span className={`text-[10px] font-medium ${
                           hasCustomBg ? "text-white/60" : "text-gray-400"
                         }`}>(edited)</span>
                       )}
                     </div>
 
-                    {/* Message text */}
+                    {/* Message Bubble */}
                     {inlineEditMessageId === m.id ? (
-                      <div className="mt-1 mb-2">
+                      <div className="mt-1 mb-2 w-full min-w-[240px]">
                         <textarea
                           value={inlineEditText}
                           onChange={(e) => setInlineEditText(e.target.value)}
@@ -1422,34 +1450,41 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                             }
                           }}
                           aria-label="Edit message"
-                          className="w-full border border-gray-300 rounded-lg p-2 text-[13px] text-gray-900 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 resize-none overflow-hidden bg-white shadow-sm"
+                          className="w-full border border-indigo-300 rounded-xl p-2.5 text-[13px] text-gray-900 focus:outline-none focus:border-indigo-500 focus:ring-2 focus:ring-indigo-100 resize-none overflow-hidden bg-white/90 backdrop-blur-md shadow-sm"
                           rows={Math.max(1, inlineEditText.split('\n').length)}
                           autoFocus
                         />
                         <div className="flex items-center gap-2 mt-2">
                           <button
                             onClick={cancelInlineEdit}
-                            className="px-3 py-1.5 rounded-lg text-[12px] font-bold text-gray-600 hover:bg-gray-100 transition-colors bg-gray-50 border border-gray-200"
+                            className="px-3 py-1.5 rounded-lg text-[12px] font-bold text-gray-600 hover:bg-gray-100 transition-colors bg-white border border-gray-200"
                           >
                             Cancel
                           </button>
                           <button
                             onClick={() => void saveInlineEdit(m)}
-                            className="px-3 py-1.5 rounded-lg text-[12px] font-bold text-white bg-blue-600 hover:bg-blue-700 transition-colors shadow-sm"
+                            className="px-3 py-1.5 rounded-lg text-[12px] font-bold text-white bg-indigo-600 hover:bg-indigo-700 transition-colors shadow-sm"
                           >
                             Save changes
                           </button>
                           <span className="text-[11px] text-gray-400">Enter to save · Esc to cancel</span>
                         </div>
                       </div>
-
-                    ) : (
-                      <div className={`text-[13px] leading-normal font-normal ${
-                        hasCustomBg ? "text-white/95 drop-shadow-xs" : "text-gray-800"
-                      }`}>
-                        {renderMessageText(m.text)}
+                    ) : m.text.trim() ? (
+                      <div
+                        className={`text-[13.5px] leading-relaxed font-normal px-3.5 py-2.5 backdrop-blur-md border transition-all break-words ${
+                          isOwnMessage
+                            ? hasCustomBg
+                              ? "rounded-2xl rounded-tr-sm bg-indigo-600/80 border-indigo-300/35 text-white shadow-lg"
+                              : "rounded-2xl rounded-tr-sm bg-gradient-to-br from-indigo-600/95 to-indigo-700/95 border-indigo-500/40 text-white shadow-[0_4px_14px_rgba(79,70,229,0.18)]"
+                            : hasCustomBg
+                              ? "rounded-2xl rounded-tl-sm bg-slate-900/65 border-white/20 text-white/95 shadow-lg"
+                              : "rounded-2xl rounded-tl-sm bg-white/80 border-white/90 ring-1 ring-gray-200/70 text-gray-800 shadow-[0_2px_12px_rgba(15,23,42,0.05)]"
+                        }`}
+                      >
+                        {renderMessageText(m.text, isOwnMessage)}
                       </div>
-                    )}
+                    ) : null}
 
                     {Object.entries(m.reactions ?? {}).some(([, userIds]) => userIds.length > 0) && (
                       <div className="mt-1.5 flex flex-wrap items-center gap-1" aria-label="Message reactions">
@@ -1571,7 +1606,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
             </div>
 
             {/* Bottom Chat Input Bar */}
-            <div className={`shrink-0 px-5 pb-4 pt-2 transition-colors relative z-10 ${hasCustomBg ? "bg-transparent" : "bg-white"}`}>
+            <div className="shrink-0 px-5 pb-4 pt-2 transition-colors relative z-10 bg-transparent">
               {/* Typing indicator */}
               {typingUsers.length > 0 && (
                 <div className="flex items-center gap-2 mb-2 px-1 animate-in fade-in duration-200">
@@ -1590,10 +1625,10 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                 </div>
               )}
 
-              <div className={`rounded-2xl p-2.5 px-3 flex flex-col justify-between gap-2.5 transition-all ${
+              <div className={`rounded-2xl p-2.5 px-3 flex flex-col justify-between gap-2.5 transition-all backdrop-blur-xl ${
                 hasCustomBg
-                  ? "bg-slate-900/80 backdrop-blur-md border border-white/20 shadow-xl"
-                  : "border border-gray-200/90 bg-white shadow-2xs"
+                  ? "bg-slate-900/80 border border-white/20 shadow-xl"
+                  : "border border-white/90 ring-1 ring-gray-200/70 bg-white/80 shadow-[0_4px_20px_rgba(15,23,42,0.06)]"
               }`}>
 
                 {/* Pending Attachment UI */}

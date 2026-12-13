@@ -15,10 +15,10 @@ type Props = {
 export default function InboxDetail({ item, onClose, onToggleRead, onDelete }: Props) {
   if (!item) {
     return (
-      <div className="hidden lg:flex w-[360px] xl:w-[450px] shrink-0 bg-white flex-col items-center justify-center h-full border-l border-gray-200/80 text-center p-6 text-gray-400 select-none">
+      <div className="hidden lg:flex w-[360px] xl:w-[450px] shrink-0 bg-white flex-col items-center justify-center h-full border-l border-gray-200/80 text-center p-6 text-gray-600 select-none">
         <Mail size={38} className="mb-2 text-gray-300" strokeWidth={1.4} />
         <p className="text-sm font-bold text-gray-700">No notification selected</p>
-        <p className="text-[12px] text-gray-400 mt-0.5">Select a notification to see its details.</p>
+        <p className="text-[12px] text-gray-600 mt-0.5">Select a notification to see its details.</p>
       </div>
     );
   }

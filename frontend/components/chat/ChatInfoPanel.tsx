@@ -652,7 +652,7 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
                           <Avatar person={u.name.split(' ')[0].toLowerCase()} name={u.name} avatar={u.avatar} size={22} />
                           <div className="truncate">
                             <p className="text-[11.5px] font-bold text-gray-800 truncate leading-tight">{u.name}</p>
-                            <p className="text-[10px] text-gray-400 truncate">{u.role || u.email}</p>
+                            <p className="text-[10px] text-gray-600 truncate">{u.role || u.email}</p>
                           </div>
                         </div>
                         <button

@@ -11,7 +11,7 @@ export default function AdminTopbar({ title, subtitle }: { title: string; subtit
     <header className="h-14 px-8 border-b border-gray-200/80 bg-white flex items-center justify-between shrink-0 select-none z-10">
       <div className="min-w-0">
         <h2 className="text-[15px] font-black text-gray-900 tracking-tight leading-tight truncate">{title}</h2>
-        {subtitle && <p className="text-[11px] font-semibold text-gray-400 truncate">{subtitle}</p>}
+        {subtitle && <p className="text-[11px] font-semibold text-gray-600 truncate">{subtitle}</p>}
       </div>
 
       <div className="flex items-center gap-4 shrink-0">

@@ -206,17 +206,22 @@ export default function AdminUsersPage() {
           </div>
         )}
 
-        <div className="bg-white rounded-2xl border border-gray-200/80 shadow-2xs overflow-x-auto">
+        <div className="bg-white rounded-2xl border border-gray-200/80 shadow-2xs overflow-x-auto" aria-busy={loading}>
           {loading && users.length === 0 ? (
-            <div className="py-24 flex items-center justify-center text-gray-400 gap-2">
+            <div className="py-24 flex items-center justify-center text-gray-600 gap-2">
               <Loader2 className="animate-spin" size={20} />
               <span className="text-sm font-semibold">Loading users...</span>
             </div>
+          ) : loadError && users.length === 0 ? (
+            <div className="py-16 text-center text-gray-600">
+              <AlertCircle size={32} className="mx-auto mb-2 text-gray-500" />
+              <p className="text-sm font-bold">User list unavailable.</p>
+            </div>
           ) : users.length === 0 ? (
-            <div className="py-16 text-center text-gray-400">
-              <Users size={32} className="mx-auto mb-2 text-gray-300" />
+            <div className="py-16 text-center text-gray-600">
+              <Users size={32} className="mx-auto mb-2 text-gray-500" />
               <p className="text-sm font-bold text-gray-700">No users found</p>
-              {query && <p className="text-xs text-gray-400 mt-0.5">Try a different search term.</p>}
+              {query && <p className="text-xs text-gray-600 mt-0.5">Try a different search term.</p>}
             </div>
           ) : (
             <table className="w-full min-w-[720px] text-left border-collapse text-xs">
@@ -248,7 +253,7 @@ export default function AdminUsersPage() {
                               {u.name}
                               {isSelf && <span className="ml-1.5 text-[10px] font-bold text-indigo-600">(you)</span>}
                             </p>
-                            <p className="text-[11px] text-gray-400 font-medium">{u.email}</p>
+                            <p className="text-[11px] text-gray-600 font-medium">{u.email}</p>
                           </div>
                         </div>
                       </td>
@@ -264,7 +269,7 @@ export default function AdminUsersPage() {
                                 className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 border border-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-800"
                                 title={ws.workspaceName}
                               >
-                                <span className="text-indigo-500 font-semibold truncate max-w-[110px]">
+                                <span className="text-indigo-800 font-semibold truncate max-w-[110px]">
                                   {ws.workspaceName}:
                                 </span>
                                 <span>{ws.roleName}</span>
@@ -308,7 +313,7 @@ export default function AdminUsersPage() {
 
                       <td className="py-3.5 px-5 text-right">
                         {isSelf ? (
-                          <span className="text-[11px] font-semibold text-gray-400">—</span>
+                          <span className="text-[11px] font-semibold text-gray-600">—</span>
                         ) : (
                           <button
                             onClick={() => handleToggleStatus(u)}

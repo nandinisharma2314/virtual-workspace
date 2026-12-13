@@ -358,7 +358,7 @@ function WorkspaceFilesView() {
             <div className="flex flex-wrap items-baseline gap-3">
               <h1 className="text-[22px] font-extrabold text-gray-900 tracking-tight">File Manager</h1>
               {currentWorkspace?.name && (
-                <span className="text-[13px] text-gray-400 font-semibold">{currentWorkspace.name}</span>
+                <span className="text-[13px] text-gray-600 font-semibold">{currentWorkspace.name}</span>
               )}
             </div>
             <p className="text-[12.5px] text-gray-500 mt-1">Workspace files. Files shared in chats stay with their conversation.</p>
@@ -397,12 +397,12 @@ function WorkspaceFilesView() {
         {/* Section Title */}
         <div className="flex items-baseline gap-3 mb-6">
           <h2 className="text-[18px] font-extrabold text-gray-900">Files</h2>
-          <span className="text-[12px] text-gray-400 font-semibold">{filteredAndSortedFiles.length} items</span>
+          <span className="text-[12px] text-gray-600 font-semibold">{filteredAndSortedFiles.length} items</span>
         </div>
 
         {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between mb-8 gap-4">
-          <div className="flex flex-wrap items-center gap-3 flex-1 relative z-20">
+          <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0 relative z-20">
             {/* Search */}
             <div className="relative group">
               <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-purple-500 transition-colors" />
@@ -433,7 +433,7 @@ function WorkspaceFilesView() {
             />
           </div>
 
-          <div className="flex items-center gap-4 relative z-20">
+          <div className="flex flex-wrap items-center gap-4 relative z-20">
             <Dropdown
               label="Sort: Recent"
               options={sortOptions}
@@ -486,6 +486,7 @@ function WorkspaceFilesView() {
                         <button
                           onClick={(e) => handleDeleteFile(e, file.id)}
                           title="Delete file"
+                          aria-label={`Delete ${file.name}`}
                           className="absolute top-3.5 right-3.5 p-1.5 rounded-lg bg-white/60 hover:bg-white text-gray-400 hover:text-red-600 backdrop-blur-sm transition-all opacity-0 group-hover:opacity-100 shadow-sm"
                         >
                           <Trash2 size={15} strokeWidth={2} />
@@ -504,29 +505,30 @@ function WorkspaceFilesView() {
                         {file.name}
                       </h3>
                       {viewMode === "grid" && (
-                        <div className="text-[12px] font-semibold text-gray-400 mb-5">
+                        <div className="text-[12px] font-semibold text-gray-600 mb-5">
                           {file.size} <span className="mx-1.5">•</span> {file.type}
                         </div>
                       )}
                     </div>
                     {viewMode === "list" && (
                       <>
-                        <div className="text-[12px] font-semibold text-gray-400 w-1/4">
+                        <div className="text-[12px] font-semibold text-gray-600 w-1/4">
                           {file.type}
                         </div>
-                        <div className="text-[12px] font-semibold text-gray-400 w-1/6">
+                        <div className="text-[12px] font-semibold text-gray-600 w-1/6">
                           {file.size}
                         </div>
                       </>
                     )}
                   </div>
 
-                  <div className={`flex items-center ${viewMode === "grid" ? "justify-between" : "gap-4"} text-[11px] font-semibold text-gray-400`}>
+                  <div className={`flex items-center ${viewMode === "grid" ? "justify-between" : "gap-4"} text-[11px] font-semibold text-gray-600`}>
                     <span>{file.date}</span>
-                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                    <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                       <button
                         onClick={(e) => { e.stopPropagation(); handleFileClick(file); }}
                         title="Download file"
+                        aria-label={`Download ${file.name}`}
                         className="p-1.5 hover:bg-purple-50 text-gray-400 hover:text-purple-700 rounded-md transition-colors"
                       >
                         <Download size={15} />
@@ -535,6 +537,7 @@ function WorkspaceFilesView() {
                         <button
                           onClick={(e) => handleDeleteFile(e, file.id)}
                           title="Delete file"
+                          aria-label={`Delete ${file.name}`}
                           className="p-1.5 hover:bg-red-50 text-gray-400 hover:text-red-600 rounded-md transition-colors"
                         >
                           <Trash2 size={15} />
@@ -553,7 +556,7 @@ function WorkspaceFilesView() {
                 key="empty"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                className="col-span-full py-20 flex flex-col items-center justify-center text-gray-400"
+                className="col-span-full py-20 flex flex-col items-center justify-center text-gray-600"
               >
                 <FileText size={48} className="mb-4 text-gray-300" strokeWidth={1} />
                 <p className="text-[14px] font-semibold">No files yet</p>
@@ -566,7 +569,7 @@ function WorkspaceFilesView() {
                 key="no-match"
                 initial={{ opacity: 0 }}
                 animate={{ opacity: 1 }}
-                className="col-span-full py-20 flex flex-col items-center justify-center text-gray-400"
+                className="col-span-full py-20 flex flex-col items-center justify-center text-gray-600"
               >
                 <FileText size={48} className="mb-4 text-gray-300" strokeWidth={1} />
                 <p className="text-[14px] font-semibold">No files match your filters</p>
@@ -588,7 +591,7 @@ function WorkspaceFilesView() {
         {/* Recent Activity & Storage */}
         <div className="flex flex-col xl:flex-row gap-8 relative z-10">
           <div className="flex-1">
-            <h3 className="text-[11px] font-bold text-gray-400 tracking-[0.1em] uppercase mb-4">Recent Activity</h3>
+            <h3 className="text-[11px] font-bold text-gray-600 tracking-[0.1em] uppercase mb-4">Recent Activity</h3>
 
             {mostRecentFile ? (
               <motion.div
@@ -604,16 +607,16 @@ function WorkspaceFilesView() {
                   <div className="flex items-center gap-2 truncate">
                     <span className="text-[13px] font-medium text-gray-500">Latest file:</span>
                     <span className="text-[13px] font-bold text-gray-900 truncate">{mostRecentFile.name}</span>
-                    <span className="text-[12px] font-semibold text-gray-400 ml-2 shrink-0">{mostRecentFile.size}</span>
+                    <span className="text-[12px] font-semibold text-gray-600 ml-2 shrink-0">{mostRecentFile.size}</span>
                   </div>
 
-                  <div className="text-[11px] font-semibold text-gray-400 whitespace-nowrap">
+                  <div className="text-[11px] font-semibold text-gray-600 whitespace-nowrap">
                     {mostRecentFile.date}
                   </div>
                 </div>
               </motion.div>
             ) : (
-              <div className="bg-white border border-gray-200/80 rounded-[18px] p-6 text-center text-[13px] font-semibold text-gray-400 shadow-sm">
+              <div className="bg-white border border-gray-200/80 rounded-[18px] p-6 text-center text-[13px] font-semibold text-gray-600 shadow-sm">
                 No recent activity yet. Upload your first file above.
               </div>
             )}
@@ -632,7 +635,7 @@ function WorkspaceFilesView() {
               </div>
               <div className="flex items-baseline gap-1.5">
                 <span className="text-[22px] font-extrabold text-gray-900 tracking-tight">{formatFileSize(totalStorageBytes)}</span>
-                <span className="text-[12px] font-semibold text-gray-400">
+                <span className="text-[12px] font-semibold text-gray-600">
                   in {files.length} {files.length === 1 ? "file" : "files"}
                 </span>
               </div>

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { openSocket } from "@/lib/socket";
 import { useRouter, useSearchParams } from "next/navigation";
 import type { Socket } from "socket.io-client";
@@ -36,7 +36,7 @@ const itemVariants = {
   show: { opacity: 1, y: 0, transition: { type: "spring" as const, stiffness: 400, damping: 30, mass: 0.8 } },
 };
 
-const bgPalette = ["bg-emerald-500", "bg-sky-500", "bg-rose-500", "bg-indigo-500", "bg-amber-500", "bg-purple-500"];
+const bgPalette = ["bg-emerald-700", "bg-sky-700", "bg-rose-700", "bg-indigo-700", "bg-amber-800", "bg-purple-700"];
 
 const formatClock = (date: Date) => date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
@@ -76,6 +76,24 @@ function toCard(m: MeetingRecord, now: Date): MeetingCard {
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isMeetingRecord(value: unknown): value is MeetingRecord {
+  return isRecord(value) &&
+    typeof value.id === "number" &&
+    typeof value.title === "string" &&
+    typeof value.startTime === "string" && Number.isFinite(Date.parse(value.startTime)) &&
+    typeof value.endTime === "string" && Number.isFinite(Date.parse(value.endTime)) &&
+    (value.organizerId === undefined || value.organizerId === null || typeof value.organizerId === "number") &&
+    (value.canManage === undefined || typeof value.canManage === "boolean") &&
+    (value.attendees === undefined || (Array.isArray(value.attendees) && value.attendees.every((attendee) =>
+      isRecord(attendee) && typeof attendee.userId === "number" &&
+      (attendee.name === undefined || attendee.name === null || typeof attendee.name === "string") &&
+      (attendee.email === undefined || attendee.email === null || typeof attendee.email === "string"))));
+}
+
 export default function MeetingsView() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -84,9 +102,19 @@ export default function MeetingsView() {
   const canScheduleMeetings = can("meetings:create") || can("meetings:manage");
   const [currentUser, setCurrentUser] = useState<{ id: number; name: string; avatar?: string } | null>(null);
   const [callingMeeting, setCallingMeeting] = useState<{ id: number; title: string } | null>(null);
-  const [meetings, setMeetings] = useState<MeetingRecord[]>([]);
-  const [isLoaded, setIsLoaded] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const workspaceId = currentWorkspace?.id ?? null;
+  const [meetingData, setMeetingData] = useState<{
+    workspaceId: number | null;
+    meetings: MeetingRecord[];
+    isLoaded: boolean;
+    loadError: string | null;
+  }>({ workspaceId, meetings: [], isLoaded: false, loadError: null });
+  const scopedMeetingData = meetingData.workspaceId === workspaceId
+    ? meetingData
+    : { workspaceId, meetings: [], isLoaded: false, loadError: null };
+  const { meetings, isLoaded, loadError } = scopedMeetingData;
+  const requestGeneration = useRef(0);
+  const activeRequest = useRef<AbortController | null>(null);
   const [now, setNow] = useState(() => new Date());
   const [searchQuery, setSearchQuery] = useState("");
   const [formState, setFormState] = useState<{ open: boolean; meeting: MeetingRecord | null }>({ open: false, meeting: null });
@@ -96,33 +124,65 @@ export default function MeetingsView() {
 
   // Meetings that have not ended yet, soonest first.
   const fetchMeetings = useCallback(async () => {
-    if (!currentWorkspace?.id) return;
+    if (!workspaceId) return;
+    activeRequest.current?.abort();
+    const controller = new AbortController();
+    activeRequest.current = controller;
+    const generation = ++requestGeneration.current;
     const from = new Date().toISOString();
-    return fetch(`${API_URL}/meetings?from=${encodeURIComponent(from)}`, { headers: getAuthHeaders() })
-      .then(async (res) => {
-        // Shown in place of the list (the list also refreshes every minute, so no toasts).
-        if (!res.ok) {
-          setLoadError(await readApiError(res, "Meetings could not be loaded."));
-          return;
-        }
-        const data = await res.json();
-        setMeetings(Array.isArray(data) ? data : []);
-        setLoadError(null);
-        setNow(new Date());
-      })
-      .catch(() => {
-        setLoadError(NETWORK_ERROR_MESSAGE);
-      })
-      .finally(() => {
-        setIsLoaded(true);
+    try {
+      const res = await fetch(`${API_URL}/meetings?from=${encodeURIComponent(from)}`, {
+        headers: getAuthHeaders(),
+        signal: controller.signal,
       });
-  }, [currentWorkspace?.id]);
+      if (controller.signal.aborted || generation !== requestGeneration.current) return;
+      if (!res.ok) {
+        const message = await readApiError(res, "Meetings could not be loaded.");
+        if (controller.signal.aborted || generation !== requestGeneration.current) return;
+        setMeetingData((previous) => ({
+          workspaceId,
+          meetings: previous.workspaceId === workspaceId ? previous.meetings : [],
+          isLoaded: true,
+          loadError: message,
+        }));
+        return;
+      }
+      const data: unknown = await res.json();
+      if (controller.signal.aborted || generation !== requestGeneration.current) return;
+      if (!Array.isArray(data) || !data.every(isMeetingRecord)) throw new Error("Meetings response was invalid.");
+      setMeetingData({ workspaceId, meetings: data, isLoaded: true, loadError: null });
+      setNow(new Date());
+    } catch {
+      if (controller.signal.aborted || generation !== requestGeneration.current) return;
+      setMeetingData((previous) => ({
+        workspaceId,
+        meetings: previous.workspaceId === workspaceId ? previous.meetings : [],
+        isLoaded: true,
+        loadError: NETWORK_ERROR_MESSAGE,
+      }));
+    } finally {
+      if (!controller.signal.aborted && generation === requestGeneration.current) {
+        setMeetingData((previous) => previous.workspaceId === workspaceId ? { ...previous, isLoaded: true } : previous);
+        if (activeRequest.current === controller) activeRequest.current = null;
+      }
+    }
+  }, [workspaceId]);
 
   useEffect(() => {
-    fetchMeetings();
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) return fetchMeetings();
+      return undefined;
+    });
     // Keep "live now" and the list current while the page stays open.
     const timer = setInterval(fetchMeetings, 60_000);
-    return () => clearInterval(timer);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      requestGeneration.current += 1;
+      activeRequest.current?.abort();
+      activeRequest.current = null;
+    };
   }, [fetchMeetings]);
 
   useEffect(() => {
@@ -143,19 +203,34 @@ export default function MeetingsView() {
   // Links such as /meetings/join/<id> open the call once; the server checks access.
   const joinParam = searchParams?.get("join") ?? null;
   useEffect(() => {
-    if (!joinParam || !/^\d+$/.test(joinParam)) return;
+    if (!joinParam) return;
     let cancelled = false;
-    (async () => {
-      const res = await fetch(`${API_URL}/meetings/${joinParam}`, { headers: getAuthHeaders() });
-      if (cancelled) return;
-      if (!res.ok) {
-        toast.error(await readApiError(res, "This meeting isn't available"));
-      } else {
-        const meeting = await res.json();
+    const resolveMeeting = async () => {
+      try {
+        if (!/^\d+$/.test(joinParam)) {
+          toast.error("This meeting isn't available");
+          return;
+        }
+        const res = await fetch(`${API_URL}/meetings/${joinParam}`, { headers: getAuthHeaders() });
+        if (cancelled) return;
+        if (!res.ok) {
+          toast.error(await readApiError(res, "This meeting isn't available"));
+          return;
+        }
+        const meeting: unknown = await res.json();
+        if (cancelled) return;
+        if (!isMeetingRecord(meeting)) {
+          toast.error("This meeting isn't available");
+          return;
+        }
         setCallingMeeting({ id: meeting.id, title: meeting.title });
+      } catch {
+        if (!cancelled) toast.error("This meeting isn't available");
+      } finally {
+        if (!cancelled) router.replace("/meetings");
       }
-      router.replace("/meetings");
-    })().catch(() => toast.error("This meeting isn't available"));
+    };
+    void resolveMeeting();
     return () => {
       cancelled = true;
     };
@@ -238,8 +313,8 @@ export default function MeetingsView() {
         <div className="flex items-center gap-4 sm:gap-6">
           <h1 className="text-[20px] font-bold tracking-tight text-gray-900">Meetings</h1>
           <div className="hidden sm:block h-5 w-[1px] bg-gray-200"></div>
-          <div className={`hidden sm:flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-semibold border ${liveCount > 0 ? "bg-emerald-50 text-emerald-600 border-emerald-100" : "bg-gray-50 text-gray-500 border-gray-200"}`}>
-            {liveCount > 0 && <div className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse"></div>}
+          <div className={`hidden sm:flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-semibold border ${liveCount > 0 ? "bg-emerald-50 text-emerald-700 border-emerald-100" : "bg-gray-50 text-gray-500 border-gray-200"}`}>
+            {liveCount > 0 && <div className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" aria-hidden="true"></div>}
             {liveCount > 0 ? `${liveCount} live now` : "Nothing live right now"}
           </div>
         </div>
@@ -291,8 +366,8 @@ export default function MeetingsView() {
                 <div className="relative z-10 flex flex-col lg:flex-row items-center gap-8 lg:gap-10 p-6 sm:p-10 lg:p-14">
                   <div className="flex-1 space-y-6 w-full">
                     <div className="flex flex-wrap items-center gap-3">
-                      <div className={`flex items-center gap-2 rounded-full px-3 py-1 text-[12px] font-black uppercase tracking-widest border ${activeMeeting.isNow ? "bg-rose-50 text-rose-500 border-rose-200 shadow-sm" : "bg-indigo-50 text-indigo-600 border-indigo-200"}`}>
-                        {activeMeeting.isNow && <div className="w-1.5 h-1.5 rounded-full bg-rose-500 animate-pulse"></div>}
+                      <div className={`flex items-center gap-2 rounded-full px-3 py-1 text-[12px] font-black uppercase tracking-widest border ${activeMeeting.isNow ? "bg-rose-50 text-rose-700 border-rose-200 shadow-sm" : "bg-indigo-50 text-indigo-600 border-indigo-200"}`}>
+                        {activeMeeting.isNow && <div className="w-1.5 h-1.5 rounded-full bg-rose-700 animate-pulse" aria-hidden="true"></div>}
                         {activeMeeting.isNow ? "Live Now" : "Up Next"}
                       </div>
                       <span className="text-[14px] font-semibold text-gray-500">

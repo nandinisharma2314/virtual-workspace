@@ -105,11 +105,11 @@ function ChatWallpaperModalBody({
             <div>
               <h2 className="text-[15px] font-black tracking-tight text-gray-900 flex items-center gap-1.5">
                 <span>Chat Wallpaper & Templates</span>
-                <span className="text-[11px] font-bold text-gray-400 bg-gray-100 px-2 py-0.5 rounded-full">
+                <span className="text-[11px] font-bold text-gray-700 bg-gray-100 px-2 py-0.5 rounded-full">
                   #{channelName.replace(/^#\s*/, "")}
                 </span>
               </h2>
-              <p className="text-[11.5px] text-gray-500 font-medium">
+              <p className="text-[11.5px] text-gray-700 font-medium">
                 Apply photographic board templates or custom themes to your chat background
               </p>
             </div>
@@ -117,7 +117,8 @@ function ChatWallpaperModalBody({
 
           <button
             onClick={onClose}
-            className="p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-xl transition-colors cursor-pointer"
+            aria-label="Close wallpaper and templates"
+            className="p-1.5 text-gray-600 hover:text-gray-700 hover:bg-gray-100 rounded-xl transition-colors cursor-pointer"
           >
             <X size={18} strokeWidth={2.2} />
           </button>
@@ -131,7 +132,7 @@ function ChatWallpaperModalBody({
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                 activeTab === "photos"
                   ? "bg-white text-indigo-700 shadow-xs"
-                  : "text-gray-500 hover:text-gray-900"
+                  : "text-gray-700 hover:text-gray-900"
               }`}
             >
               <ImageIcon size={13} />
@@ -143,7 +144,7 @@ function ChatWallpaperModalBody({
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                 activeTab === "templates"
                   ? "bg-white text-indigo-700 shadow-xs"
-                  : "text-gray-500 hover:text-gray-900"
+                  : "text-gray-700 hover:text-gray-900"
               }`}
             >
               <Layout size={13} />
@@ -155,7 +156,7 @@ function ChatWallpaperModalBody({
               className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
                 activeTab === "gradients"
                   ? "bg-white text-indigo-700 shadow-xs"
-                  : "text-gray-500 hover:text-gray-900"
+                  : "text-gray-700 hover:text-gray-900"
               }`}
             >
               <Palette size={13} />
@@ -169,7 +170,7 @@ function ChatWallpaperModalBody({
               setSelectedBg("default");
               setSelectedTemplate(undefined);
             }}
-            className="text-[11.5px] font-bold text-gray-500 hover:text-rose-600 px-2.5 py-1 rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-1 cursor-pointer"
+            className="text-[11.5px] font-bold text-gray-700 hover:text-rose-700 px-2.5 py-1 rounded-lg hover:bg-gray-50 transition-colors flex items-center gap-1 cursor-pointer"
             title="Reset to default clean white background"
           >
             <RotateCcw size={12} />
@@ -185,10 +186,10 @@ function ChatWallpaperModalBody({
             {activeTab === "photos" && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-400">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-600">
                     High-Definition Photographic Wallpapers
                   </span>
-                  <span className="text-[11px] text-gray-400 font-medium">
+                  <span className="text-[11px] text-gray-600 font-medium">
                     Rendered with frosted glass bubbles
                   </span>
                 </div>
@@ -197,10 +198,12 @@ function ChatWallpaperModalBody({
                   {wallpapersList.map((bg) => {
                     const isSelected = selectedBg === bg.image;
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={bg.id}
                         onClick={() => handleSelectPhoto(bg.image)}
-                        className={`group rounded-2xl overflow-hidden border p-1 transition-all cursor-pointer relative flex flex-col ${
+                        aria-pressed={isSelected}
+                        className={`group rounded-2xl overflow-hidden border p-1 text-left transition-all cursor-pointer relative flex flex-col focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 ${
                           isSelected
                             ? "ring-2 ring-indigo-600 border-transparent shadow-lg bg-indigo-50/50"
                             : "border-gray-200 hover:border-indigo-200 hover:shadow-md bg-white"
@@ -227,7 +230,7 @@ function ChatWallpaperModalBody({
                             </span>
                           </div>
                         </div>
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -238,10 +241,10 @@ function ChatWallpaperModalBody({
             {activeTab === "templates" && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-400">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-600">
                     Pre-configured Channel Workflows & Wallpapers
                   </span>
-                  <span className="text-[11px] text-indigo-600 font-bold">
+                  <span className="text-[11px] text-indigo-700 font-bold">
                     Sets wallpaper & workflow tabs
                   </span>
                 </div>
@@ -252,10 +255,12 @@ function ChatWallpaperModalBody({
                     const isSelected = selectedTemplate === t.id;
 
                     return (
-                      <div
+                      <button
+                        type="button"
                         key={t.id}
                         onClick={() => handleSelectTemplate(t)}
-                        className={`p-3 rounded-2xl border transition-all cursor-pointer flex items-center justify-between gap-3 ${
+                        aria-pressed={isSelected}
+                        className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-700 ${
                           isSelected
                             ? "bg-indigo-50/70 border-indigo-400 ring-2 ring-indigo-500/20 shadow-xs"
                             : "bg-white border-gray-200/90 hover:border-gray-300 hover:bg-gray-50/70"
@@ -281,7 +286,7 @@ function ChatWallpaperModalBody({
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-gray-500 truncate mt-0.5 font-medium">
+                            <p className="text-[11px] text-gray-600 truncate mt-0.5 font-medium">
                               {t.tagline || `${t.tabs?.length || 3} custom tabs included`}
                             </p>
                           </div>
@@ -292,11 +297,11 @@ function ChatWallpaperModalBody({
                             <Check size={12} strokeWidth={3} />
                           </div>
                         ) : (
-                          <span className="text-[11px] font-bold text-gray-400 hover:text-indigo-600 flex items-center gap-0.5 shrink-0">
+                          <span className="text-[11px] font-bold text-gray-600 hover:text-indigo-600 flex items-center gap-0.5 shrink-0">
                             Select <ArrowRight size={11} />
                           </span>
                         )}
-                      </div>
+                      </button>
                     );
                   })}
                 </div>
@@ -307,7 +312,7 @@ function ChatWallpaperModalBody({
             {activeTab === "gradients" && (
               <div className="space-y-4">
                 <div>
-                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-400 block mb-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-600 block mb-2">
                     Minimal Solid Theme
                   </span>
                   <button
@@ -322,12 +327,12 @@ function ChatWallpaperModalBody({
                     }`}
                   >
                     <div className="flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-xl bg-white border border-gray-300 shadow-2xs flex items-center justify-center font-bold text-gray-500 text-xs">
+                      <div className="w-9 h-9 rounded-xl bg-white border border-gray-300 shadow-2xs flex items-center justify-center font-bold text-gray-600 text-xs">
                         Light
                       </div>
                       <div>
                         <div className="text-xs font-bold text-gray-900">Clean Light (Default)</div>
-                        <div className="text-[10.5px] text-gray-500">Pure white background with standard contrast</div>
+                        <div className="text-[10.5px] text-gray-600">Pure white background with standard contrast</div>
                       </div>
                     </div>
                     {isDefaultWhite && <Check size={16} className="text-indigo-600 font-black" />}
@@ -335,7 +340,7 @@ function ChatWallpaperModalBody({
                 </div>
 
                 <div>
-                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-400 block mb-2">
+                  <span className="text-[11px] font-black uppercase tracking-wider text-gray-600 block mb-2">
                     Vibrant Color Gradients
                   </span>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -370,11 +375,11 @@ function ChatWallpaperModalBody({
           <div className="w-full md:w-[320px] lg:w-[350px] shrink-0 border-t md:border-t-0 md:border-l border-gray-200/80 bg-[#FAFBFC] p-4 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-[11px] font-black uppercase tracking-wider text-gray-500 flex items-center gap-1.5">
+                <span className="text-[11px] font-black uppercase tracking-wider text-gray-600 flex items-center gap-1.5">
                   <Eye size={12} className="text-indigo-600" />
                   Live Chat Preview
                 </span>
-                <span className="text-[10px] font-bold text-gray-400 bg-gray-200/70 px-1.5 py-0.5 rounded">
+                <span className="text-[10px] font-bold text-gray-700 bg-gray-200/70 px-1.5 py-0.5 rounded">
                   Instant
                 </span>
               </div>
@@ -427,7 +432,7 @@ function ChatWallpaperModalBody({
                       A
                     </div>
                     <div className="rounded-xl px-2.5 py-1.5 bg-white/90 backdrop-blur-md shadow-xs border border-white/50 text-[11px] text-gray-800 max-w-[85%] font-medium">
-                      <div className="flex items-center gap-1 text-[9.5px] text-gray-400 font-bold mb-0.5">
+                      <div className="flex items-center gap-1 text-[9.5px] text-gray-600 font-bold mb-0.5">
                         <span>Alex Chen</span>
                         <span>•</span>
                         <span>10:42 AM</span>
@@ -445,7 +450,7 @@ function ChatWallpaperModalBody({
                 </div>
 
                 {/* Simulated Message Composer */}
-                <div className="relative z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-gray-200/90 shadow-sm text-[10.5px] text-gray-400 font-medium">
+                <div className="relative z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-gray-200/90 shadow-sm text-[10.5px] text-gray-600 font-medium">
                   <span>Type a message...</span>
                 </div>
               </div>
@@ -464,7 +469,7 @@ function ChatWallpaperModalBody({
 
               <button
                 onClick={onClose}
-                className="w-full py-2 px-3 rounded-xl font-bold text-xs text-gray-500 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
+                className="w-full py-2 px-3 rounded-xl font-bold text-xs text-gray-600 hover:text-gray-700 hover:bg-gray-100 transition-colors cursor-pointer"
               >
                 Cancel
               </button>

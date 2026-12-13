@@ -18,8 +18,8 @@ export default function MeetingJoinRedirectPage() {
 
   return (
     <div className="flex h-screen w-screen items-center justify-center bg-gray-50">
-      <div className="text-center">
-        <div className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-indigo-600 border-r-transparent align-[-0.125em]" />
+      <div className="text-center" role="status" aria-live="polite" aria-label="Connecting to meeting room">
+        <div aria-hidden="true" className="inline-block h-8 w-8 animate-spin rounded-full border-4 border-solid border-indigo-600 border-r-transparent align-[-0.125em]" />
         <p className="mt-4 text-sm font-semibold text-gray-600">Connecting to meeting room...</p>
       </div>
     </div>

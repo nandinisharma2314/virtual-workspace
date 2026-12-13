@@ -57,7 +57,7 @@ export default function InboxList({
             ))}
           </select>
           <span className="hidden md:inline font-extrabold text-[15px] text-gray-900 shrink-0">{selectedTab}</span>
-          <span className="text-[11.5px] font-semibold text-gray-400 truncate hidden sm:inline-block">
+          <span className="text-[11.5px] font-semibold text-gray-600 truncate hidden sm:inline-block">
             {items.length} {items.length === 1 ? "item" : "items"} · Newest first
           </span>
         </div>
@@ -77,13 +77,13 @@ export default function InboxList({
           <div className="flex flex-col items-center justify-center h-full text-center py-12 text-gray-400">
             <CheckCircle2 size={36} className="mb-2 text-gray-300" strokeWidth={1.5} />
             <p className="text-sm font-bold text-gray-700">{isLoaded ? "You're all caught up" : "Loading…"}</p>
-            {isLoaded && <p className="text-xs text-gray-400 mt-0.5">There are no notifications in this category.</p>}
+            {isLoaded && <p className="text-xs text-gray-600 mt-0.5">There are no notifications in this category.</p>}
           </div>
         ) : (
           groups.map(([title, groupItems]) =>
             groupItems.length === 0 ? null : (
               <section key={title} className="mb-3 last:mb-0">
-                <h3 className="text-[11.5px] font-black uppercase text-gray-400 tracking-wider mb-1.5 px-1">{title}</h3>
+                <h3 className="text-[11.5px] font-black uppercase text-gray-600 tracking-wider mb-1.5 px-1">{title}</h3>
                 <ul className="space-y-2">
                   {groupItems.map((item) => {
                     const isSelected = item.id === selectedItemId;
@@ -118,7 +118,7 @@ export default function InboxList({
                               {item.category}
                             </span>
                             <span className="flex items-center gap-1.5">
-                              <span className="text-[11px] font-bold text-gray-400">
+                              <span className="text-[11px] font-bold text-gray-600">
                                 {item.dateGroup === "Earlier" ? item.dateLabel : item.time}
                               </span>
                               {item.unread && <span className="h-2 w-2 rounded-full bg-blue-600 shadow-xs shrink-0" aria-label="Unread" />}

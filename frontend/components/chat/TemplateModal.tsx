@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
   Link2,
@@ -51,6 +51,43 @@ export default function TemplateModal({
   const dynamicTemplates = useTemplates();
   const [dynamicCategories, setDynamicCategories] = useState(templateCategories);
   const [boards, setBoards] = useState<{ id: number; title: string; bgGradient?: string | null }[]>([]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const focusable = Array.from(dialogRef.current.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      )).filter((element) => element.getAttribute('aria-hidden') !== 'true');
+      if (focusable.length === 0) {
+        event.preventDefault();
+        dialogRef.current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !dialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !dialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus();
+    };
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     fetch(`${API_URL}/admin/categories`)
@@ -137,6 +174,11 @@ export default function TemplateModal({
       onClick={onClose}
     >
       <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label="Template gallery"
+        tabIndex={-1}
         className={`bg-white text-gray-900 rounded-2xl shadow-2xl w-full flex overflow-hidden h-[88vh] relative border border-gray-200/90 animate-in zoom-in-95 duration-200 ${
           view === 'gallery' ? 'max-w-6xl' : 'max-w-5xl'
         }`}
@@ -145,6 +187,7 @@ export default function TemplateModal({
         {/* Close button */}
         <button
           onClick={onClose}
+          aria-label="Close template gallery"
           className="absolute top-4 right-4 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full p-2 transition-colors z-30"
           title="Close dialog"
         >

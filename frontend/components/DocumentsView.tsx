@@ -499,7 +499,7 @@ function WorkspaceDocumentsView() {
                       {doc.content ? doc.content.replace(/^#+\s*/g, '').slice(0, 45) : "Empty document"}
                     </p>
                   </div>
-                  <span className="text-[10px] font-medium text-gray-400 shrink-0 mt-0.5">{dateStr}</span>
+                  <span className="text-[10px] font-medium text-gray-600 shrink-0 mt-0.5">{dateStr}</span>
                 </button>
               );
             })
@@ -540,7 +540,7 @@ function WorkspaceDocumentsView() {
                   {canEdit ? (
                     <>
                       {saveStatus === "saving" && <span className="text-amber-500 flex items-center gap-1">Saving...</span>}
-                      {saveStatus === "saved" && <span className="text-emerald-600 flex items-center gap-1"><Check size={12} /> Saved</span>}
+                      {saveStatus === "saved" && <span className="text-emerald-700 flex items-center gap-1"><Check size={12} /> Saved</span>}
                       {saveStatus === "unsaved" && <span className="text-gray-400">Unsaved changes</span>}
                       {saveStatus === "error" && <span className="text-rose-600">Not saved — try again</span>}
                     </>

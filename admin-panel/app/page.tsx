@@ -182,7 +182,7 @@ export default function AdminDashboardPage() {
 
         {/* Quick actions */}
         <div>
-          <h2 className="text-sm font-black uppercase tracking-wider text-gray-400 mb-3">Quick Actions</h2>
+          <h2 className="text-sm font-black uppercase tracking-wider text-gray-600 mb-3">Quick Actions</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <Link
               href="/themes"
@@ -244,7 +244,7 @@ export default function AdminDashboardPage() {
             <dl className="space-y-3.5 text-xs">
               <div className="flex items-center justify-between py-2 border-b border-gray-100">
                 <dt className="font-semibold text-gray-500">Status</dt>
-                <dd className="font-bold text-emerald-600 flex items-center gap-1.5">
+                <dd className="font-bold text-emerald-700 flex items-center gap-1.5">
                   <span className="w-2 h-2 rounded-full bg-emerald-500" />
                   Responding (database queries succeeded)
                 </dd>
@@ -259,7 +259,7 @@ export default function AdminDashboardPage() {
               </div>
               <div className="flex items-center justify-between py-2 border-b border-gray-100">
                 <dt className="font-semibold text-gray-500">File storage</dt>
-                <dd className={`font-bold ${stats.system.storageConfigured ? "text-gray-900" : "text-amber-600"}`}>
+                <dd className={`font-bold ${stats.system.storageConfigured ? "text-gray-900" : "text-amber-700"}`}>
                   {storageLabel(stats.system)}
                 </dd>
               </div>

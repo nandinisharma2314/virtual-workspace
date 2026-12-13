@@ -61,7 +61,7 @@ export default function InboxSidebar({ selectedTab, onSelectTab, counts }: Props
                 {counts[cat.key] > 0 && (
                   <span
                     className={`text-[11px] px-1.5 py-0.5 rounded-md font-extrabold ${
-                      isActive ? "bg-blue-100/90 text-blue-700" : "text-gray-400"
+                      isActive ? "bg-blue-100/90 text-blue-700" : "text-gray-600"
                     }`}
                   >
                     {counts[cat.key]}

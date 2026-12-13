@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useState, useEffect } from "react";
+import React, { useCallback, useState, useEffect, useRef } from "react";
 import AdminTopbar from "@/components/AdminTopbar";
 import { AdminSessionChangedError, adminFetch, adminGet, readApiError, type ApiResult } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
@@ -38,6 +38,9 @@ export default function AdminTemplatesPage() {
   const [bannerGradient, setBannerGradient] = useState("from-indigo-600 to-violet-800");
   const [columnsInput, setColumnsInput] = useState("To Do, In Progress, Review, Done");
   const [saving, setSaving] = useState(false);
+  const createButtonRef = useRef<HTMLButtonElement>(null);
+  const templateNameRef = useRef<HTMLInputElement>(null);
+  const createDialogRef = useRef<HTMLDivElement>(null);
 
   const applyTemplates = useCallback(([tpls, cats]: [ApiResult<StarterTemplate[]>, ApiResult<TemplateCategory[]>]) => {
     if (tpls.ok) setTemplates(Array.isArray(tpls.data) ? tpls.data : []);
@@ -56,6 +59,39 @@ export default function AdminTemplatesPage() {
       cancelled = true;
     };
   }, [applyTemplates]);
+
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const createTrigger = createButtonRef.current;
+    templateNameRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !saving) {
+        event.preventDefault();
+        setIsModalOpen(false);
+        return;
+      }
+      if (event.key !== "Tab" || !createDialogRef.current) return;
+      const controls = Array.from(createDialogRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ));
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !createDialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !createDialogRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (previousFocus?.isConnected) previousFocus.focus();
+      else createTrigger?.focus();
+    };
+  }, [isModalOpen, saving]);
 
   const loadTemplates = () => fetchTemplates().then(applyTemplates);
 
@@ -159,6 +195,7 @@ export default function AdminTemplatesPage() {
               <RefreshCw size={15} className={loading ? "animate-spin" : ""} />
             </button>
             <button
+              ref={createButtonRef}
               onClick={() => {
                 setName("");
                 setDescription("");
@@ -204,7 +241,7 @@ export default function AdminTemplatesPage() {
                     </p>
 
                     <div>
-                      <span className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-1.5">
+                      <span className="text-[11px] font-bold text-gray-600 uppercase tracking-wider block mb-1.5">
                         Preconfigured Columns ({columns.length})
                       </span>
                       <div className="flex flex-wrap gap-1.5">
@@ -217,15 +254,16 @@ export default function AdminTemplatesPage() {
                           </span>
                         ))}
                         {columns.length > 4 && (
-                          <span className="text-gray-400 text-[10.5px] font-semibold px-1 py-0.5">+{columns.length - 4} more</span>
+                          <span className="text-gray-600 text-[10.5px] font-semibold px-1 py-0.5">+{columns.length - 4} more</span>
                         )}
                       </div>
                     </div>
 
                     <div className="pt-3 border-t border-gray-100 flex items-center justify-between text-[11.5px]">
-                      <span className="text-gray-400 font-medium">Default Tab: <strong className="text-gray-700">{tpl.defaultTab || "Board"}</strong></span>
+                      <span className="text-gray-600 font-medium">Default Tab: <strong className="text-gray-700">{tpl.defaultTab || "Board"}</strong></span>
                       <button
                         onClick={() => handleDeleteTemplate(tpl.id, tpl.name)}
+                        aria-label={`Delete template ${tpl.name}`}
                         className="p-1.5 text-gray-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                         title="Delete Template"
                       >
@@ -242,15 +280,17 @@ export default function AdminTemplatesPage() {
         {/* Create Modal */}
         {isModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150">
-            <div className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
+            <div ref={createDialogRef} role="dialog" aria-modal="true" aria-labelledby="create-template-title" className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between pb-3 mb-4 border-b border-gray-100">
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
                     <FolderKanban size={16} />
                   </div>
-                  <h3 className="text-sm font-black text-gray-900">Create Starter Template</h3>
+                  <h3 id="create-template-title" className="text-sm font-black text-gray-900">Create Starter Template</h3>
                 </div>
                 <button
+                  type="button"
+                  aria-label="Close create template dialog"
                   onClick={() => setIsModalOpen(false)}
                   className="p-1 text-gray-400 hover:text-gray-700 rounded-lg cursor-pointer"
                 >
@@ -260,8 +300,10 @@ export default function AdminTemplatesPage() {
 
               <form onSubmit={handleCreateTemplate} className="space-y-4 text-xs">
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Template Name</label>
+                  <label htmlFor="template-name" className="block font-bold text-gray-700 mb-1">Template Name</label>
                   <input
+                    ref={templateNameRef}
+                    id="template-name"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -272,8 +314,9 @@ export default function AdminTemplatesPage() {
                 </div>
 
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Category</label>
+                  <label htmlFor="template-category" className="block font-bold text-gray-700 mb-1">Category</label>
                   <select
+                    id="template-category"
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs text-gray-900 font-semibold focus:outline-none focus:border-indigo-500 focus:bg-white cursor-pointer"
@@ -287,8 +330,9 @@ export default function AdminTemplatesPage() {
                 </div>
 
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Description</label>
+                  <label htmlFor="template-description" className="block font-bold text-gray-700 mb-1">Description</label>
                   <textarea
+                    id="template-description"
                     rows={2}
                     value={description}
                     onChange={(e) => setDescription(e.target.value)}
@@ -298,8 +342,9 @@ export default function AdminTemplatesPage() {
                 </div>
 
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Default Stage Columns (comma-separated)</label>
+                  <label htmlFor="template-columns" className="block font-bold text-gray-700 mb-1">Default Stage Columns (comma-separated)</label>
                   <input
+                    id="template-columns"
                     type="text"
                     value={columnsInput}
                     onChange={(e) => setColumnsInput(e.target.value)}
@@ -310,8 +355,9 @@ export default function AdminTemplatesPage() {
                 </div>
 
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Banner Gradient (Tailwind classes)</label>
+                  <label htmlFor="template-gradient" className="block font-bold text-gray-700 mb-1">Banner Gradient (Tailwind classes)</label>
                   <input
+                    id="template-gradient"
                     type="text"
                     value={bannerGradient}
                     onChange={(e) => setBannerGradient(e.target.value)}

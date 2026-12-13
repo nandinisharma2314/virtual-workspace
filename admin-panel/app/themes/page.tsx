@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useState, useEffect } from "react";
+import React, { useCallback, useState, useEffect, useRef } from "react";
 import AdminTopbar from "@/components/AdminTopbar";
 import { AdminSessionChangedError, adminFetch, adminGet, appAssetUrl, readApiError, type ApiResult } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
@@ -29,6 +29,9 @@ export default function AdminThemesPage() {
   const [category, setCategory] = useState("Custom");
   const [desc, setDesc] = useState("");
   const [saving, setSaving] = useState(false);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   const applyAssets = useCallback(([wp, th]: [ApiResult<Wallpaper[]>, ApiResult<GradientTheme[]>]) => {
     if (wp.ok) setWallpapers(Array.isArray(wp.data) ? wp.data : []);
@@ -48,6 +51,36 @@ export default function AdminThemesPage() {
     };
   }, [applyAssets]);
 
+  useEffect(() => {
+    if (!isModalOpen) return;
+    nameInputRef.current?.focus();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setIsModalOpen(false);
+        return;
+      }
+      if (event.key !== "Tab" || !modalRef.current) return;
+      const controls = Array.from(modalRef.current.querySelectorAll<HTMLElement>(
+        'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ));
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      if (event.shiftKey && (document.activeElement === first || !modalRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && (document.activeElement === last || !modalRef.current.contains(document.activeElement))) {
+        event.preventDefault();
+        first?.focus();
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+      if (returnFocusRef.current?.isConnected) returnFocusRef.current.focus();
+    };
+  }, [isModalOpen]);
+
   const loadAssets = () => fetchAssets().then(applyAssets);
 
   const refresh = () => {
@@ -56,6 +89,7 @@ export default function AdminThemesPage() {
   };
 
   const handleOpenAddModal = (type: "wallpaper" | "gradient") => {
+    returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setModalType(type);
     setName("");
     setImageOrGradient(type === "gradient" ? "from-cyan-500 via-blue-600 to-indigo-700" : "");
@@ -206,10 +240,11 @@ export default function AdminThemesPage() {
                 <div className="p-4 flex items-center justify-between">
                   <div className="min-w-0 flex-1 pr-2">
                     <h3 className="text-xs font-black text-gray-900 truncate">{wp.name}</h3>
-                    <p className="text-[11px] text-gray-400 truncate mt-0.5">{wp.desc || wp.image}</p>
+                    <p className="text-[11px] text-gray-600 truncate mt-0.5">{wp.desc || wp.image}</p>
                   </div>
                   <button
                     onClick={() => handleDelete(wp.id, "wallpaper", wp.name)}
+                    aria-label={`Delete wallpaper ${wp.name}`}
                     className="p-1.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                     title="Delete Wallpaper"
                   >
@@ -240,10 +275,11 @@ export default function AdminThemesPage() {
                 <div className="p-4 flex items-center justify-between bg-white">
                   <div className="min-w-0 flex-1 pr-2">
                     <h3 className="text-xs font-black text-gray-900 truncate">{th.name}</h3>
-                    <p className="text-[10px] font-mono text-gray-400 truncate mt-0.5">{th.gradient}</p>
+                    <p className="text-[10px] font-mono text-gray-600 truncate mt-0.5">{th.gradient}</p>
                   </div>
                   <button
                     onClick={() => handleDelete(th.id, "theme", th.name)}
+                    aria-label={`Delete theme ${th.name}`}
                     className="p-1.5 rounded-lg text-gray-400 hover:text-rose-600 hover:bg-rose-50 transition-colors cursor-pointer"
                     title="Delete Theme"
                   >
@@ -258,17 +294,19 @@ export default function AdminThemesPage() {
         {/* Add Modal */}
         {isModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150">
-            <div className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100">
+            <div ref={modalRef} role="dialog" aria-modal="true" aria-labelledby="asset-modal-title" className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100">
               <div className="flex items-center justify-between pb-3 mb-4 border-b border-gray-100">
                 <div className="flex items-center gap-2.5">
                   <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
                     {modalType === "wallpaper" ? <ImageIcon size={16} /> : <Palette size={16} />}
                   </div>
-                  <h3 className="text-sm font-black text-gray-900">
+                  <h3 id="asset-modal-title" className="text-sm font-black text-gray-900">
                     Add New {modalType === "wallpaper" ? "Wallpaper" : "Gradient Theme"}
                   </h3>
                 </div>
                 <button
+                  type="button"
+                  aria-label="Close asset dialog"
                   onClick={() => setIsModalOpen(false)}
                   className="p-1 text-gray-400 hover:text-gray-700 rounded-lg cursor-pointer"
                 >
@@ -278,8 +316,10 @@ export default function AdminThemesPage() {
 
               <form onSubmit={handleCreateAsset} className="space-y-4 text-xs">
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">Name</label>
+                  <label htmlFor="asset-name" className="block font-bold text-gray-700 mb-1">Name</label>
                   <input
+                    ref={nameInputRef}
+                    id="asset-name"
                     type="text"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
@@ -290,10 +330,11 @@ export default function AdminThemesPage() {
                 </div>
 
                 <div>
-                  <label className="block font-bold text-gray-700 mb-1">
+                  <label htmlFor="asset-value" className="block font-bold text-gray-700 mb-1">
                     {modalType === "wallpaper" ? "Image URL (https://…) or path in the main app (/…)" : "Tailwind gradient stops"}
                   </label>
                   <input
+                    id="asset-value"
                     type="text"
                     value={imageOrGradient}
                     onChange={(e) => setImageOrGradient(e.target.value)}
@@ -301,7 +342,7 @@ export default function AdminThemesPage() {
                     className="w-full bg-gray-50 border border-gray-200 rounded-xl p-2.5 text-xs text-gray-900 font-semibold focus:outline-none focus:border-indigo-500 focus:bg-white"
                     required
                   />
-                  <p className="mt-1 text-[11px] font-medium text-gray-400">
+                  <p className="mt-1 text-[11px] font-medium text-gray-600">
                     {modalType === "wallpaper"
                       ? "Paths such as /calm_ocean_bg.jpg are served from the main app's public folder."
                       : "One to three stops using Tailwind colour names and shades 50–950, e.g. from-cyan-500 via-blue-600 to-indigo-700."}
@@ -310,8 +351,9 @@ export default function AdminThemesPage() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Category</label>
+                    <label htmlFor="asset-category" className="block font-bold text-gray-700 mb-1">Category</label>
                     <input
+                      id="asset-category"
                       type="text"
                       value={category}
                       onChange={(e) => setCategory(e.target.value)}
@@ -320,8 +362,9 @@ export default function AdminThemesPage() {
                     />
                   </div>
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Description (Optional)</label>
+                    <label htmlFor="asset-description" className="block font-bold text-gray-700 mb-1">Description (Optional)</label>
                     <input
+                      id="asset-description"
                       type="text"
                       value={desc}
                       onChange={(e) => setDesc(e.target.value)}

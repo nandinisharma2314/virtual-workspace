@@ -165,6 +165,78 @@ Earlier Phase 20 checkpoint: project-detail QA passed 75/75 Chromium checks. Pha
 
 `QA_UI_GROUP=calendar-page` passed **32/32 Chromium checks** against fresh disposable PostgreSQL. It verifies calendar navigation and Today, event search/type filters, date-prefilled scheduling, database-backed task deadlines, organizer/invitee visibility, role-restricted task and meeting visibility, meeting details, create/edit/delete/cancel outcomes, invalid time refusal, attendee persistence, duplicate create suppression, 503 retry, stale page request protection, keyboard focus containment/restoration, no uncaught browser errors and nine viewport widths. Axe WCAG 2.2 A/AA scans passed on the calendar grid and both dialogs. Targeted frontend lint and TypeScript plus the production build passed; no backend code changed in this batch. Firefox was not run for this route.
 
-### Phase 27 — Chat workspace isolation
+### Phase 28 — Chat member and thread workflows
 
-`QA_UI_GROUP=chat-page` passed **38/38 Chromium checks** against fresh disposable PostgreSQL and the rebuilt production frontend. It verifies stale workspace response suppression, channel-list failure/retry, persisted message creation/reaction/edit/delete, author-only edit authorization, workspace-scoped DM candidate results, DM selection/send/persistence and denial to an unrelated user, private-channel invitation decline with persisted removal and denial, channel detail cancel/save persistence, channel-creation labels/focus and keyboard validation, theme selection, accessible invalid-email feedback, keyboard member selection, dialog axe WCAG 2.2 A/AA, provider-failure draft retention/retry persistence, authenticated invitation deep-link acceptance with persisted membership and announced feedback, empty/populated chat axe scans, 320 px overflow and no page exceptions. The checks exposed and drove fixes for chat contrast/list semantics, unrendered reactions, missing Enter-key validation, an unannounced manual invitation error and missing auth headers on the invitation deep-link handler. Existing history, attachment, unread and WebRTC evidence was reused. Targeted ESLint, frontend TypeScript, production build, QA syntax and diff checks passed. Firefox was not run; this does not complete the chat route's full interaction inventory.
+`QA_UI_GROUP=chat-page` passed **133/133 Chromium checks** against fresh disposable PostgreSQL and the rebuilt production frontend. It verifies stale workspace response suppression, channel-list failure/retry, persisted message creation/reaction/edit/delete, author-only edit authorization, same-user and cross-user thread parent linkage/persistence/reload, workspace-scoped DM candidate results, DM selection/send/persistence and denial to an unrelated user, private-channel invitation decline with persisted removal and denial, channel detail cancel/save persistence, channel invitation failure/retry, resend failure/recovery, invitation cancellation with persisted removal and denied access, member acceptance/removal, leaving a channel with access revoked only for the leaving member, manager-shared wallpaper persistence, non-manager personal wallpaper persistence across refresh, personal reset without changing shared configuration, channel-creation labels/focus and keyboard validation, keyboard channel selection/thread/details/member-search/invitation actions, theme selection, accessible invalid-email feedback, keyboard member selection, axe WCAG 2.2 A/AA scans of main, message/reaction, creation dialog, invitation, member search, member-management and wallpaper states, provider-failure draft retention/retry persistence, authenticated invitation deep-link acceptance, and list/composer/invitation/member-search/member-management/wallpaper fit at nine viewport widths from 320 to 1920 px. The attachment cross-module journey confirms file metadata is linked to a persisted chat message, an authorized member receives the message and can read metadata, removing membership denies file/history access while preserving owner access, and no browser errors occur. The unread cross-page test passed **3/3**, verifying global and channel badges before opening chat and their clearing after read. The focused call suite passed **36/36**, including keyboard ring/invitation dismissal, join/mute/unmute/leave and outsider authorization; voice notes passed **9/9**. Two contrast defects found by axe were fixed before the final rebuilt run. The leave workflow verifies persisted acceptance and opens the canonical channel route before exercising the details menu. `node --check qa/ui-suite.mjs` and `git diff --check` passed. Firefox was not run; this does not complete the chat route's full interaction inventory.
+
+The focused `QA_UI_GROUP=chat-calls` run passed **33/33 Chromium checks** on disposable PostgreSQL. In addition to call file sharing, three-party audio/video receipt, mobile call controls, mute/camera behavior, participant leave/rejoin, socket reconnect and media recovery, host termination and device-track cleanup, it verifies call-room admission and recipient authorization: an outsider is denied admission and receives no invite payload while an active channel member does. `QA_UI_GROUP=chat-voice-notes` passed **9/9**, covering recording, microphone release, delivery, playback progress/completion and player reset. These runs reused fake browser media devices; they verify application behavior under the browser fixture, not physical device or production-network quality.
+
+
+## Phase 30 Chat route acceptance — 2026-12-13
+
+- Fresh disposable PostgreSQL: chat-page passed **147/147 Chromium checks**. Covered restricted-role private-channel hiding and socket admission, authorized private call delivery without leakage, persisted message/thread/DM and attachment outcomes, membership/invitation lifecycle, keyboard activation for key mutations, automated axe scans, retry and nine responsive widths.
+- Reused related evidence: chat-calls passed 36/36, unread sidebar 3/3 and voice notes 9/9. No separate message-search control is exposed.
+- Targeted component ESLint, frontend TypeScript, production build, QA syntax and diff checks passed. Firefox was not run in this batch; WebKit and release/staging gates remain open.
+
+
+## Phase 31 Documents page acceptance — 2026-12-13
+
+- Fresh isolated PostgreSQL and Chromium: documents-page passed **39/39 checks**. Covered search, creation/provider retry, keyboard create/save/edit formatting/delete, clipboard and preview, conflict and draft recovery, read-only and delete-any roles, mobile navigation, responsive layouts and automated axe scans.
+- Fixed two axe-reported contrast failures in document updated-date and Saved-status text. Targeted component ESLint, frontend TypeScript, frontend production build, QA syntax and diff checks passed.
+- Firefox, WebKit, broader accessibility assessment, staging/provider and deployment gates remain open.
+
+## Phase 32 Files page acceptance — 2026-12-13
+
+- Fresh isolated PostgreSQL, local object-storage fixture and rebuilt Chromium app: `QA_UI_GROUP=files-page` passed **35/35 checks**. It verifies actual upload bytes and persisted metadata/storage totals; filename search; all six file-type filters, all three modified-date options and all sort modes/reset; grid/list; keyboard download content; deletion cancellation and confirmed storage/metadata removal; upload/list 503 recovery; UI/API denial of upload for a read-only role; and deletion by a files:delete_any manager without upload permission.
+- Populated and read-only route states passed automated axe WCAG 2.2 A/AA checks. Nine viewport widths passed, including the fixed 320 px overflow. No browser exceptions were observed.
+- Targeted FilesView ESLint and frontend TypeScript checks passed. The frontend webpack production build passed. QA script syntax and `git diff --check` passed.
+- Firefox was attempted but did not launch: the pinned executable `/home/aviinyou07/.cache/ms-playwright/firefox-1490/firefox/firefox` is missing. No Firefox checks ran in this batch. WebKit, formal release accessibility, staging and deployment remain open.
+
+## Phase 33 Inbox page acceptance — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium: `QA_UI_GROUP=inbox-page` passed **23/23 checks**. It verifies persisted read/unread/mark-all/delete, all category tabs, task follow-up navigation, new task-notification delivery over Socket.IO, retry following a controlled 503, and suppression of a held response from the prior workspace.
+- Automated axe WCAG 2.2 A/AA checks passed on the empty state; responsive reflow passed at nine widths and no uncaught browser errors occurred.
+- Targeted Inbox component ESLint, frontend TypeScript, QA syntax and `git diff --check` passed. Firefox was not run because the pinned browser executable is absent, and no cross-browser pass is claimed. Existing successful frontend production build includes the Inbox component fixes; this batch changed only QA checks and documentation after that build.
+
+## Phase 34 Meetings page acceptance — 2026-12-13
+
+- Rebuilt frontend with Next 16.5.0 Webpack; build and integrated TypeScript passed. Fresh disposable PostgreSQL + Chromium: `QA_UI_GROUP=meetings-page` passed **21/21 checks**, including persisted scheduling/edit/delete, all three RSVP states, permission denials, clipboard invite link, live call join/leave, calendar navigation and controlled held-response workspace switching.
+- The browser suite's axe WCAG 2.2 A/AA scan initially found low contrast in the live-status badge; foreground colors were corrected and the rebuilt final run passed. Nine responsive widths passed and no uncaught page errors were observed.
+- Targeted MeetingsView ESLint, frontend `tsc --noEmit`, QA syntax and `git diff --check` passed. Firefox/WebKit and external release gates remain open.
+
+## Phase 35 Meeting deep-link page — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium `QA_UI_GROUP=meetings-join-page` passed 7/7 checks for organizer/invitee admission and leave, non-invitee denial, malformed deep link recovery and controlled service failure recovery. No uncaught browser errors.
+- Targeted ESLint, frontend TypeScript, production build, QA syntax and diff check passed. Firefox/WebKit and release gates remain open.
+
+## Phase 36 Templates gallery — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium `QA_UI_GROUP=templates-page` passed 23/23 assertions. It verified template search and empty-state recovery, category filtering, preview modal keyboard/Escape/focus behavior, board application and persisted column configuration, simulated 503/retry, and restricted-role UI/API denial.
+- Automated axe WCAG 2.2 A/AA scans passed for both gallery and preview dialog after correcting contrast issues. Responsive overflow checks passed at nine viewport widths, with no uncaught browser errors.
+- Targeted component ESLint, frontend `tsc --noEmit`, production Webpack build, QA syntax and `git diff --check` passed. Firefox/WebKit and release gates remain open.
+
+## Phase 37 Operator dashboard — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium `QA_UI_GROUP=admin-dashboard` passed 24/24. Assertions cover real metrics, controlled 503/retry, non-admin UI/API denial, all dashboard quick actions and sidebar routes, main-workspace handoff, and server-side logout.
+- Whole-page axe WCAG 2.2 A/AA passed; responsive overflow checks passed at eight widths. No uncaught browser errors.
+- Targeted admin ESLint, TypeScript and successful Next 16.5.0 Webpack production build passed. An initial QA attempt used a stale standalone admin artifact with the wrong API URL; the artifact was rebuilt with QA URLs. A Turbopack build attempt hit sandbox process/port binding restrictions; Webpack completed successfully. Firefox/WebKit and release gates remain open.
+
+## Phase 38 Operator user directory — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium `QA_UI_GROUP=admin-users` passed **25/25**. Checks cover truthful failed-load state and retry, 55-row pagination and totals, department search and empty results, self-role/status protection, suspend/cancel/reactivate and token revocation, persisted role promotion/demotion, mutation failure/retry, alert-dialog keyboard focus/Escape/restoration, automated axe WCAG 2.2 A/AA, eight responsive widths and browser errors.
+- Fixed the false-empty initial error state, toast announcements, confirmation dialog semantics/focus behavior and email contrast. Targeted admin ESLint and TypeScript, successful Next Webpack production build, QA syntax and `git diff --check` passed. A disposable database port collision was resolved by rerunning on a free port; the final assertions were unchanged. Firefox/WebKit and external release gates remain open.
+
+## Phase 39 Operator system settings — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium `QA_UI_GROUP=admin-settings` passed **18/18**. Covered load failure/retry, persisted load, non-admin UI/API denial, invalid lower and upper limits, failed save preserving draft and persisted settings, successful retry with extension normalization/deduplication, and real upload-url policy enforcement for allowed, disallowed and oversized files.
+- Axe WCAG 2.2 A/AA passed after correcting helper-text contrast. Responsive overflow checks passed at eight widths; no browser errors. Targeted admin ESLint and TypeScript, successful Next Webpack production build, QA syntax and `git diff --check` passed. Firefox/WebKit and external release gates remain open.
+
+## Phase 40 Operator template catalog — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium `QA_UI_GROUP=admin-templates` passed **23/23**. Verified list/category recovery, non-admin denial, validation, create failure retaining the draft, one persisted successful create retry with exact columns, delete cancel/failure/commit, and API read-back.
+- Added accessible dialog semantics, field labels, Escape/focus containment/restoration and named delete actions. Axe WCAG 2.2 A/AA passed on catalog and creation dialog after correcting low-contrast template metadata. Eight viewport widths and browser error checks passed. Targeted admin ESLint/TypeScript, successful Next Webpack production build, QA syntax and `git diff --check` passed. Firefox/WebKit and external release gates remain open.
+
+## Phase 41 Operator themes and wallpapers — 2026-12-13
+
+- Fresh disposable PostgreSQL + Chromium `QA_UI_GROUP=admin-themes` passed **33/33**. Covered both catalogs, controlled load recovery, non-admin route and API denial, gradient and safe-image validation, live previews, create failure with draft retention and retry, delete cancellation/failure/retry/commit, and persisted API read-back.
+- Added labelled modal fields, dialog semantics, keyboard focus containment, Escape/restore behavior and named delete controls; corrected card/helper-text contrast. Axe WCAG 2.2 A/AA passed on both catalogs and the gradient form. Eight viewport widths and no-browser-error assertion passed. Targeted admin ESLint/TypeScript, successful Next Webpack production build, QA syntax and diff checks passed. Firefox/WebKit and external release gates remain open.

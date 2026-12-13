@@ -101,6 +101,10 @@ export class CreateTaskDto {
   @IsOptional()
   issueType?: string;
 
+  @IsBoolean()
+  @IsOptional()
+  isCommon?: boolean;
+
   @IsString()
   @MaxLength(100)
   @IsOptional()

@@ -23,6 +23,14 @@ type Member = {
 
 type Role = { id: number; name: string; description?: string | null };
 
+type TeamSummary = {
+  id: number;
+  name: string;
+  leadId: number | null;
+  managerId: number | null;
+  members: { userId: number; name: string }[];
+};
+
 const ALL = "All members";
 const NO_DEPARTMENT = "No department";
 const departmentOf = (m: Member) => m.department?.trim() || NO_DEPARTMENT;
@@ -107,12 +115,14 @@ function Modal({ isOpen, onClose, title, children, returnFocusRef }: {
 
 function MemberCard({
   member,
+  teamSummary,
   messageHref,
   onViewProfile,
   onEditMember,
   onRemoveMember,
 }: {
   member: Member;
+  teamSummary?: string | null;
   messageHref: string | null;
   onViewProfile: (opener: HTMLButtonElement | null) => void;
   onEditMember?: () => void;
@@ -176,6 +186,16 @@ function MemberCard({
 
         <h3 className="text-[15px] font-extrabold text-gray-900">{member.name}</h3>
         <p className="text-[13px] font-medium text-gray-500 mt-0.5">{roleTitle(member)}</p>
+        {member.roleName && member.customRoleLabel && member.customRoleLabel !== member.roleName && (
+          <span className="mt-1 rounded-full bg-gray-100 px-2 py-0.5 text-[10.5px] font-bold text-gray-600">
+            {member.roleName}
+          </span>
+        )}
+        {teamSummary && (
+          <p className="text-[11px] font-semibold text-indigo-600 mt-1 truncate max-w-full" title={teamSummary}>
+            {teamSummary}
+          </p>
+        )}
         {suspended && (
           <span className="mt-1.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10.5px] font-bold uppercase tracking-wide text-amber-700">Suspended</span>
         )}
@@ -204,11 +224,14 @@ export default function TeamsView() {
   const [currentUserId] = useState<number | null>(() => decodeToken(getAuthToken())?.sub ?? null);
   const [members, setMembers] = useState<Member[]>([]);
   const [roles, setRoles] = useState<Role[]>([]);
+  const [teams, setTeams] = useState<TeamSummary[]>([]);
   const [membersWorkspaceId, setMembersWorkspaceId] = useState<number | null>(null);
   const [rolesWorkspaceId, setRolesWorkspaceId] = useState<number | null>(null);
+  const [teamsWorkspaceId, setTeamsWorkspaceId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [activeDept, setActiveDept] = useState(ALL);
+  const [teamScope, setTeamScope] = useState<"auto" | "my_team" | "all">("auto");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "suspended">("all");
   const requestVersion = useRef(0);
@@ -228,16 +251,19 @@ export default function TeamsView() {
     if (!workspaceId) {
       setMembers([]);
       setRoles([]);
+      setTeams([]);
       setMembersWorkspaceId(null);
       setRolesWorkspaceId(null);
+      setTeamsWorkspaceId(null);
       setLoading(false);
       return;
     }
 
     try {
-      const [membersRes, rolesRes] = await Promise.all([
+      const [membersRes, rolesRes, teamsRes] = await Promise.all([
         fetch(`${API_URL}/workspaces/${workspaceId}/members`, { headers: getAuthHeaders(), signal: controller.signal }),
         fetch(`${API_URL}/workspaces/${workspaceId}/roles`, { headers: getAuthHeaders(), signal: controller.signal }),
+        fetch(`${API_URL}/teams`, { headers: getAuthHeaders(), signal: controller.signal }),
       ]);
       if (requestId !== requestVersion.current || controller.signal.aborted) return;
       if (!membersRes.ok) {
@@ -287,6 +313,15 @@ export default function TeamsView() {
         setRoles([]);
         setRolesWorkspaceId(null);
       }
+      if (teamsRes.ok) {
+        const teamData: unknown = await teamsRes.json();
+        if (requestId !== requestVersion.current || controller.signal.aborted) return;
+        setTeams(Array.isArray(teamData) ? (teamData as TeamSummary[]) : []);
+        setTeamsWorkspaceId(workspaceId);
+      } else {
+        setTeams([]);
+        setTeamsWorkspaceId(null);
+      }
       setLoadError(null);
     } catch (err) {
       if (controller.signal.aborted || requestId !== requestVersion.current) return;
@@ -324,11 +359,46 @@ export default function TeamsView() {
   const [removingMember, setRemovingMember] = useState<Member | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
-  // The least-privileged built-in role is the safe default for new members.
-  const visibleMembers = membersWorkspaceId === workspaceId ? members : [];
+  const rawMembers = membersWorkspaceId === workspaceId ? members : [];
+  const workspaceTeams = teamsWorkspaceId === workspaceId ? teams : [];
+  const viewerRole = currentWorkspace?.currentMember?.roleName;
+  const isTeamScopedRole =
+    !currentWorkspace?.isOwner &&
+    (viewerRole === "Team Lead" || viewerRole === "Normal Employee");
+  const myTeams =
+    currentUserId !== null
+      ? workspaceTeams.filter(
+          (t) =>
+            t.leadId === currentUserId ||
+            t.managerId === currentUserId ||
+            t.members.some((m) => m.userId === currentUserId),
+        )
+      : [];
+  const hasMyTeams = myTeams.length > 0;
+  const activeScope: "my_team" | "all" =
+    teamScope === "auto"
+      ? isTeamScopedRole && hasMyTeams
+        ? "my_team"
+        : "all"
+      : teamScope === "my_team" && hasMyTeams
+      ? "my_team"
+      : "all";
+  const myTeamMemberIds = (() => {
+    const allowedIds = new Set<number>();
+    if (currentUserId !== null) allowedIds.add(currentUserId);
+    for (const t of myTeams) {
+      if (t.managerId) allowedIds.add(t.managerId);
+      if (t.leadId) allowedIds.add(t.leadId);
+      for (const tm of t.members) allowedIds.add(tm.userId);
+    }
+    return allowedIds;
+  })();
+  const myTeamMembers = hasMyTeams ? rawMembers.filter((m) => myTeamMemberIds.has(m.id)) : [];
+  const visibleMembers = activeScope === "my_team" ? myTeamMembers : rawMembers;
   const visibleRoles = rolesWorkspaceId === workspaceId ? roles : [];
   const assignableRoles = visibleRoles.filter(
-    (role) => canManageAdminRole || role.name !== "Admin",
+    (role) =>
+      role.name !== "Admin" && (canManageAdminRole || role.name !== "Manager"),
   );
   const defaultRoleId =
     assignableRoles.find((r) => /employee|member/i.test(r.name))?.id ?? assignableRoles[assignableRoles.length - 1]?.id ?? 0;
@@ -472,10 +542,41 @@ export default function TeamsView() {
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 bg-white">
         <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 px-4 sm:px-6 py-2 bg-white z-10">
-          <div className="flex items-center gap-4">
+          <div className="flex items-center gap-3 flex-wrap">
             <h1 className="text-[17px] font-black tracking-tight text-gray-900">{activeDept}</h1>
             <div className="h-4 w-[1px] bg-gray-300"></div>
             <span className="text-[13px] font-bold text-gray-500">{filteredMembers.length} members</span>
+            {hasMyTeams && (
+              <div className="inline-flex items-center rounded-xl border border-gray-200 bg-gray-50 p-0.5 text-xs font-bold">
+                <button
+                  type="button"
+                  onClick={() => setTeamScope("my_team")}
+                  className={`rounded-lg px-2.5 py-1 transition-colors cursor-pointer ${
+                    activeScope === "my_team"
+                      ? "bg-white text-indigo-700 shadow-2xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  My Team ({myTeamMembers.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTeamScope("all")}
+                  className={`rounded-lg px-2.5 py-1 transition-colors cursor-pointer ${
+                    activeScope === "all"
+                      ? "bg-white text-indigo-700 shadow-2xs"
+                      : "text-gray-600 hover:text-gray-900"
+                  }`}
+                >
+                  All Company ({rawMembers.length})
+                </button>
+              </div>
+            )}
+            {activeScope === "my_team" && hasMyTeams && (
+              <span className="rounded-full bg-indigo-50 border border-indigo-100 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
+                {myTeams.map((t) => t.name).join(", ")}
+              </span>
+            )}
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -525,11 +626,29 @@ export default function TeamsView() {
         <div className="flex-1 overflow-y-auto bg-[#FAFBFC] p-4 sm:p-6">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mx-auto max-w-7xl">
             {filteredMembers.map((member) => {
-              const manageable = !isOwner(member) && member.id !== currentUserId;
+              const manageable =
+                !isOwner(member) &&
+                member.id !== currentUserId &&
+                (canManageAdminRole ||
+                  (member.roleName !== "Admin" && member.roleName !== "Manager"));
+              const ledTeam = teams.find((t) => t.leadId === member.id);
+              const memberTeam = teams.find((t) => t.members.some((tm) => tm.userId === member.id));
+              const teamLeadName = memberTeam?.leadId
+                ? rawMembers.find((m) => m.id === memberTeam.leadId)?.name
+                : null;
+              const ledManagerName = ledTeam?.managerId
+                ? rawMembers.find((m) => m.id === ledTeam.managerId)?.name
+                : null;
+              const teamSummary = ledTeam
+                ? `Leads ${ledTeam.name}${ledManagerName ? ` · Mgr: ${ledManagerName}` : ""}`
+                : memberTeam
+                ? `${memberTeam.name}${teamLeadName ? ` · Lead: ${teamLeadName}` : ""}`
+                : null;
               return (
                 <MemberCard
                   key={member.id}
                   member={member}
+                  teamSummary={teamSummary}
                   messageHref={dmHrefFor(member)}
                   onViewProfile={(opener) => {
                     profileOpenerRef.current = opener;

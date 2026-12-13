@@ -7,6 +7,7 @@ import {
   Patch,
   Param,
   Delete,
+  ForbiddenException,
   UseGuards,
   Req,
 } from '@nestjs/common';
@@ -26,12 +27,38 @@ import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
 export class TeamsController {
   constructor(private readonly teamsService: TeamsService) {}
 
+  private isAdminOrOwner(access: WorkspaceAccess) {
+    return access.isOwner || access.role.toLowerCase() === 'admin';
+  }
+
+  private assertCanManageTeam(
+    access: WorkspaceAccess,
+    managerId: number | null | undefined,
+    userId: number,
+  ) {
+    if (this.isAdminOrOwner(access)) return;
+    if (managerId !== userId) {
+      throw new ForbiddenException(
+        'Only workspace admins or the reporting manager of this team can manage it',
+      );
+    }
+  }
+
   @Post()
   @RequirePermission('teams:manage')
   create(
     @Body() dto: CreateTeamDto,
     @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Req() req: AuthenticatedRequest,
   ) {
+    if (!this.isAdminOrOwner(workspace)) {
+      if (dto.managerId && dto.managerId !== req.user.sub) {
+        throw new ForbiddenException(
+          'Managers can only create teams under their own management',
+        );
+      }
+      dto = { ...dto, managerId: req.user.sub };
+    }
     return this.teamsService.create(dto, workspace.id);
   }
 
@@ -56,11 +83,21 @@ export class TeamsController {
     @Body() dto: UpdateTeamDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const { access } = await this.teamsService.getTeamAccess(
+    const { team, access } = await this.teamsService.getTeamAccess(
       id,
       req.user.sub,
       'teams:manage',
     );
+    this.assertCanManageTeam(access, team.managerId, req.user.sub);
+    if (
+      !this.isAdminOrOwner(access) &&
+      dto.managerId !== undefined &&
+      dto.managerId !== req.user.sub
+    ) {
+      throw new ForbiddenException(
+        'Only workspace admins can reassign a team to another manager',
+      );
+    }
     return this.teamsService.update(id, access.id, dto);
   }
 
@@ -70,11 +107,12 @@ export class TeamsController {
     @Body() dto: TeamMemberDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    const { access } = await this.teamsService.getTeamAccess(
+    const { team, access } = await this.teamsService.getTeamAccess(
       id,
       req.user.sub,
       'teams:manage',
     );
+    this.assertCanManageTeam(access, team.managerId, req.user.sub);
     return this.teamsService.addMember(
       id,
       access.id,
@@ -89,7 +127,12 @@ export class TeamsController {
     @Param('userId', ParseIdPipe) userId: number,
     @Req() req: AuthenticatedRequest,
   ) {
-    await this.teamsService.getTeamAccess(id, req.user.sub, 'teams:manage');
+    const { team, access } = await this.teamsService.getTeamAccess(
+      id,
+      req.user.sub,
+      'teams:manage',
+    );
+    this.assertCanManageTeam(access, team.managerId, req.user.sub);
     return this.teamsService.removeMember(id, userId);
   }
 
@@ -98,7 +141,12 @@ export class TeamsController {
     @Param('id', ParseIdPipe) id: number,
     @Req() req: AuthenticatedRequest,
   ) {
-    await this.teamsService.getTeamAccess(id, req.user.sub, 'teams:manage');
+    const { team, access } = await this.teamsService.getTeamAccess(
+      id,
+      req.user.sub,
+      'teams:manage',
+    );
+    this.assertCanManageTeam(access, team.managerId, req.user.sub);
     return this.teamsService.remove(id);
   }
 }

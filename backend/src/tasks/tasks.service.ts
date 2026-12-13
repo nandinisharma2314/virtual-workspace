@@ -38,6 +38,7 @@ const taskColumns = {
   estimatedHours: schema.tasks.estimatedHours,
   storyPoints: schema.tasks.storyPoints,
   issueType: schema.tasks.issueType,
+  isCommon: schema.tasks.isCommon,
   coverColor: schema.tasks.coverColor,
   dueDate: schema.tasks.dueDate,
   completedAt: schema.tasks.completedAt,
@@ -147,6 +148,98 @@ export class TasksService {
     return result;
   }
 
+  private isTeamLeadRole(access: WorkspaceAccess) {
+    return !access.isOwner && access.role.toLowerCase() === 'team lead';
+  }
+
+  private isManagerOrAdminRole(access: WorkspaceAccess) {
+    const role = access.role.toLowerCase();
+    return access.isOwner || role === 'admin' || role === 'manager';
+  }
+
+  private async isWorkspaceManagerOrAdmin(
+    workspaceId: number,
+    userId: number | null | undefined,
+  ): Promise<boolean> {
+    if (!userId) return false;
+    const [ws] = await this.dbService.db
+      .select({ ownerId: schema.workspaces.ownerId })
+      .from(schema.workspaces)
+      .where(eq(schema.workspaces.id, workspaceId))
+      .limit(1);
+    if (ws?.ownerId === userId) return true;
+
+    const [member] = await this.dbService.db
+      .select({ roleName: schema.workspaceRoles.name })
+      .from(schema.workspaceMembers)
+      .leftJoin(
+        schema.workspaceRoles,
+        eq(schema.workspaceMembers.roleId, schema.workspaceRoles.id),
+      )
+      .where(
+        and(
+          eq(schema.workspaceMembers.workspaceId, workspaceId),
+          eq(schema.workspaceMembers.userId, userId),
+          eq(schema.workspaceMembers.status, 'active'),
+        ),
+      )
+      .limit(1);
+    const role = member?.roleName?.toLowerCase();
+    return role === 'admin' || role === 'manager';
+  }
+
+  /**
+   * Team leads can assign tasks only to members of teams they lead (or themselves),
+   * unless the task is a common task coming from a Manager or Admin.
+   */
+  private async assertTeamLeadCanAssign(
+    access: WorkspaceAccess,
+    actorId: number,
+    assigneeId: number | null | undefined,
+    existing?: {
+      creatorId: number | null;
+      assigneeId: number | null;
+      isCommon: boolean;
+    },
+  ) {
+    if (!this.isTeamLeadRole(access) || !assigneeId || assigneeId === actorId) {
+      return;
+    }
+
+    const [teamMatch] = await this.dbService.db
+      .select({ id: schema.teamMembers.id })
+      .from(schema.teamMembers)
+      .innerJoin(schema.teams, eq(schema.teamMembers.teamId, schema.teams.id))
+      .where(
+        and(
+          eq(schema.teams.workspaceId, access.id),
+          eq(schema.teams.leadId, actorId),
+          eq(schema.teamMembers.userId, assigneeId),
+        ),
+      )
+      .limit(1);
+    if (teamMatch) return;
+
+    if (existing) {
+      const fromManager = await this.isWorkspaceManagerOrAdmin(
+        access.id,
+        existing.creatorId,
+      );
+      if (
+        fromManager &&
+        (existing.isCommon ||
+          existing.assigneeId === null ||
+          existing.assigneeId === actorId)
+      ) {
+        return;
+      }
+    }
+
+    throw new ForbiddenException(
+      'Team leads can only assign tasks to their own team members unless it is a common task from a manager',
+    );
+  }
+
   async create(dto: CreateTaskDto, userId: number, access: WorkspaceAccess) {
     const workspaceId = access.id;
     const assigneeId = dto.assigneeId === undefined ? userId : dto.assigneeId;
@@ -159,6 +252,12 @@ export class TasksService {
         'You do not have permission to assign tasks to others',
       );
     }
+    if (dto.isCommon && !this.isManagerOrAdminRole(access)) {
+      throw new ForbiddenException(
+        'Only managers or admins can mark a task as a common task',
+      );
+    }
+    await this.assertTeamLeadCanAssign(access, userId, assigneeId);
     await this.workspacesService.assertReferencesInWorkspace(workspaceId, {
       projectId: dto.projectId,
       sprintId: dto.sprintId,
@@ -187,6 +286,7 @@ export class TasksService {
           estimatedHours: dto.estimatedHours ?? null,
           storyPoints: dto.storyPoints ?? null,
           issueType: dto.issueType || 'task',
+          isCommon: Boolean(dto.isCommon && this.isManagerOrAdminRole(access)),
           coverColor: dto.coverColor || null,
           dueDate: toDueDate(dto.dueDate),
           assigneeId,
@@ -355,8 +455,13 @@ export class TasksService {
       .where(eq(schema.taskActivities.taskId, id))
       .orderBy(desc(schema.taskActivities.createdAt));
 
+    const creatorIsManagerOrAdmin = task.workspaceId
+      ? await this.isWorkspaceManagerOrAdmin(task.workspaceId, task.creatorId)
+      : false;
+
     return {
       ...task,
+      creatorIsManagerOrAdmin,
       checklists: populatedChecklists,
       comments,
       activities,
@@ -374,6 +479,22 @@ export class TasksService {
     ) {
       throw new ForbiddenException(
         'You do not have permission to reassign this task',
+      );
+    }
+    if (dto.isCommon !== undefined && !this.isManagerOrAdminRole(access)) {
+      throw new ForbiddenException(
+        'Only managers or admins can change common task visibility',
+      );
+    }
+    if (
+      dto.assigneeId !== undefined &&
+      dto.assigneeId !== existing.assigneeId
+    ) {
+      await this.assertTeamLeadCanAssign(
+        access,
+        userId,
+        dto.assigneeId,
+        existing,
       );
     }
 
@@ -507,6 +628,7 @@ export class TasksService {
         if (dto.storyPoints !== undefined)
           updateData.storyPoints = dto.storyPoints;
         if (dto.issueType !== undefined) updateData.issueType = dto.issueType;
+        if (dto.isCommon !== undefined) updateData.isCommon = dto.isCommon;
         if (dto.coverColor !== undefined)
           updateData.coverColor = dto.coverColor || null;
         if (dto.dueDate !== undefined)

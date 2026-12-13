@@ -720,11 +720,16 @@ export class DashboardService {
         id: schema.users.id,
         name: schema.users.name,
         avatar: schema.users.avatar,
+        roleName: schema.workspaceRoles.name,
       })
       .from(schema.workspaceMembers)
       .innerJoin(
         schema.users,
         eq(schema.workspaceMembers.userId, schema.users.id),
+      )
+      .leftJoin(
+        schema.workspaceRoles,
+        eq(schema.workspaceMembers.roleId, schema.workspaceRoles.id),
       )
       .where(
         and(
@@ -798,11 +803,13 @@ export class DashboardService {
         key: nameKey(m.name),
         name: m.name,
         avatar: m.avatar,
+        roleName: m.roleName ?? null,
         openTasks,
         pct: busiest > 0 ? Math.round((openTasks / busiest) * 100) : 0,
       }))
-      .sort((a, b) => b.openTasks - a.openTasks)
-      .slice(0, 5);
+      .sort(
+        (a, b) => b.openTasks - a.openTasks || a.name.localeCompare(b.name),
+      );
 
     // --- Activity (real task events) ---
     const activities = await db

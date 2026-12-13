@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from "react";
 import Avatar from "@/components/Avatar";
-import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
+import { API_URL, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
 import { Plus, Trash2, Edit3, X, UserPlus } from "lucide-react";
 import { useWorkspace } from "@/lib/WorkspaceContext";
@@ -31,6 +31,8 @@ interface WorkspaceMember {
   userId: number;
   name: string;
   email: string;
+  roleName?: string | null;
+  customRoleLabel?: string | null;
 }
 
 function isTeam(value: unknown): value is Team {
@@ -43,7 +45,13 @@ function isTeam(value: unknown): value is Team {
 export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
   const { currentWorkspace, can } = useWorkspace();
   const workspaceId = currentWorkspace?.id;
+  const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
+  const isAdminOrOwner =
+    Boolean(currentWorkspace?.isOwner) ||
+    currentWorkspace?.currentMember?.roleName === "Admin";
   const canManageTeams = can("teams:manage");
+  const canManageTeamRecord = (team: Team) =>
+    canManageTeams && (isAdminOrOwner || (currentUserId !== null && team.managerId === currentUserId));
   const [teams, setTeams] = useState<Team[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState(false);
@@ -58,6 +66,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
   const [description, setDescription] = useState("");
   const [leadId, setLeadId] = useState<number | "">("");
   const [managerId, setManagerId] = useState<number | "">("");
+  const [selectedEmployeeIds, setSelectedEmployeeIds] = useState<number[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [memberToAdd, setMemberToAdd] = useState<number | "">("");
 
@@ -116,6 +125,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
       setDescription("");
       setLeadId("");
       setManagerId("");
+      setSelectedEmployeeIds([]);
       setMemberToAdd("");
     }
     setLoading(true);
@@ -155,11 +165,13 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
 
   const handleOpenModal = (team?: Team) => {
     if (!canManageTeams) return;
+    if (team && !canManageTeamRecord(team)) return;
     setEditingTeam(team ?? null);
     setName(team?.name ?? "");
     setDescription(team?.description ?? "");
     setLeadId(team?.leadId ?? "");
-    setManagerId(team?.managerId ?? "");
+    setManagerId(team ? (team.managerId ?? "") : (isAdminOrOwner ? "" : (currentUserId ?? "")));
+    setSelectedEmployeeIds([]);
     setMemberToAdd("");
     setIsModalOpen(true);
   };
@@ -185,6 +197,18 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
       if (!res.ok) {
         toast.error(await readApiError(res, "Failed to save team"));
         return;
+      }
+      const savedTeam: Team = await res.json();
+      if (!editingTeam && selectedEmployeeIds.length > 0 && savedTeam?.id) {
+        await Promise.all(
+          selectedEmployeeIds.map((empId) =>
+            fetch(`${API_URL}/teams/${savedTeam.id}/members`, {
+              method: "POST",
+              headers: getAuthHeaders({ "Content-Type": "application/json" }),
+              body: JSON.stringify({ userId: empId }),
+            }),
+          ),
+        );
       }
       toast.success(editingTeam ? "Team updated" : "Team created");
       setIsModalOpen(false);
@@ -264,14 +288,29 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
 
   const fieldClass =
     "w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100";
-  const nonMembers = editingTeam ? members.filter((m) => !editingTeam.members.some((tm) => tm.userId === m.userId)) : [];
+  const roleLabel = (m?: WorkspaceMember) => (m?.roleName ? ` (${m.roleName})` : "");
+  const isEmployeeRole = (roleName?: string | null) =>
+    !roleName ||
+    (roleName !== "Admin" && roleName !== "Manager" && roleName !== "Team Lead");
+  const managerCandidates = members.filter(
+    (m) => m.roleName === "Manager" || (managerId !== "" && m.userId === managerId),
+  );
+  const leadCandidates = members.filter(
+    (m) => m.roleName === "Team Lead" || (leadId !== "" && m.userId === leadId),
+  );
+  const employeeMembers = members.filter((m) => isEmployeeRole(m.roleName));
+  const nonMembers = editingTeam
+    ? employeeMembers.filter((m) => !editingTeam.members.some((tm) => tm.userId === m.userId))
+    : employeeMembers.filter((m) => !selectedEmployeeIds.includes(m.userId));
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
         <div>
           <h2 className="text-base font-black text-gray-900 tracking-tight">Teams Management</h2>
-          <p className="text-xs text-gray-500 font-medium mt-0.5">Create teams, add their members and assign leads and managers.</p>
+          <p className="text-xs text-gray-500 font-medium mt-0.5">
+            Assign a Reporting Manager, choose a Team Lead under them, and group employees under each Team Lead.
+          </p>
         </div>
         {canManageTeams && (
           <button
@@ -301,16 +340,20 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                 <p className="mt-1 text-xs text-gray-500 font-medium leading-relaxed min-h-[36px]">{team.description || "No description provided."}</p>
 
                 <div className="mt-4 pt-3 border-t border-gray-100 flex flex-col gap-2">
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-gray-400 font-bold">Team Lead:</span>
-                    <span className="font-semibold text-gray-800">{lead ? lead.name : "Unassigned"}</span>
-                  </div>
-                  <div className="flex justify-between items-center text-xs">
+                  <div className="flex justify-between items-center text-xs gap-2">
                     <span className="text-gray-400 font-bold">Reporting Manager:</span>
-                    <span className="font-semibold text-gray-800">{manager ? manager.name : "Unassigned"}</span>
+                    <span className="font-semibold text-gray-800 truncate">
+                      {manager ? `${manager.name}${roleLabel(manager)}` : "Unassigned"}
+                    </span>
+                  </div>
+                  <div className="flex justify-between items-center text-xs gap-2">
+                    <span className="text-gray-400 font-bold">Team Lead:</span>
+                    <span className="font-semibold text-indigo-700 truncate">
+                      {lead ? `${lead.name}${roleLabel(lead)}` : "Unassigned"}
+                    </span>
                   </div>
                   <div className="flex justify-between items-center text-xs">
-                    <span className="text-gray-400 font-bold">Members:</span>
+                    <span className="text-gray-400 font-bold">Team Members:</span>
                     <span className="flex items-center -space-x-1.5">
                       {team.members.slice(0, 5).map((m) => (
                         <span key={m.userId} title={m.name}>
@@ -324,7 +367,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                 </div>
               </div>
 
-              {canManageTeams && (
+              {canManageTeamRecord(team) ? (
                 <div className="mt-5 pt-3 border-t border-gray-100 flex items-center justify-between">
                   <button
                     onClick={() => handleOpenModal(team)}
@@ -342,7 +385,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                     <Trash2 size={14} />
                   </button>
                 </div>
-              )}
+              ) : null}
             </div>
           );
         })}
@@ -372,54 +415,84 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                   <input id="team-description" type="text" maxLength={2000} value={description} onChange={(e) => setDescription(e.target.value)} className={fieldClass} placeholder="Short description" />
                 </div>
                 <div>
+                  <label htmlFor="team-manager" className="block text-xs font-bold text-gray-700 mb-1">Reporting Manager</label>
+                  <select
+                    id="team-manager"
+                    value={managerId}
+                    disabled={!isAdminOrOwner}
+                    onChange={(e) => setManagerId(e.target.value ? Number(e.target.value) : "")}
+                    className={`${fieldClass} cursor-pointer disabled:opacity-70 disabled:cursor-not-allowed`}
+                  >
+                    <option value="">Unassigned</option>
+                    {managerCandidates.map((m) => (
+                      <option key={m.userId} value={m.userId}>
+                        {m.name} — {m.roleName || "Manager"}
+                      </option>
+                    ))}
+                  </select>
+                  {!isAdminOrOwner ? (
+                    <p className="mt-1 text-[11px] text-gray-400">Assigned to you as the Reporting Manager.</p>
+                  ) : managerCandidates.length === 0 ? (
+                    <p className="mt-1 text-[11px] text-amber-600">No members with the Manager role yet.</p>
+                  ) : null}
+                </div>
+                <div>
                   <label htmlFor="team-lead" className="block text-xs font-bold text-gray-700 mb-1">Team Lead</label>
                   <select id="team-lead" value={leadId} onChange={(e) => setLeadId(e.target.value ? Number(e.target.value) : "")} className={`${fieldClass} cursor-pointer`}>
                     <option value="">Unassigned</option>
-                    {members.map((m) => (
-                      <option key={m.userId} value={m.userId}>{m.name} ({m.email})</option>
+                    {leadCandidates.map((m) => (
+                      <option key={m.userId} value={m.userId}>
+                        {m.name} — {m.roleName || "Team Lead"}
+                      </option>
                     ))}
                   </select>
-                </div>
-                <div>
-                  <label htmlFor="team-manager" className="block text-xs font-bold text-gray-700 mb-1">Reporting Manager</label>
-                  <select id="team-manager" value={managerId} onChange={(e) => setManagerId(e.target.value ? Number(e.target.value) : "")} className={`${fieldClass} cursor-pointer`}>
-                    <option value="">Unassigned</option>
-                    {members.map((m) => (
-                      <option key={m.userId} value={m.userId}>{m.name} ({m.email})</option>
-                    ))}
-                  </select>
+                  {leadCandidates.length === 0 ? (
+                    <p className="mt-1 text-[11px] text-amber-600">No members with the Team Lead role yet.</p>
+                  ) : (
+                    <p className="mt-1 text-[11px] text-gray-400">Works under the Reporting Manager and leads the employees below.</p>
+                  )}
                 </div>
 
                 {editingTeam ? (
                   <div className="pt-2 border-t border-gray-100">
-                    <span className="block text-xs font-bold text-gray-700 mb-2">Members ({editingTeam.memberCount})</span>
+                    <span className="block text-xs font-bold text-gray-700 mb-2">Employees ({editingTeam.memberCount})</span>
                     <ul className="space-y-1.5 mb-3 max-h-40 overflow-y-auto">
-                      {editingTeam.members.map((m) => (
-                        <li key={m.userId} className="flex items-center gap-2">
-                          <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} />
-                          <span className="flex-1 truncate text-[13px] font-semibold text-gray-800">{m.name}</span>
-                          <button
-                            type="button"
-                            onClick={() => removeMember(m.userId)}
-                            className="p-1 text-gray-400 hover:text-rose-600 rounded-md hover:bg-rose-50"
-                            aria-label={`Remove ${m.name} from the team`}
-                          >
-                            <X size={13} />
-                          </button>
-                        </li>
-                      ))}
+                      {editingTeam.members.map((m) => {
+                        const wsMember = members.find((wm) => wm.userId === m.userId);
+                        return (
+                          <li key={m.userId} className="flex items-center gap-2">
+                            <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} />
+                            <span className="flex-1 truncate text-[13px] font-semibold text-gray-800">
+                              {m.name}
+                              {wsMember?.roleName ? (
+                                <span className="ml-1.5 text-[11px] font-medium text-gray-400">({wsMember.roleName})</span>
+                              ) : null}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => removeMember(m.userId)}
+                              className="p-1 text-gray-400 hover:text-rose-600 rounded-md hover:bg-rose-50"
+                              aria-label={`Remove ${m.name} from the team`}
+                            >
+                              <X size={13} />
+                            </button>
+                          </li>
+                        );
+                      })}
                     </ul>
-                    {nonMembers.length > 0 && (
+                    {nonMembers.length > 0 ? (
                       <div className="flex gap-2">
                         <select
                           value={memberToAdd}
                           onChange={(e) => setMemberToAdd(e.target.value ? Number(e.target.value) : "")}
                           className={`${fieldClass} py-2 cursor-pointer`}
-                          aria-label="Add a member"
+                          aria-label="Employees"
                         >
-                          <option value="">Add a member…</option>
+                          <option value="">Select an employee…</option>
                           {nonMembers.map((m) => (
-                            <option key={m.userId} value={m.userId}>{m.name}</option>
+                            <option key={m.userId} value={m.userId}>
+                              {m.name} — {m.roleName || "Normal Employee"}
+                            </option>
                           ))}
                         </select>
                         <button
@@ -431,10 +504,55 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                           <UserPlus size={14} /> Add
                         </button>
                       </div>
+                    ) : (
+                      <p className="text-[11px] text-gray-400">No unassigned employees available.</p>
                     )}
                   </div>
                 ) : (
-                  <p className="text-[11.5px] text-gray-400">You can add members after creating the team.</p>
+                  <div>
+                    <label htmlFor="team-employees" className="block text-xs font-bold text-gray-700 mb-1">Employees</label>
+                    {selectedEmployeeIds.length > 0 && (
+                      <ul className="space-y-1.5 mb-2 max-h-32 overflow-y-auto">
+                        {selectedEmployeeIds.map((empId) => {
+                          const emp = employeeMembers.find((m) => m.userId === empId);
+                          if (!emp) return null;
+                          return (
+                            <li key={emp.userId} className="flex items-center gap-2 rounded-lg bg-gray-50 px-2.5 py-1.5">
+                              <span className="flex-1 truncate text-xs font-semibold text-gray-800">{emp.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setSelectedEmployeeIds((prev) => prev.filter((id) => id !== empId))}
+                                className="p-0.5 text-gray-400 hover:text-rose-600"
+                                aria-label={`Remove ${emp.name}`}
+                              >
+                                <X size={13} />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
+                    <select
+                      id="team-employees"
+                      value=""
+                      onChange={(e) => {
+                        const id = Number(e.target.value);
+                        if (id && !selectedEmployeeIds.includes(id)) {
+                          setSelectedEmployeeIds((prev) => [...prev, id]);
+                        }
+                      }}
+                      className={`${fieldClass} cursor-pointer`}
+                    >
+                      <option value="">
+                        {nonMembers.length > 0 ? "Select employees…" : "No employees available"}
+                      </option>
+                      {nonMembers.map((m) => (
+                        <option key={m.userId} value={m.userId}>
+                          {m.name} — {m.roleName || "Normal Employee"}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 )}
               </div>
               <div className="mt-8 flex justify-end gap-3">

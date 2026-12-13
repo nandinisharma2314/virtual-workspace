@@ -131,11 +131,11 @@ export class WorkspacesService {
         },
         {
           workspaceId,
-          name: 'Supervisor',
+          name: 'Team Lead',
           description:
-            'Can oversee tasks, view all projects and monitor sprint progress',
+            'Works under a manager; can lead assigned team members, oversee tasks, projects, and sprints',
           isSystem: true,
-          permissions: DEFAULT_ROLE_PERMISSIONS.Supervisor,
+          permissions: DEFAULT_ROLE_PERMISSIONS['Team Lead'],
         },
         {
           workspaceId,
@@ -342,18 +342,21 @@ export class WorkspacesService {
     }
   }
 
-  /** Only workspace owners and existing workspace Admins may grant/manage Admin membership. */
+  /** Only workspace owners and existing workspace Admins may grant/manage Admin or Manager roles. */
   private assertCanManageAdminRole(
     access: WorkspaceAccess,
     roleName: string | null | undefined,
   ) {
+    const normalized = roleName?.toLowerCase();
     if (
-      roleName?.toLowerCase() === 'admin' &&
+      (normalized === 'admin' || normalized === 'manager') &&
       !access.isOwner &&
       access.role.toLowerCase() !== 'admin'
     ) {
       throw new ForbiddenException(
-        'Only workspace admins can assign or manage the Admin role',
+        normalized === 'admin'
+          ? 'Only workspace admins can assign or manage the Admin role'
+          : 'Only workspace admins can assign or manage the Manager role',
       );
     }
   }

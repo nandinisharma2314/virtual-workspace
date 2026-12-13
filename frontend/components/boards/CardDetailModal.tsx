@@ -90,13 +90,30 @@ function OpenCardDetailModal({
 }: CardDetailModalProps) {
   const { can, currentWorkspace } = useWorkspace();
   const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
-  const [task, setTask] = useState<{ title: string; description?: string | null; boardId?: number | null; boardListId?: number | null; creatorId?: number } | null>(null);
+  const roleName = currentWorkspace?.currentMember?.roleName?.toLowerCase() ?? "";
+  const isManagerOrAdmin = Boolean(
+    currentWorkspace?.isOwner || roleName === "admin" || roleName === "manager"
+  );
+  const isTeamLeadViewer = !isManagerOrAdmin && roleName === "team lead";
+  const [task, setTask] = useState<{
+    title: string;
+    description?: string | null;
+    boardId?: number | null;
+    boardListId?: number | null;
+    creatorId?: number;
+    assigneeId?: number | null;
+    isCommon?: boolean;
+    creatorIsManagerOrAdmin?: boolean;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadedWorkspaceMembers, setLoadedWorkspaceMembers] = useState<TaskModalMember[]>([]);
   const [loadedMembersWorkspaceId, setLoadedMembersWorkspaceId] = useState<number | null>(null);
   const [membersLoading, setMembersLoading] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [membersAttempt, setMembersAttempt] = useState(0);
+  const [ledTeamMemberIds, setLedTeamMemberIds] = useState<number[]>([]);
+  const [loadedTeamsKey, setLoadedTeamsKey] = useState<string | null>(null);
+  const [teamsLoading, setTeamsLoading] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
@@ -109,6 +126,7 @@ function OpenCardDetailModal({
   const [storyPoints, setStoryPoints] = useState<number | null>(null);
   const [coverColor, setCoverColor] = useState<string | null>(null);
   const [assigneeId, setAssigneeId] = useState<number | null>(null);
+  const [isCommon, setIsCommon] = useState(false);
   const [dueDate, setDueDate] = useState<string>("");
 
   // Checklists and comments
@@ -164,6 +182,56 @@ function OpenCardDetailModal({
     return () => controller.abort();
   }, [isOpen, currentWorkspace?.id, workspaceMembers.length, membersAttempt]);
 
+  const expectedTeamsKey =
+    isOpen && currentWorkspace?.id && isTeamLeadViewer && currentUserId
+      ? `${currentWorkspace.id}:${currentUserId}`
+      : null;
+
+  useEffect(() => {
+    if (!expectedTeamsKey) return;
+    const controller = new AbortController();
+    const loadLedTeamMembers = async () => {
+      setTeamsLoading(true);
+      try {
+        const res = await fetch(`${API_URL}/teams`, {
+          headers: getAuthHeaders(),
+          signal: controller.signal,
+        });
+        if (!res.ok) throw new Error("Failed to load teams");
+        const teams: unknown = await res.json();
+        if (!Array.isArray(teams)) return;
+        const memberIds = new Set<number>();
+        for (const team of teams) {
+          if (
+            team &&
+            typeof team === "object" &&
+            (team as { leadId?: number | null }).leadId === currentUserId &&
+            Array.isArray((team as { members?: unknown[] }).members)
+          ) {
+            for (const member of (team as { members: { userId?: number }[] }).members) {
+              if (typeof member?.userId === "number") {
+                memberIds.add(member.userId);
+              }
+            }
+          }
+        }
+        if (!controller.signal.aborted) {
+          setLoadedTeamsKey(expectedTeamsKey);
+          setLedTeamMemberIds(Array.from(memberIds));
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setLoadedTeamsKey(expectedTeamsKey);
+          setLedTeamMemberIds([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) setTeamsLoading(false);
+      }
+    };
+    void loadLedTeamMembers();
+    return () => controller.abort();
+  }, [expectedTeamsKey, currentUserId]);
+
   const fetchTaskDetails = useCallback(async () => {
     if (!taskId) return;
     return fetch(`${API_URL}/tasks/${taskId}/full`, {
@@ -181,6 +249,7 @@ function OpenCardDetailModal({
           setStoryPoints(data.storyPoints || null);
           setCoverColor(data.coverColor || null);
           setAssigneeId(data.assigneeId || null);
+          setIsCommon(Boolean(data.isCommon));
           setDueDate(data.dueDate ? new Date(data.dueDate).toISOString().split("T")[0] : "");
           setChecklists(data.checklists || []);
           setComments(data.comments || []);
@@ -789,34 +858,91 @@ function OpenCardDetailModal({
             </div>
 
             {/* Assignee */}
-            <div className="space-y-1.5">
-              <label htmlFor="task-detail-assignee" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Assignee</label>
-              <select
-                id="task-detail-assignee"
-                value={assigneeId || ""}
-                onChange={(e) => {
-                  const val = e.target.value ? Number(e.target.value) : null;
-                  setAssigneeId(val);
-                  handleSaveField({ assigneeId: val });
-                }}
-                className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-gray-200 text-gray-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                disabled={membersLoading || Boolean(membersError)}
-              >
-                <option value="">Unassigned</option>
-                {availableWorkspaceMembers.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name}
-                  </option>
-                ))}
-              </select>
-              {membersLoading && <p role="status" className="text-xs text-gray-500">Loading workspace members…</p>}
-              {membersError && (
-                <div role="alert" className="flex items-center justify-between gap-2 text-xs text-rose-700">
-                  <span>{membersError}</span>
-                  <button type="button" className="font-bold underline" onClick={() => setMembersAttempt((attempt) => attempt + 1)}>Retry</button>
+            {(() => {
+              const canAssignAnyMember = Boolean(
+                isCommon ||
+                  (task?.creatorIsManagerOrAdmin &&
+                    (task?.assigneeId === null ||
+                      task?.assigneeId === undefined ||
+                      task?.assigneeId === currentUserId))
+              );
+              const effectiveLedTeamMemberIds =
+                expectedTeamsKey && loadedTeamsKey === expectedTeamsKey
+                  ? ledTeamMemberIds
+                  : [];
+              const allowedIds = new Set<number>(effectiveLedTeamMemberIds);
+              if (currentUserId) allowedIds.add(currentUserId);
+              if (assigneeId) allowedIds.add(assigneeId);
+              const selectableAssigneeMembers =
+                !isTeamLeadViewer || canAssignAnyMember
+                  ? availableWorkspaceMembers
+                  : availableWorkspaceMembers.filter((m) => allowedIds.has(m.id));
+              return (
+                <div className="space-y-1.5">
+                  <label htmlFor="task-detail-assignee" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Assignee</label>
+                  <select
+                    id="task-detail-assignee"
+                    value={assigneeId || ""}
+                    onChange={(e) => {
+                      const val = e.target.value ? Number(e.target.value) : null;
+                      setAssigneeId(val);
+                      handleSaveField({ assigneeId: val });
+                    }}
+                    className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-gray-200 text-gray-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                    disabled={
+                      membersLoading ||
+                      Boolean(expectedTeamsKey && teamsLoading) ||
+                      Boolean(membersError)
+                    }
+                  >
+                    <option value="">Unassigned</option>
+                    {selectableAssigneeMembers.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                  {isTeamLeadViewer && (
+                    <p className="text-[11px] text-gray-500">
+                      {canAssignAnyMember
+                        ? "Common manager task: you can assign this to any workspace member."
+                        : "As a Team Lead, you can assign this task only to yourself or members of teams you lead."}
+                    </p>
+                  )}
+                  {isManagerOrAdmin ? (
+                    <label className="flex items-start gap-2 pt-1 cursor-pointer select-none">
+                      <input
+                        id="task-detail-is-common"
+                        type="checkbox"
+                        checked={isCommon}
+                        onChange={(e) => {
+                          const nextVal = e.target.checked;
+                          setIsCommon(nextVal);
+                          handleSaveField({ isCommon: nextVal });
+                        }}
+                        className="mt-0.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <span className="text-[11px] font-medium text-gray-600">
+                        Common task (Team Leads can assign to any member)
+                      </span>
+                    </label>
+                  ) : (
+                    isCommon && (
+                      <p className="text-[11px] font-medium text-indigo-600">
+                        Common task from Manager/Admin
+                      </p>
+                    )
+                  )}
+                  {membersLoading && <p role="status" className="text-xs text-gray-500">Loading workspace members…</p>}
+                  {membersError && (
+                    <div role="alert" className="flex items-center justify-between gap-2 text-xs text-rose-700">
+                      <span>{membersError}</span>
+                      <button type="button" className="font-bold underline" onClick={() => setMembersAttempt((attempt) => attempt + 1)}>Retry</button>
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              );
+            })()}
 
             {/* Priority */}
             <div className="space-y-1.5">

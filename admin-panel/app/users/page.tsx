@@ -11,6 +11,15 @@ import { Users, Search, RefreshCw, Loader2, AlertCircle, ChevronLeft, ChevronRig
 const PLATFORM_ROLES = ["Admin", "Member"] as const;
 type PlatformRole = (typeof PLATFORM_ROLES)[number];
 
+type WorkspaceRoleSummary = {
+  workspaceId: number;
+  workspaceName: string;
+  roleName: string;
+  customRoleLabel?: string | null;
+  isOwner?: boolean;
+  status: string;
+};
+
 type AdminUserRow = {
   id: number;
   name: string;
@@ -19,6 +28,7 @@ type AdminUserRow = {
   department: string | null;
   status: string | null;
   createdAt?: string;
+  workspaceRoles?: WorkspaceRoleSummary[];
 };
 
 const platformRole = (role: string | null): PlatformRole => (role?.toLowerCase() === "admin" ? "Admin" : "Member");
@@ -214,6 +224,7 @@ export default function AdminUsersPage() {
                 <tr className="border-b border-gray-100 bg-gray-50/50 text-[11.5px] font-bold text-gray-500 uppercase tracking-wider">
                   <th className="py-3 px-5">User</th>
                   <th className="py-3 px-4">Department</th>
+                  <th className="py-3 px-4">Workspace Role</th>
                   <th className="py-3 px-4">Platform role</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-5 text-right">Actions</th>
@@ -243,6 +254,27 @@ export default function AdminUsersPage() {
                       </td>
 
                       <td className="py-3.5 px-4 font-semibold text-gray-600">{u.department || "—"}</td>
+
+                      <td className="py-3.5 px-4">
+                        {u.workspaceRoles && u.workspaceRoles.length > 0 ? (
+                          <div className="flex flex-wrap gap-1.5">
+                            {u.workspaceRoles.map((ws) => (
+                              <span
+                                key={`${u.id}-${ws.workspaceId}`}
+                                className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 border border-indigo-100 px-2 py-0.5 text-[11px] font-bold text-indigo-800"
+                                title={ws.workspaceName}
+                              >
+                                <span className="text-indigo-500 font-semibold truncate max-w-[110px]">
+                                  {ws.workspaceName}:
+                                </span>
+                                <span>{ws.roleName}</span>
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-gray-400">—</span>
+                        )}
+                      </td>
 
                       <td className="py-3.5 px-4">
                         <select

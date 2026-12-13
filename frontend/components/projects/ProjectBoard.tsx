@@ -18,7 +18,11 @@ import ProjectTaskLoadError from "@/components/projects/ProjectTaskLoadError";
 import { Plus, Calendar, CheckCircle2, X, CheckSquare } from "lucide-react";
 
 export default function ProjectBoard({ projectId }: { projectId?: string }) {
-  const { can } = useWorkspace();
+  const { can, currentWorkspace } = useWorkspace();
+  const roleName = currentWorkspace?.currentMember?.roleName?.toLowerCase() ?? "";
+  const isManagerOrAdmin = Boolean(
+    currentWorkspace?.isOwner || roleName === "admin" || roleName === "manager"
+  );
   const canCreateTask = can("tasks:create");
   const canMoveTasks = can("tasks:edit_all") || can("tasks:edit_assigned");
   const { tasks, setTasks, loading, error, reload } = useProjectTasks(projectId);
@@ -27,6 +31,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newPriority, setNewPriority] = useState("medium");
+  const [newIsCommon, setNewIsCommon] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
@@ -80,6 +85,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
           description: newDescription.trim() || undefined,
           status: targetStatus,
           priority: newPriority,
+          isCommon: isManagerOrAdmin ? newIsCommon : undefined,
           projectId: projectId ? parseInt(projectId, 10) : undefined,
         }),
       });
@@ -89,6 +95,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
       }
       setNewTitle("");
       setNewDescription("");
+      setNewIsCommon(false);
       setIsAddModalOpen(false);
       reload();
     } catch (err) {
@@ -349,6 +356,25 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                   </select>
                 </div>
               </div>
+
+              {isManagerOrAdmin && (
+                <label className="flex items-start gap-2.5 cursor-pointer select-none rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2.5">
+                  <input
+                    type="checkbox"
+                    checked={newIsCommon}
+                    onChange={(e) => setNewIsCommon(e.target.checked)}
+                    className="mt-0.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <div>
+                    <span className="block text-xs font-semibold text-gray-800">
+                      Common task
+                    </span>
+                    <span className="block text-[11px] text-gray-500">
+                      Allows Team Leads to assign this task to any workspace member, not just their own team.
+                    </span>
+                  </div>
+                </label>
+              )}
 
               <div className="pt-2 flex justify-end gap-2.5">
                 <button

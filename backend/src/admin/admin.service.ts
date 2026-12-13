@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import * as schema from '../database/schema.js';
-import { asc, eq, ilike, or, sql } from 'drizzle-orm';
+import { asc, eq, ilike, inArray, or, sql } from 'drizzle-orm';
 import { RealtimeService } from '../common/realtime.js';
 import {
   SystemConfigService,
@@ -179,11 +179,63 @@ export class AdminService {
       .limit(pageSize)
       .offset((page - 1) * pageSize);
 
+    const userIds = rows.map((u) => u.id);
+    const membershipRows =
+      userIds.length > 0
+        ? await this.dbService.db
+            .select({
+              userId: schema.workspaceMembers.userId,
+              workspaceId: schema.workspaces.id,
+              workspaceName: schema.workspaces.name,
+              ownerId: schema.workspaces.ownerId,
+              roleName: schema.workspaceRoles.name,
+              customRoleLabel: schema.workspaceMembers.customRoleLabel,
+              status: schema.workspaceMembers.status,
+            })
+            .from(schema.workspaceMembers)
+            .innerJoin(
+              schema.workspaces,
+              eq(schema.workspaceMembers.workspaceId, schema.workspaces.id),
+            )
+            .leftJoin(
+              schema.workspaceRoles,
+              eq(schema.workspaceMembers.roleId, schema.workspaceRoles.id),
+            )
+            .where(inArray(schema.workspaceMembers.userId, userIds))
+            .orderBy(asc(schema.workspaces.name))
+        : [];
+
+    const membershipsByUser = new Map<
+      number,
+      {
+        workspaceId: number;
+        workspaceName: string;
+        roleName: string;
+        customRoleLabel: string | null;
+        isOwner: boolean;
+        status: string;
+      }[]
+    >();
+    for (const m of membershipRows) {
+      const list = membershipsByUser.get(m.userId) ?? [];
+      const isOwner = m.ownerId === m.userId;
+      list.push({
+        workspaceId: m.workspaceId,
+        workspaceName: m.workspaceName,
+        roleName: isOwner ? 'Admin' : m.roleName || 'Member',
+        customRoleLabel: m.customRoleLabel ?? null,
+        isOwner,
+        status: m.status,
+      });
+      membershipsByUser.set(m.userId, list);
+    }
+
     return {
       items: rows.map((u) => ({
         ...u,
         role: u.role || 'Member',
         status: u.status || 'Active',
+        workspaceRoles: membershipsByUser.get(u.id) ?? [],
       })),
       total,
       page,

@@ -317,7 +317,7 @@ export default function WorkspaceSettingsPage() {
       setSelectedPermissions(permissionsList.map((p) => p.key));
     } else if (templateName === "clear") {
       setSelectedPermissions([]);
-    } else if (templateName === "supervisor") {
+    } else if (templateName === "team_lead") {
       setSelectedPermissions([
         "projects:read_all",
         "projects:assign",
@@ -516,26 +516,6 @@ export default function WorkspaceSettingsPage() {
       }
     } catch {
       toast.error("Error updating custom label");
-    }
-  };
-
-  // Suspend / reactivate a member's access
-  const handleSetMemberStatus = async (targetUserId: number, status: "active" | "suspended") => {
-    if (!workspaceId) return;
-    try {
-      const res = await fetch(`${API_URL}/workspaces/${workspaceId}/members/${targetUserId}`, {
-        method: "PATCH",
-        headers: getAuthHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ status }),
-      });
-      if (!res.ok) {
-        toast.error(await readApiError(res, "The member's access could not be changed"));
-        return;
-      }
-      toast.success(status === "active" ? "Access restored" : "Member suspended");
-      loadWorkspaceData();
-    } catch {
-      toast.error("The member's access could not be changed");
     }
   };
 
@@ -1125,10 +1105,19 @@ export default function WorkspaceSettingsPage() {
                   </thead>
                   <tbody className="divide-y divide-gray-100 text-xs">
                     {filteredMembers.map((m) => {
-                      // The owner's and your own access are managed elsewhere (the API refuses changes).
+                      // Owner, self, and higher/equal-tier roles cannot be modified by non-admins.
                       const isOwnerRow = m.userId === currentWorkspace.ownerId;
                       const isMe = m.userId === currentUserId;
-                      const isSelf = isOwnerRow || isMe;
+                      const targetIsAdmin = isOwnerRow || m.roleName === "Admin";
+                      const targetIsManager = m.roleName === "Manager";
+                      const canManageThisMember =
+                        !isOwnerRow &&
+                        !isMe &&
+                        (canManageAdminRole || (!targetIsAdmin && !targetIsManager));
+                      const canChangeRole = canAssignRoles && canManageThisMember;
+                      const assignableRoles = workspaceRoles.filter(
+                        (role) => role.name !== "Admin" && (canManageAdminRole || role.name !== "Manager"),
+                      );
                       const isEditingThis = editingMemberId === m.memberId;
 
                       return (
@@ -1158,24 +1147,35 @@ export default function WorkspaceSettingsPage() {
                             </div>
                           </td>
 
-                          {/* Role Dropdown */}
+                          {/* Role Dropdown (only when changeable) or Read-Only Badge */}
                           <td className="py-3.5 px-5">
-                            <select
-                              value={m.roleId || ""}
-                              onChange={(e) => handleUpdateMemberRole(m.userId, Number(e.target.value))}
-                              aria-label={`Role for ${m.name}`}
-                              disabled={isSelf || !canAssignRoles}
-                              className="rounded-xl border border-gray-200 bg-white px-2.5 py-1 text-xs font-bold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 transition-all cursor-pointer shadow-2xs"
-                            >
-                              {!m.roleId && <option value="">No role</option>}
-                              {workspaceRoles
-                                .filter((role) => canManageAdminRole || role.name !== "Admin")
-                                .map((r) => (
-                                <option key={r.id} value={r.id}>
-                                  {r.name}
-                                </option>
+                            {canChangeRole ? (
+                              <select
+                                value={m.roleId || ""}
+                                onChange={(e) => handleUpdateMemberRole(m.userId, Number(e.target.value))}
+                                aria-label={`Role for ${m.name}`}
+                                className="rounded-xl border border-gray-200 bg-white px-2.5 py-1 text-xs font-bold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer shadow-2xs"
+                              >
+                                {!m.roleId && <option value="">No role</option>}
+                                {m.roleId && !assignableRoles.some((r) => r.id === m.roleId) && (
+                                  <option value={m.roleId}>{m.roleName || "Current Role"}</option>
+                                )}
+                                {assignableRoles.map((r) => (
+                                  <option key={r.id} value={r.id}>
+                                    {r.name}
+                                  </option>
                                 ))}
-                            </select>
+                              </select>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 rounded-xl border border-gray-200 bg-gray-50 px-3 py-1 text-xs font-bold text-gray-700">
+                                {targetIsAdmin ? (
+                                  <Shield size={12} className="text-indigo-600 shrink-0" />
+                                ) : (
+                                  <Lock size={11} className="text-gray-400 shrink-0" />
+                                )}
+                                <span>{targetIsAdmin ? "Admin" : m.roleName || "Member"}</span>
+                              </span>
+                            )}
                           </td>
 
                           {/* Custom Role Label */}
@@ -1209,7 +1209,7 @@ export default function WorkspaceSettingsPage() {
                                 <span className="rounded-md bg-indigo-50/70 border border-indigo-100/70 px-2 py-0.5 text-xs font-semibold text-indigo-800">
                                   {m.customRoleLabel || m.roleName || "Member"}
                                 </span>
-                                {canAssignRoles && (
+                                {canChangeRole && (
                                   <button
                                     onClick={() => {
                                       setEditingMemberId(m.memberId);
@@ -1238,20 +1238,12 @@ export default function WorkspaceSettingsPage() {
                                   Suspended
                                 </span>
                               )}
-                              {!isSelf && canAssignRoles && (
-                                <button
-                                  onClick={() => handleSetMemberStatus(m.userId, m.status === "active" ? "suspended" : "active")}
-                                  className="text-[10.5px] font-bold text-gray-400 hover:text-indigo-600"
-                                >
-                                  {m.status === "active" ? "Suspend" : "Reactivate"}
-                                </button>
-                              )}
                             </div>
                           </td>
 
                           {/* Actions */}
                           <td className="py-3.5 px-5 text-right">
-                            {!isSelf && canRemoveMembers ? (
+                            {canManageThisMember && canRemoveMembers ? (
                               <button
                                 onClick={() => handleRemoveMember(m.userId, m.name)}
                                 className="inline-flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 p-1.5 rounded-lg hover:bg-rose-50 transition-colors cursor-pointer"
@@ -1583,7 +1575,7 @@ export default function WorkspaceSettingsPage() {
                     id="workspace-role-name"
                     required
                     disabled={!canManageRoles || editingRole?.isSystem}
-                    placeholder="e.g. Field Supervisor, QA Lead"
+                    placeholder="e.g. Tech Lead, QA Lead"
                     value={roleName}
                     onChange={(e) => setRoleName(e.target.value)}
                     className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-xs text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 transition-all font-semibold"
@@ -1630,10 +1622,10 @@ export default function WorkspaceSettingsPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => handleApplyTemplate("supervisor")}
+                      onClick={() => handleApplyTemplate("team_lead")}
                       className="rounded-lg bg-white border border-indigo-200/80 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-600 hover:text-white transition-all cursor-pointer shadow-2xs"
                     >
-                      Supervisor Template
+                      Team Lead Template
                     </button>
                     <button
                       type="button"
@@ -1821,7 +1813,11 @@ export default function WorkspaceSettingsPage() {
                     Select a role
                   </option>
                   {workspaceRoles
-                    .filter((role) => canManageAdminRole || role.name !== "Admin")
+                    .filter(
+                      (role) =>
+                        role.name !== "Admin" &&
+                        (canManageAdminRole || role.name !== "Manager"),
+                    )
                     .map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name} {r.isSystem ? "(Built-in)" : "(Custom)"}

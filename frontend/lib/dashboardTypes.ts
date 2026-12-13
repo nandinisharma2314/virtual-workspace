@@ -2,7 +2,7 @@ export type DashboardData = {
   stats: { label: string; value: string; delta: string; up: boolean }[];
   projectProgress: { name: string; value: number; color: string }[];
   tasksOverview: { day: string; completed: number; inProgress: number; todo: number }[];
-  teamWorkload: { id: number; key: string; name: string; avatar: string | null; openTasks: number; pct: number }[];
+  teamWorkload: { id: number; key: string; name: string; avatar: string | null; roleName?: string | null; openTasks: number; pct: number }[];
   recentActivity: { key: string; name: string; action: string; time: string }[];
   upcomingEventsCard: { title: string; time: string; color: string; bg: string }[];
   calendarData: { date: string; title: string; time: string; color: string }[];

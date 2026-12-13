@@ -32,12 +32,12 @@ export default function QuickActionsCard({ stats = [] }: { stats?: Stat[] }) {
         </div>
       </div>
 
-      <ul className="flex-1 min-h-0 mt-2 space-y-1 sm:space-y-1.5 overflow-hidden flex flex-col justify-between">
+      <ul className="flex-1 min-h-0 mt-2.5 grid grid-cols-1 sm:grid-cols-2 gap-1.5 content-center overflow-y-auto [&::-webkit-scrollbar]:hidden [-ms-overflow-style:none] [scrollbar-width:none]">
         {actions.map(({ href, label, icon: Icon }) => (
           <li key={href} className="min-w-0">
             <Link
               href={href}
-              className="flex w-full items-center gap-2 rounded-xl border border-white sm:border-purple-100 bg-white/85 px-2.5 py-1 sm:py-1.5 text-left text-[11px] sm:text-[11.5px] font-semibold text-[#4B5563] hover:bg-white hover:border-purple-200 shadow-2xs transition-all truncate"
+              className="flex w-full items-center gap-2 rounded-xl border border-white sm:border-purple-100 bg-white/85 px-2.5 py-1.5 text-left text-[11.5px] font-semibold text-[#4B5563] hover:bg-white hover:border-purple-200 shadow-2xs transition-all truncate"
             >
               <Icon size={13} className="text-[#6B7280] shrink-0" strokeWidth={2.2} />
               <span className="truncate">{label}</span>

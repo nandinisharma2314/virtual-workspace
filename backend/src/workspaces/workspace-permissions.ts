@@ -126,7 +126,7 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     key: 'projects:assign',
     label: 'Assign Projects & Assignees',
     group: 'Projects',
-    description: 'Can assign managers, supervisors, and employees to projects',
+    description: 'Can assign managers, team leads, and employees to projects',
   },
 
   {
@@ -269,6 +269,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
   Admin: PERMISSION_DEFINITIONS.map((p) => p.key),
   Manager: [
     'members:invite',
+    'members:assign_role',
     'projects:create',
     'projects:read_all',
     'projects:edit',
@@ -292,7 +293,7 @@ export const DEFAULT_ROLE_PERMISSIONS: Record<string, string[]> = {
     'meetings:manage',
     'reports:view',
   ],
-  Supervisor: [
+  'Team Lead': [
     'projects:read_all',
     'projects:assign',
     'boards:create',

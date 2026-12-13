@@ -475,6 +475,7 @@ export const tasks = pgTable(
     storyPoints: real('story_points'),
     issueType: varchar('issue_type', { length: 50 }).default('task').notNull(), // 'task' | 'story' | 'bug' | 'epic'
     epicId: integer('epic_id'),
+    isCommon: boolean('is_common').default(false).notNull(),
     coverColor: varchar('cover_color', { length: 100 }),
     dueDate: timestamp('due_date', { withTimezone: true }),
     completedAt: timestamp('completed_at', { withTimezone: true }),

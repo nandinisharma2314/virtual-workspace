@@ -4,47 +4,53 @@ import type { DashboardData } from "@/lib/dashboardTypes";
 
 import { PieChart, Pie, Cell, ResponsiveContainer } from "recharts";
 
+const EMPTY_PROGRESS: NonNullable<DashboardData["projectProgress"]> = [
+  { name: "Completed", value: 0, color: "#22C55E" },
+  { name: "In Progress", value: 0, color: "#F59E0B" },
+  { name: "Not Started", value: 0, color: "#3B82F6" },
+];
+
 export default function ProjectProgress({ projectProgress = [] }: { projectProgress?: DashboardData["projectProgress"] }) {
-  const completedEntry = projectProgress?.find((p) => p.name === 'Completed');
+  const legendItems = projectProgress.length > 0 ? projectProgress : EMPTY_PROGRESS;
+  const hasData = legendItems.some((p) => p.value > 0);
+  const chartData = hasData ? legendItems : [{ name: "No tasks", value: 100, color: "#E5E7EB" }];
+  const completedEntry = legendItems.find((p) => p.name === "Completed");
   const overallProgress = completedEntry ? completedEntry.value : 0;
 
   return (
-    <div className="@container w-full h-full flex-1 flex flex-col justify-between rounded-xl border border-gray-200/80 bg-white p-3.5 shadow-2xs overflow-hidden min-h-0">
+    <div className="@container w-full h-full flex-1 flex flex-col justify-between rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs overflow-hidden min-h-0">
       <h3 className="text-[13px] font-bold text-gray-900 tracking-tight shrink-0 mb-1">Project Progress</h3>
 
-      {projectProgress.length > 0 ? (
-        // Narrow cards put the legend under the chart so its labels aren't cut off.
-        <div className="flex flex-col @[15rem]:flex-row items-center justify-between gap-2 @[15rem]:gap-3 flex-1 min-h-0 py-0.5">
-        {/* Donut Chart container matching photo proportions */}
-        <div className="relative h-[94px] w-[94px] shrink-0 mx-auto sm:mx-0 flex items-center justify-center">
+      {/* Narrow cards put the legend under the chart so its labels aren't cut off. */}
+      <div className="flex flex-col @[14rem]:flex-row items-center justify-between gap-2.5 @[14rem]:gap-4 flex-1 min-h-0 py-0.5">
+        <div className="relative h-[108px] w-[108px] shrink-0 mx-auto @[14rem]:mx-0 flex items-center justify-center">
           <ResponsiveContainer width="100%" height="100%">
             <PieChart>
               <Pie
-                data={projectProgress}
+                data={chartData}
                 dataKey="value"
-                innerRadius={32}
-                outerRadius={46}
-                paddingAngle={3}
+                innerRadius={36}
+                outerRadius={50}
+                paddingAngle={hasData ? 3 : 0}
                 stroke="#FFFFFF"
-                strokeWidth={1.5}
+                strokeWidth={hasData ? 1.5 : 0}
                 startAngle={90}
                 endAngle={-270}
               >
-                {projectProgress.map((entry) => (
+                {chartData.map((entry) => (
                   <Cell key={entry.name} fill={entry.color} />
                 ))}
               </Pie>
             </PieChart>
           </ResponsiveContainer>
-          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-1">
-            <span className="text-[16px] font-black text-gray-900 leading-none tracking-tight">{overallProgress}%</span>
-            <span className="text-[6.5px] font-semibold text-gray-500 mt-1 leading-none tracking-tight">Overall Progress</span>
+          <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center px-2">
+            <span className="text-[17px] font-black text-gray-900 leading-none tracking-tight">{overallProgress}%</span>
+            <span className="text-[7.5px] font-semibold text-gray-500 mt-1 leading-none tracking-tight">Overall Progress</span>
           </div>
         </div>
 
-        {/* Legend List aligned to match chart height with equal justify-between spacing */}
-        <ul className="w-full @[15rem]:w-auto flex-1 min-w-0 flex flex-col justify-between gap-1.5 @[15rem]:gap-0 @[15rem]:h-[92px] @[15rem]:pl-2.5">
-          {projectProgress.map((p) => (
+        <ul className="w-full @[14rem]:w-auto flex-1 min-w-0 flex flex-col justify-center gap-2 @[14rem]:pl-2">
+          {legendItems.map((p) => (
             <li key={p.name} className="flex items-center justify-between text-[12px] leading-none">
               <span className="flex items-center gap-2 text-[#374151] font-semibold truncate pr-2">
                 <span
@@ -58,11 +64,6 @@ export default function ProjectProgress({ projectProgress = [] }: { projectProgr
           ))}
         </ul>
       </div>
-      ) : (
-        <div className="flex-1 flex items-center justify-center text-[12px] text-gray-400">
-          No project progress data
-        </div>
-      )}
     </div>
   );
 }

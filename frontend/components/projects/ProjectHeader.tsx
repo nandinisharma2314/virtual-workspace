@@ -277,7 +277,7 @@ export default function ProjectHeader({
                     Project Team & Assignments
                   </h3>
                   <p className="text-xs text-gray-500 font-medium">
-                    Assign workspace managers, supervisors, and employees
+                    Assign workspace managers, team leads, and employees
                   </p>
                 </div>
               </div>
@@ -331,7 +331,7 @@ export default function ProjectHeader({
                     className="w-full rounded-xl border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-1 focus:ring-indigo-500 cursor-pointer shadow-2xs"
                   >
                     <option value="Manager">Project Manager</option>
-                    <option value="Supervisor">Supervisor</option>
+                    <option value="Team Lead">Team Lead</option>
                     <option value="Lead Developer">Lead Developer</option>
                     <option value="Developer">Developer</option>
                     <option value="Designer">Designer</option>

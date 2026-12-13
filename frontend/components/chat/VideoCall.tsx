@@ -1,7 +1,7 @@
 import type { CallOffer } from "@/lib/chatTypes";
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { Socket } from 'socket.io-client';
-import { Mic, MicOff, Video, VideoOff, PhoneOff, Maximize2, Minimize2, Users, MonitorUp, MessageSquare, Send, Paperclip, Lock, Unlock, Download, Sparkles, MonitorPlay } from 'lucide-react';
+import { Mic, MicOff, Video, VideoOff, PhoneOff, Maximize2, Minimize2, Users, MonitorUp, MessageSquare, Send, Paperclip, Lock, Unlock, Download, SlidersHorizontal, MonitorPlay } from 'lucide-react';
 import Avatar from '@/components/Avatar';
 import { API_URL, getAuthHeaders } from '@/lib/apis';
 import { formatFileSize, openFile, uploadFile } from '@/lib/files';
@@ -996,7 +996,7 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
         <div className="w-full md:w-[360px] bg-white rounded-xl overflow-hidden flex flex-col z-30 shadow-lg absolute inset-0 md:relative">
           <div className="p-4 border-b border-gray-200/80 flex items-center justify-between bg-white">
             <h3 className="font-extrabold text-gray-900 flex items-center gap-2">
-              <Sparkles size={18} className="text-indigo-600" />
+              <SlidersHorizontal size={18} className="text-indigo-600" />
               Backgrounds and effects
             </h3>
             <button onClick={() => setActiveTab('video')} className="p-1.5 text-gray-500 hover:bg-gray-100 rounded-lg" aria-label="Back to video">
@@ -1031,7 +1031,7 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
 
             <div className="p-4 bg-indigo-50 border border-indigo-100 rounded-xl mt-8">
                <p className="text-xs text-indigo-800 font-medium leading-relaxed flex items-start gap-2">
-                 <Sparkles size={16} className="shrink-0 mt-0.5" />
+                 <SlidersHorizontal size={16} className="shrink-0 mt-0.5" />
                  Applying effects may impact performance. If your video stutters, try selecting &quot;None&quot;.
                </p>
             </div>
@@ -1137,7 +1137,7 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
               aria-label="Backgrounds and effects"
               className={`p-2.5 rounded-full transition-colors hidden lg:block ${activeTab === 'effects' ? 'bg-[#A8C7FA] text-[#0B57D0]' : 'text-white/80 hover:bg-[#3C4043]'}`}
             >
-              <Sparkles size={20} />
+              <SlidersHorizontal size={20} />
             </button>
           </div>
         </div>

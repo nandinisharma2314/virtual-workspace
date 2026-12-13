@@ -1,5 +1,5 @@
 import React from 'react';
-import { Plus, Sparkles, Layout } from 'lucide-react';
+import { Plus, Layers, Layout } from 'lucide-react';
 
 interface EmptyBoardStateProps {
   onCreateBoard?: () => void;
@@ -45,7 +45,7 @@ export default function EmptyBoardState({ onCreateBoard }: EmptyBoardStateProps)
               
               {/* Floating element 1 */}
               <div className="absolute -right-2 bottom-6 w-14 h-14 bg-white/90 backdrop-blur-md rounded-2xl shadow-xl border border-white flex items-center justify-center rotate-12 group-hover:rotate-0 group-hover:-translate-y-2 transition-all duration-500 ease-out">
-                <Sparkles className="text-amber-500" size={24} />
+                <Layers className="text-amber-500" size={24} />
               </div>
               
               {/* Floating element 2 */}

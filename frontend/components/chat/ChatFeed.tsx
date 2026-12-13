@@ -22,7 +22,7 @@ import {
   Image as ImageIcon,
   Mic,
   Paperclip,
-  Sparkles,
+  Palette,
   Send,
   Copy,
   Check,
@@ -1101,7 +1101,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                 title="Customize wallpaper & templates"
                 aria-label="Customize wallpaper & templates"
               >
-                <Sparkles size={14} className={hasCustomBg ? "text-indigo-600" : "text-gray-500"} />
+                <Palette size={14} className={hasCustomBg ? "text-indigo-600" : "text-gray-500"} />
                 <span className="hidden sm:inline">Customize</span>
               </button>
 
@@ -1991,7 +1991,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
             <div className="flex-1 flex items-center justify-center bg-[#FAFBFC]">
               <div className="flex flex-col items-center">
                 <div className="h-16 w-16 bg-blue-50 rounded-2xl flex items-center justify-center mb-4">
-                  <Sparkles size={28} className="text-[#2563EB]" />
+                  <Layout size={28} className="text-[#2563EB]" />
                 </div>
                 <h3 className="text-gray-900 font-black text-[16px]">Coming Soon</h3>
                 <p className="text-gray-400 text-[13px] font-medium mt-1">The {activeTab} section is under development.</p>

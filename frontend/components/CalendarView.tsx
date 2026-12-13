@@ -2,7 +2,7 @@
 
 import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import Link from "next/link";
-import { ChevronLeft, ChevronRight, Plus, Search, Calendar as CalendarIcon, X, Video, Clock, Users, AlertCircle } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, Search, Calendar as CalendarIcon, X, Video, Clock, Users, AlertCircle, Check } from "lucide-react";
 import { calendarWeekdays } from "@/lib/uiConstants";
 import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
@@ -378,9 +378,7 @@ export default function CalendarView() {
                 />
                 <div className={`w-4 h-4 rounded-[5px] border-2 flex items-center justify-center transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-indigo-400 ${activeFilters.has(type.id) ? type.color + " border-transparent" : "border-gray-300 bg-white group-hover:border-gray-400"}`}>
                   {activeFilters.has(type.id) && (
-                    <svg className="w-2.5 h-2.5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}>
-                      <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-                    </svg>
+                    <Check className="w-2.5 h-2.5 text-white" strokeWidth={3} />
                   )}
                 </div>
                 <span className="text-[12.5px] font-semibold text-gray-700">{type.label}</span>

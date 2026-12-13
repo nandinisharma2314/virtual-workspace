@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { useTemplateStorageKey } from './templateStorage';
-import { UserCheck, BookOpen, ExternalLink, Users, Sparkles, Coffee } from 'lucide-react';
+import { UserCheck, BookOpen, ExternalLink, Users, Compass, Coffee } from 'lucide-react';
 import type { ChannelTemplate, TemplateTaskDraft, Milestone } from '@/lib/templateConfig';
 import Avatar from '@/components/Avatar';
 
@@ -64,7 +64,7 @@ export default function NewHireOnboardingTab({ template, onSwitchTab }: NewHireO
         <div className="bg-gradient-to-r from-emerald-600 via-teal-700 to-cyan-800 rounded-2xl p-8 text-white shadow-md relative overflow-hidden">
           <div className="relative z-10">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold uppercase tracking-wider mb-3">
-              <Sparkles size={14} /> Onboarding Portal
+              <Compass size={14} /> Onboarding Portal
             </span>
             <h1 className="text-3xl font-extrabold tracking-tight">Welcome to the Team!</h1>
             <p className="mt-2 text-white/90 text-sm max-w-xl leading-relaxed">

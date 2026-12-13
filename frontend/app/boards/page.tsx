@@ -8,7 +8,7 @@ import RoadmapBoard from "@/components/RoadmapBoard";
 import EmptyBoardState from "@/components/boards/EmptyBoardState";
 import ErrorState from "@/components/ErrorState";
 import CreateBoardModal from "@/components/boards/CreateBoardModal";
-import { Plus, ChevronDown, Check, Sparkles, X } from "lucide-react";
+import { Plus, ChevronDown, Check, Layers, X } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
 import { openSocket } from "@/lib/socket";
@@ -28,7 +28,6 @@ function BoardsPageContent() {
   const [isCreatingFromTemplate, setIsCreatingFromTemplate] = useState(false);
 
   const [isCreateBoardModalOpen, setIsCreateBoardModalOpen] = useState(false);
-  const boardDropdownTrigger = useRef<HTMLButtonElement>(null);
   const [loadedWorkspace, setLoadedWorkspace] = useState<number | null>(null);
   const [loadedBoards, setBoards] = useState<BoardRecord[]>([]);
   const [loadedBoard, setActiveBoard] = useState<BoardRecord | null>(null);
@@ -150,23 +149,18 @@ function BoardsPageContent() {
       <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden">
         <Topbar />
 
-        <main aria-label="Boards" data-board-page className="flex-1 min-h-0 overflow-hidden flex flex-col p-4 bg-[#FAFBFC]">
+        <main className="flex-1 min-h-0 overflow-hidden flex flex-col p-4 bg-[#FAFBFC]">
           {/* Top Board Bar */}
           <div className="flex items-center justify-between gap-3 mb-3 shrink-0">
             <div className="relative min-w-0">
               <button
-                ref={boardDropdownTrigger}
                 onClick={() => setIsBoardDropdownOpen(!isBoardDropdownOpen)}
-                aria-label={`Select board. Current board: ${activeBoard?.title || (loadError ? "Boards unavailable" : loading ? "Loading boards" : "No boards")}`}
-                aria-expanded={isBoardDropdownOpen}
-                aria-controls="workspace-board-options"
                 className="flex max-w-[60vw] sm:max-w-md items-center gap-2 px-3 py-1.5 bg-white border border-gray-200/80 rounded-xl shadow-xs hover:bg-gray-50 transition"
                 title={activeBoard?.title}
               >
                 <div
-                  className={`w-3.5 h-3.5 shrink-0 rounded-md bg-gradient-to-tr ${
-                    activeBoard?.bgGradient || "from-indigo-600 to-purple-600"
-                  }`}
+                  className={`w-3.5 h-3.5 shrink-0 rounded-md bg-gradient-to-tr ${activeBoard?.bgGradient || "from-indigo-600 to-purple-600"
+                    }`}
                 />
                 <span className="truncate text-xs font-black text-gray-800">
                   {activeBoard?.title || (loadError ? "Boards unavailable" : loading ? "Loading boards…" : "No boards yet")}
@@ -177,18 +171,7 @@ function BoardsPageContent() {
               {isBoardDropdownOpen && (
                 <>
                   <div className="fixed inset-0 z-40" onClick={() => setIsBoardDropdownOpen(false)} />
-                  <div
-                    id="workspace-board-options"
-                    role="group"
-                    aria-label="Workspace boards"
-                    onKeyDown={(event) => {
-                      if (event.key === "Escape") {
-                        setIsBoardDropdownOpen(false);
-                        boardDropdownTrigger.current?.focus();
-                      }
-                    }}
-                    className="absolute left-0 top-full mt-1.5 w-60 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 p-2 space-y-1"
-                  >
+                  <div className="absolute left-0 top-full mt-1.5 w-60 bg-white border border-gray-100 rounded-2xl shadow-xl z-50 p-2 space-y-1">
                     <div className="text-[10px] font-extrabold uppercase tracking-wider text-gray-400 px-2 py-1">
                       Workspace Boards
                     </div>
@@ -197,11 +180,10 @@ function BoardsPageContent() {
                       <button
                         key={b.id}
                         onClick={() => handleSelectBoard(b)}
-                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-bold transition text-left ${
-                          activeBoard?.id === b.id
-                            ? "bg-indigo-50 text-indigo-700"
-                            : "hover:bg-gray-50 text-gray-700"
-                        }`}
+                        className={`w-full flex items-center justify-between px-2.5 py-2 rounded-xl text-xs font-bold transition text-left ${activeBoard?.id === b.id
+                          ? "bg-indigo-50 text-indigo-700"
+                          : "hover:bg-gray-50 text-gray-700"
+                          }`}
                       >
                         <div className="flex items-center gap-2 truncate">
                           <div className={`w-3 h-3 rounded-md bg-gradient-to-tr ${b.bgGradient || "from-indigo-600 to-purple-600"}`} />
@@ -242,7 +224,7 @@ function BoardsPageContent() {
           {offeredTemplate && (
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50/70 px-4 py-2.5 shrink-0">
               <span className="flex items-center gap-2 text-[13px] font-semibold text-indigo-900">
-                <Sparkles size={15} className="text-indigo-600" />
+                <Layers size={15} className="text-indigo-600" />
                 Create a new board from the &ldquo;{offeredTemplate.name}&rdquo; template?
               </span>
               <span className="flex items-center gap-2">

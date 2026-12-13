@@ -299,7 +299,7 @@ function CreateBoardForm({
               />
               {showValidation && !boardTitle.trim() && (
                 <p className="text-[11px] font-semibold text-rose-500 mt-1">
-                  👋 Board title is required
+                  Board title is required
                 </p>
               )}
             </div>

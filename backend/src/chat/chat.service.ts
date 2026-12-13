@@ -1407,7 +1407,7 @@ export class ChatService {
     if (user) {
       await this.saveMessage(
         userId,
-        `👋 ${user.name} accepted the invitation and joined #${cleanChannelName(channel.name)}!`,
+        `${user.name} accepted the invitation and joined #${cleanChannelName(channel.name)}.`,
         channelId,
       );
     }
@@ -1470,7 +1470,7 @@ export class ChatService {
       .from(users)
       .where(eq(users.id, userId));
     await this.dbService.db.insert(messages).values({
-      content: `👋 ${user?.name || 'A member'} left the channel.`,
+      content: `${user?.name || 'A member'} left the channel.`,
       senderId: userId,
       channelId,
     });
@@ -1541,7 +1541,7 @@ export class ChatService {
 
     await this.saveMessage(
       requesterId,
-      `🚫 ${targetUser.name} was removed from the channel by ${requesterName}.`,
+      `${targetUser.name} was removed from the channel by ${requesterName}.`,
       channelId,
     );
 

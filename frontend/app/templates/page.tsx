@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation';
 import {
   RefreshCw,
   Search,
-  Sparkles,
+  Layers,
   ArrowRight,
   FolderKanban,
   Activity,
@@ -229,7 +229,7 @@ export default function TemplatesPage() {
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-gray-200/70">
                 <div>
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-100/80 text-indigo-700 text-xs font-bold mb-1.5 shadow-2xs">
-                    <Sparkles size={13} />
+                    <Layers size={13} />
                     <span>Templates Library</span>
                   </div>
                   <h1 className="text-xl sm:text-2xl font-black tracking-tight text-gray-900">
@@ -314,7 +314,7 @@ export default function TemplatesPage() {
                     <div>
                       <div className="flex items-center gap-2 mb-1">
                         <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-100/80 text-indigo-700 text-[11px] font-extrabold shadow-2xs">
-                          <Sparkles size={11} className="text-indigo-600" />
+                          <Layers size={11} className="text-indigo-600" />
                           <span>Curated Categories</span>
                         </span>
                       </div>

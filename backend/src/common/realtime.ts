@@ -541,6 +541,13 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
     const sockets = await this.server.in(userRoom(userId)).fetchSockets();
     return sockets.length > 0;
   }
+
+  /** True when the user currently has a socket joined to the given room (e.g. an open chat). */
+  async isUserInRoom(room: string, userId: number): Promise<boolean> {
+    if (!this.server || !room) return false;
+    const sockets = await this.server.in(room).fetchSockets();
+    return sockets.some((s) => s.rooms.has(userRoom(userId)));
+  }
 }
 
 @Global()

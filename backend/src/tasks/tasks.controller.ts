@@ -207,7 +207,12 @@ export class TasksController {
     @Body() body: TaskCommentDto,
     @Req() req: AuthenticatedRequest,
   ) {
-    return this.tasksService.addComment(id, req.user.sub, body.content);
+    return this.tasksService.addComment(
+      id,
+      req.user.sub,
+      body.content,
+      body.mentionedUserIds,
+    );
   }
 
   @Delete(':id/comments/:commentId')

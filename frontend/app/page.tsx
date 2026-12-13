@@ -90,27 +90,27 @@ export default async function Home() {
               <div className="flex flex-col gap-3.5 min-w-0">
 
                 {/* Upper Split: Analytics Desk on left, Calendar on right */}
-                <div className="flex-1 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_270px] gap-3.5 items-stretch">
+                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_270px] gap-3.5 items-stretch">
 
                   {/* Left Analytics Desk */}
-                  <div className="flex flex-col gap-3.5 min-w-0 h-full">
+                  <div className="flex flex-col gap-3.5 min-w-0">
                     <StatCards stats={dashboardData?.stats} />
 
-                    {/* Charts Row: larger width & height for Pie + Tasks Overview */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 flex-[1.35] min-h-[205px]">
-                      <div className="min-h-[205px] w-full flex flex-col"><ProjectProgress projectProgress={dashboardData?.projectProgress} /></div>
-                      <div className="min-h-[205px] w-full flex flex-col"><TasksOverview tasksOverview={dashboardData?.tasksOverview} /></div>
+                    {/* Charts Row */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[215px]">
+                      <div className="h-[215px] md:h-full w-full flex flex-col min-h-0"><ProjectProgress projectProgress={dashboardData?.projectProgress} /></div>
+                      <div className="h-[215px] md:h-full w-full flex flex-col min-h-0"><TasksOverview tasksOverview={dashboardData?.tasksOverview} /></div>
                     </div>
 
-                    {/* Supporting Row: Team Workload + Quick Actions shifted cleanly underneath */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 flex-1 min-h-[135px]">
-                      <div className="min-h-[135px] w-full flex flex-col"><TeamWorkload teamWorkload={dashboardData?.teamWorkload} /></div>
-                      <div className="min-h-[135px] w-full flex flex-col"><QuickActionsCard stats={dashboardData?.stats} /></div>
+                    {/* Supporting Row: Team Workload + Quick Actions */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[170px]">
+                      <div className="h-[170px] md:h-full w-full flex flex-col min-h-0 overflow-hidden"><TeamWorkload teamWorkload={dashboardData?.teamWorkload} /></div>
+                      <div className="h-[170px] md:h-full w-full flex flex-col min-h-0 overflow-hidden"><QuickActionsCard stats={dashboardData?.stats} /></div>
                     </div>
                   </div>
 
                   {/* Middle Column: Calendar */}
-                  <div className="w-full h-full min-h-[380px] lg:min-h-0 flex flex-col">
+                  <div className="w-full min-h-[380px] lg:min-h-0 lg:h-full flex flex-col overflow-hidden">
                     <CalendarCard key={workspaceId} workspaceId={workspaceId} />
                   </div>
                 </div>

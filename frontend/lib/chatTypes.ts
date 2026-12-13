@@ -75,6 +75,9 @@ export type ChatTask = {
   priority: string;
   color?: string;
   dueDate?: string | null;
+  assigneeName?: string | null;
+  teamId?: number | null;
+  teamName?: string | null;
 };
 
 export type ChatInfo = {

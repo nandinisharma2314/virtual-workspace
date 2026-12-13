@@ -849,6 +849,13 @@ export class ChatService {
       : message.attachment
         ? `Sent ${message.attachment.name}`
         : '';
+    const displayChannelName =
+      recipients.channelName === 'general'
+        ? 'Common Group'
+        : recipients.channelName
+          ? `#${recipients.channelName}`
+          : 'a channel';
+
     this.realtime.emitToUsers(recipients.userIds, 'conversation_activity', {
       channelId: message.channelId,
       messageId: message.id,
@@ -862,16 +869,29 @@ export class ChatService {
       createdAt: message.createdAt,
     });
 
-    if (recipients.isDirect) {
-      for (const userId of recipients.userIds) {
-        if (!(await this.realtime.isOnline(userId))) {
-          await this.notificationsService.createNotification(
-            userId,
-            `${message.senderName} sent you a message: "${preview.slice(0, 80)}"`,
-            'message',
-            null,
-          );
-        }
+    const snippet = preview.slice(0, 80);
+    for (const userId of recipients.userIds) {
+      if (await this.realtime.isUserInRoom(message.channelId, userId)) {
+        continue;
+      }
+      if (recipients.isDirect) {
+        await this.notificationsService.createNotification(
+          userId,
+          snippet
+            ? `${message.senderName} sent you a message: "${snippet}"`
+            : `${message.senderName} sent you a message`,
+          'message',
+          null,
+        );
+      } else {
+        await this.notificationsService.createNotification(
+          userId,
+          snippet
+            ? `${message.senderName} in ${displayChannelName}: "${snippet}"`
+            : `${message.senderName} sent a message in ${displayChannelName}`,
+          'channel_message',
+          recipients.workspaceId,
+        );
       }
     }
   }

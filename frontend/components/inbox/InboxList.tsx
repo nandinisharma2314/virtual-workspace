@@ -1,7 +1,7 @@
 "use client";
 
 import { InboxItem, InboxTab, categoryStyles, inboxCategories } from "@/lib/inboxTypes";
-import { CheckCircle2, Calendar, FileText, Hash, Bell } from "lucide-react";
+import { CheckCircle2, Calendar, FileText, Hash, Bell, MessageSquare } from "lucide-react";
 
 type Props = {
   items: InboxItem[];
@@ -17,6 +17,7 @@ type Props = {
 };
 
 const categoryIcon: Record<InboxItem["category"], { icon: React.ElementType; className: string }> = {
+  Messages: { icon: MessageSquare, className: "bg-violet-50 border border-violet-200/60 text-violet-600" },
   Tasks: { icon: CheckCircle2, className: "bg-emerald-500 text-white" },
   Meetings: { icon: Calendar, className: "bg-indigo-50 border border-indigo-100 text-indigo-600" },
   Files: { icon: FileText, className: "bg-amber-50 border border-amber-200/60 text-amber-600" },

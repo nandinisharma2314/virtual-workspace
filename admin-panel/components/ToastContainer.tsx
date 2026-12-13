@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { toast, ToastMessage, ConfirmOptions } from '@/lib/toast';
 import { getAuthToken, getSessionRevision } from '@/lib/apis';
 import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react';

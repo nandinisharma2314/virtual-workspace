@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useSyncExternalStore } from "react";
+import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { API_URL, decodeToken, getAuthHeaders, getAuthToken, hasValidSession, readApiError, SESSION_CHANGED_EVENT } from "@/lib/apis";
 import { toast } from "@/lib/toast";

@@ -1,7 +1,7 @@
 "use client";
 
 import type { ChatChannel, ChatMember } from "@/lib/chatTypes";
-import React, { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   X,
   Hash,

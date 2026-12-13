@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useTemplateStorageKey } from './templateStorage';
 import { UserCheck, BookOpen, ExternalLink, Users, Compass, Coffee } from 'lucide-react';
 import type { ChannelTemplate, TemplateTaskDraft, Milestone } from '@/lib/templateConfig';

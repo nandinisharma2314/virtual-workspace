@@ -1,6 +1,5 @@
 "use client";
 
-import React from 'react';
 import type { ChannelTemplate, TemplateTaskDraft } from '@/lib/templateConfig';
 import MyTasksBoard from './MyTasksBoard';
 import FeedbackIntakeTab from './FeedbackIntakeTab';

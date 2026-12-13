@@ -1,4 +1,3 @@
-import React from 'react';
 import { Plus, Layers, Layout } from 'lucide-react';
 
 interface EmptyBoardStateProps {

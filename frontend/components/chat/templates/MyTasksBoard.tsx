@@ -1,7 +1,7 @@
 "use client";
 
 import type { DashboardData } from "@/lib/dashboardTypes";
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { openSocket } from "@/lib/socket";
 import { useTemplateStorageKey } from './templateStorage';
 

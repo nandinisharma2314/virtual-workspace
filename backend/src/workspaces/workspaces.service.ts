@@ -63,6 +63,24 @@ const KNOWN_PERMISSIONS = new Set<string>(
 // Namespace for pg_advisory_xact_lock(namespace, userId) while creating a user's default workspace.
 const DEFAULT_WORKSPACE_LOCK = 41_001;
 
+/** Consumer email domains are never treated as a company domain for workspace suggestions. */
+const PUBLIC_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'yahoo.com',
+  'yahoo.co.uk',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'me.com',
+  'proton.me',
+  'protonmail.com',
+  'aol.com',
+  'mail.com',
+  'gmx.com',
+]);
+
 /** Invitations a workspace may send per day (each one is an email to an outside address). */
 const MAX_INVITES_PER_WORKSPACE_PER_DAY = 100;
 const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
@@ -287,6 +305,131 @@ export class WorkspacesService {
         customRoleLabel: access.customRoleLabel,
         permissions: access.permissions,
       },
+    };
+  }
+
+  /**
+   * Public workspace summary for a URL slug, shown before sign-in (Slack's workspace
+   * sign-in page identifies the workspace the same way). Never exposes members.
+   */
+  async getWorkspaceBySlug(slug: string) {
+    const normalized = slug.trim().toLowerCase();
+    const [ws] = await this.dbService.db
+      .select({
+        id: workspaces.id,
+        name: workspaces.name,
+        slug: workspaces.slug,
+        description: workspaces.description,
+        logo: workspaces.logo,
+      })
+      .from(workspaces)
+      .where(sql`lower(${workspaces.slug}) = ${normalized}`)
+      .limit(1);
+    if (!ws) {
+      throw new NotFoundException(
+        'We couldn\u2019t find a workspace with that address. Check the link and try again.',
+      );
+    }
+    return ws;
+  }
+
+  /**
+   * Slack-style email directory used before sign-in: the workspaces this address belongs
+   * to, its pending invitations (no tokens), and workspaces owned from the same company
+   * email domain. Like Slack's "find your workspaces" page, knowing the address is enough
+   * to list workspace *names*; credentials are still required to enter any of them.
+   */
+  async findDirectoryForEmail(rawEmail: string) {
+    const email = normalizeEmail(rawEmail);
+    const [user] = await this.dbService.db
+      .select({ id: users.id })
+      .from(users)
+      .where(sql`lower(${users.email}) = ${email}`)
+      .limit(1);
+
+    const workspacesOfUser = user
+      ? await this.dbService.db
+          .select({
+            id: workspaces.id,
+            name: workspaces.name,
+            slug: workspaces.slug,
+            description: workspaces.description,
+            logo: workspaces.logo,
+            customRoleLabel: workspaceMembers.customRoleLabel,
+            roleName: workspaceRoles.name,
+            ownerId: workspaces.ownerId,
+          })
+          .from(workspaceMembers)
+          .innerJoin(
+            workspaces,
+            eq(workspaceMembers.workspaceId, workspaces.id),
+          )
+          .leftJoin(
+            workspaceRoles,
+            eq(workspaceMembers.roleId, workspaceRoles.id),
+          )
+          .where(
+            and(
+              eq(workspaceMembers.userId, user.id),
+              eq(workspaceMembers.status, 'active'),
+            ),
+          )
+          .orderBy(desc(workspaces.createdAt))
+      : [];
+
+    const pending = await this.inviteDetailsQuery()
+      .where(
+        and(
+          eq(workspaceInvites.email, email),
+          eq(workspaceInvites.status, 'pending'),
+          gt(workspaceInvites.expiresAt, new Date()),
+        ),
+      )
+      .orderBy(desc(workspaceInvites.createdAt));
+
+    const pendingInvites = pending.map((invite) => ({
+      workspaceId: invite.workspaceId,
+      workspaceName: invite.workspaceName,
+      roleName: invite.customRoleLabel || invite.roleName || 'Member',
+      inviterName: invite.inviterName ?? 'A teammate',
+      expiresAt: invite.expiresAt,
+    }));
+
+    // Suggest workspaces owned by someone at the same (non-public) email domain, the way
+    // Slack suggests joining a workspace whose confirmed domain matches your address.
+    const domain = email.split('@')[1] ?? '';
+    const memberWorkspaceIds = new Set(workspacesOfUser.map((w) => w.id));
+    const suggestedWorkspaces =
+      domain && !PUBLIC_EMAIL_DOMAINS.has(domain)
+        ? (
+            await this.dbService.db
+              .select({
+                id: workspaces.id,
+                name: workspaces.name,
+                slug: workspaces.slug,
+                description: workspaces.description,
+                logo: workspaces.logo,
+              })
+              .from(workspaces)
+              .innerJoin(users, eq(workspaces.ownerId, users.id))
+              .where(sql`lower(${users.email}) LIKE ${`%@${domain}`}`)
+              .limit(10)
+          ).filter((w) => !memberWorkspaceIds.has(w.id))
+        : [];
+
+    return {
+      accountExists: Boolean(user),
+      workspaces: workspacesOfUser.map((w) => ({
+        id: w.id,
+        name: w.name,
+        slug: w.slug,
+        description: w.description,
+        logo: w.logo,
+        isOwner: w.ownerId === user?.id,
+        roleName: w.customRoleLabel || w.roleName || 'Member',
+      })),
+      pendingInvites,
+      suggestedWorkspaces,
     };
   }
 

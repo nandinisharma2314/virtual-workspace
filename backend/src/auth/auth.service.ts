@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
-import { randomBytes, randomUUID } from 'crypto';
+import { randomBytes, randomInt, randomUUID, timingSafeEqual } from 'crypto';
 import { and, eq, gt, lte, sql } from 'drizzle-orm';
 import { DatabaseService } from '../database/database.service.js';
 import { authSessions, users } from '../database/schema.js';
@@ -28,6 +28,11 @@ const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 10);
 
 /** Verification and email-change links stay valid this long. */
 const EMAIL_LINK_LIFETIME_MS = 48 * 60 * 60 * 1000;
+
+/** Slack-style pre-signup code: 6 digits, emailed before an account exists. */
+const SIGNUP_CODE_LIFETIME_MS = 15 * 60 * 1000;
+const SIGNUP_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
+const SIGNUP_CODE_MAX_ATTEMPTS = 5;
 
 type UserRecord = NonNullable<Awaited<ReturnType<UsersService['findById']>>>;
 
@@ -132,6 +137,98 @@ export class AuthService {
     }
   }
 
+  /**
+   * Slack's email-first directory: given an address, where does this person belong?
+   * Used by the pre-sign-in "find your workspaces" page and after code verification.
+   */
+  async lookupEmail(rawEmail: string) {
+    const email = normalizeEmail(rawEmail);
+    const directory = await this.workspacesService.findDirectoryForEmail(email);
+    return { email, ...directory };
+  }
+
+  /** Emails a 6-digit code (plus a magic continue-link) to prove ownership of the inbox. */
+  async sendSignupCode(rawEmail: string) {
+    const email = normalizeEmail(rawEmail);
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    await this.usersService.saveSignupCode(
+      email,
+      code,
+      new Date(Date.now() + SIGNUP_CODE_LIFETIME_MS),
+    );
+    const continueLink = `${frontendUrl()}/get-started?email=${encodeURIComponent(email)}&code=${code}`;
+    try {
+      await this.mailService.sendSignupCode(email, code, continueLink);
+    } catch {
+      console.error('Sign-up code email could not be sent');
+    }
+    // Same answer whether or not an account exists; existence is revealed only
+    // after the code proves the caller can read this inbox.
+    return {
+      message: `We sent a 6-digit code to ${email}. Enter it to continue.`,
+      expiresInMinutes: SIGNUP_CODE_LIFETIME_MS / 60_000,
+    };
+  }
+
+  /**
+   * Exchanges a correct code for a one-time verification token for registration, and
+   * returns the email directory so the UI can route existing users to sign-in.
+   */
+  async verifySignupCode(rawEmail: string, code: string) {
+    const email = normalizeEmail(rawEmail);
+    const row = await this.usersService.findSignupVerification(email);
+    if (
+      !row?.codeHash ||
+      !row.expiresAt ||
+      new Date() >= new Date(row.expiresAt)
+    ) {
+      throw new BadRequestException(
+        'This code has expired. Request a new code to continue.',
+      );
+    }
+    if (row.attempts >= SIGNUP_CODE_MAX_ATTEMPTS) {
+      throw new BadRequestException(
+        'Too many incorrect codes. Request a new code to continue.',
+      );
+    }
+
+    const candidate = Buffer.from(
+      this.usersService.hashSignupCode(email, code),
+    );
+    const stored = Buffer.from(row.codeHash);
+    const matches =
+      candidate.length === stored.length && timingSafeEqual(candidate, stored);
+    if (!matches) {
+      const attempts = await this.usersService.recordFailedSignupCode(email);
+      throw new UnauthorizedException(
+        attempts !== null && attempts >= SIGNUP_CODE_MAX_ATTEMPTS
+          ? 'Too many incorrect codes. Request a new code to continue.'
+          : 'That code isn\u2019t right. Check the email and try again.',
+      );
+    }
+
+    const verificationToken = randomBytes(32).toString('hex');
+    const verificationExpiresAt = new Date(
+      Date.now() + SIGNUP_TOKEN_LIFETIME_MS,
+    );
+    const saved = await this.usersService.saveSignupVerificationToken(
+      email,
+      verificationToken,
+      verificationExpiresAt,
+    );
+    if (!saved) {
+      throw new BadRequestException(
+        'This code has expired. Request a new code to continue.',
+      );
+    }
+
+    return {
+      ...(await this.lookupEmail(email)),
+      verificationToken,
+      verificationExpiresAt,
+    };
+  }
+
   async register(createUserDto: CreateUserDto) {
     // A bad invitation link is reported before an account is created for it.
     if (createUserDto.inviteToken) {
@@ -139,6 +236,21 @@ export class AuthService {
         createUserDto.inviteToken,
         createUserDto.email,
       );
+    }
+
+    // Direct sign-ups from the web flow must prove the inbox first (Slack-style code).
+    // Checked (and consumed) before creation so a bad token never creates an account.
+    let verifiedByCode = false;
+    if (!createUserDto.inviteToken && createUserDto.emailVerificationToken) {
+      verifiedByCode = await this.usersService.consumeSignupVerificationToken(
+        createUserDto.email,
+        createUserDto.emailVerificationToken,
+      );
+      if (!verifiedByCode) {
+        throw new BadRequestException(
+          'Your email verification code has expired. Start again with your work email.',
+        );
+      }
     }
 
     const user = await this.usersService.create(createUserDto);
@@ -159,8 +271,26 @@ export class AuthService {
         console.error('Failed to accept invite token on register:', e);
       }
     }
+    if (verifiedByCode) {
+      await this.usersService.markEmailVerifiedAt(user.id);
+      emailVerified = true;
+    }
     if (!emailVerified) {
       await this.sendVerificationLink(user.id, user.email, 'verify');
+    }
+
+    // Direct sign-up wizard: the user named their workspace up front instead of
+    // receiving the auto-created "<name>'s Workspace".
+    if (!activeWorkspaceId && createUserDto.workspaceName?.trim()) {
+      try {
+        const created = await this.workspacesService.createWorkspace(user.id, {
+          name: createUserDto.workspaceName.trim(),
+          description: createUserDto.workspaceDescription?.trim() || undefined,
+        });
+        activeWorkspaceId = created.id;
+      } catch (e) {
+        console.error('Failed to create named workspace on register:', e);
+      }
     }
 
     if (!activeWorkspaceId) {
@@ -213,13 +343,33 @@ export class AuthService {
     const userWorkspaces = await this.workspacesService.getUserWorkspaces(
       user.id,
     );
-    const activeWorkspaceId =
+    let activeWorkspaceId =
       userWorkspaces.length > 0 ? userWorkspaces[0].id : null;
+
+    // Workspace-specific sign-in (Slack's acme.slack.com page): the caller picked a
+    // workspace up front, so landing anywhere else would be wrong — and landing in a
+    // workspace they don't belong to must fail rather than silently redirect.
+    if (loginDto.workspaceSlug) {
+      const wanted = loginDto.workspaceSlug.trim().toLowerCase();
+      const match = userWorkspaces.find((w) => w.slug.toLowerCase() === wanted);
+      if (!match) {
+        throw new ForbiddenException(
+          'You are not a member of this workspace. Sign in with the email you joined with, or ask a workspace admin for an invitation.',
+        );
+      }
+      activeWorkspaceId = match.id;
+    }
 
     return {
       user: toSafeUser(user),
       access_token: await this.issueToken(user.id, user.password),
       activeWorkspaceId,
+      workspaces: userWorkspaces.map((w) => ({
+        id: w.id,
+        name: w.name,
+        slug: w.slug,
+        logo: w.logo,
+      })),
     };
   }
 

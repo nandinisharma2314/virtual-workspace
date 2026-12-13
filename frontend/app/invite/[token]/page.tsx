@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef, useSyncExternalStore } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { API_URL, decodeToken, getAuthHeaders, getAuthToken, hasValidSession, readApiError, SESSION_CHANGED_EVENT } from "@/lib/apis";
+import { API_URL, clearSession, decodeToken, getAuthHeaders, getAuthToken, hasValidSession, readApiError, SESSION_CHANGED_EVENT } from "@/lib/apis";
 import { toast } from "@/lib/toast";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { Building, CheckCircle2, ArrowRight, AlertCircle } from "lucide-react";
@@ -111,6 +111,25 @@ function Invitation({ token, authenticated: isAuthenticated }: { token: string; 
     return () => request.abort();
   }, [isAuthenticated, token]);
 
+  /** Slack behaviour when signed in as the wrong account: sign out, then reload this invite signed-out. */
+  const switchAccount = async () => {
+    const credential = getAuthToken();
+    try {
+      if (credential) {
+        await fetch(`${API_URL}/auth/logout`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${credential}` },
+          signal: AbortSignal.timeout(8_000),
+        });
+      }
+    } catch {
+      // The local session is cleared either way; the server token expires on its own.
+    }
+    clearSession();
+    // Same route: the cleared session re-renders this page in its signed-out summary state.
+    void router.replace(`/invite/${encodeURIComponent(token)}`);
+  };
+
   const respond = async (action: "accept" | "decline") => {
     const credential = getAuthToken();
     if (!token || !credential || !hasValidSession() || submit.current || !preview?.emailMatches || preview.status !== "pending") return;
@@ -198,6 +217,17 @@ function Invitation({ token, authenticated: isAuthenticated }: { token: string; 
           </div>
         )}
 
+        {details && !pending && !result && (
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
+            <Link href="/get-started" className="text-xs font-bold text-indigo-600 hover:underline">
+              Create your own workspace
+            </Link>
+            <Link href="/signin" className="text-xs font-bold text-indigo-600 hover:underline">
+              Find your workspace
+            </Link>
+          </div>
+        )}
+
         {result === "accepted" ? (
           <div role="status" className="mt-6 rounded-2xl bg-emerald-50 border border-emerald-200 p-5 text-center">
             <CheckCircle2 size={36} className="mx-auto text-emerald-600 mb-2" />
@@ -235,7 +265,7 @@ function Invitation({ token, authenticated: isAuthenticated }: { token: string; 
             </div>
           ) : (
             <div className="pt-6">
-              <Link href="/login" className="text-xs font-bold text-indigo-600 hover:underline">
+              <Link href="/login?next=%2F" className="text-xs font-bold text-indigo-600 hover:underline">
                 Go to sign in
               </Link>
             </div>
@@ -244,8 +274,17 @@ function Invitation({ token, authenticated: isAuthenticated }: { token: string; 
           <div className="mt-6 space-y-4">
             {preview && pending && !preview.emailMatches && (
               <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-left text-xs font-semibold text-amber-800">
-                This invitation was sent to {preview.email}, but you are signed in with a different email. Sign out and use
-                that address, or ask for a new invitation.
+                <p>
+                  This invitation was sent to {preview.email}, but you are signed in with a different email. Sign out and use
+                  that address, or ask for a new invitation.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void switchAccount()}
+                  className="mt-2.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-[11px] font-extrabold text-white shadow-sm transition-colors hover:bg-indigo-700"
+                >
+                  Sign out and use the invited email
+                </button>
               </div>
             )}
 

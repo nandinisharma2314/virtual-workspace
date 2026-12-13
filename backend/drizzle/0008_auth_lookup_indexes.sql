@@ -1,3 +1,0 @@
-CREATE INDEX "users_email_lower_idx" ON "users" USING btree (lower("email"));--> statement-breakpoint
-CREATE INDEX "users_reset_token_idx" ON "users" USING btree ("reset_password_token") WHERE "users"."reset_password_token" is not null;--> statement-breakpoint
-CREATE INDEX "users_verification_token_idx" ON "users" USING btree ("email_verification_token") WHERE "users"."email_verification_token" is not null;

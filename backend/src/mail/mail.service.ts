@@ -315,6 +315,35 @@ ${details}
     }
   }
 
+  /** Slack-style pre-signup code: entered on the get-started page, or followed as a magic link. */
+  async sendSignupCode(email: string, code: string, continueLink: string) {
+    if (!this.isConfigured || !this.transporter) {
+      this.logUnsentEmail(
+        'SIGNUP CODE',
+        email,
+        `Code: ${code}\nContinue Link: ${continueLink}`,
+      );
+      return { success: true, devMode: true };
+    }
+
+    await this.transporter.sendMail({
+      from: this.fromAddress,
+      to: email,
+      subject: 'Your nannex sign-up code',
+      html: this.renderActionEmail({
+        heading: 'Confirm your email address',
+        paragraphs: [
+          `Enter this code on the nannex sign-up page: <strong style="font-size: 28px; letter-spacing: 6px; color: #7c3aed;">${this.escapeHtml(code)}</strong>`,
+          'The code expires in <strong>15 minutes</strong>. You can also click the button below to continue.',
+        ],
+        buttonText: 'Continue sign-up',
+        link: continueLink,
+        note: "If you didn't ask for this code, you can ignore this email.",
+      }),
+    });
+    return { success: true };
+  }
+
   /**
    * Send a workspace invitation email
    */

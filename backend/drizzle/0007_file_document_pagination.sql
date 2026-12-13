@@ -1,4 +1,0 @@
-CREATE INDEX "documents_workspace_page_idx" ON "documents" USING btree ("workspace_id","updated_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);--> statement-breakpoint
-CREATE INDEX "documents_workspace_project_page_idx" ON "documents" USING btree ("workspace_id","project_id","updated_at" DESC NULLS FIRST,"id" DESC NULLS FIRST);--> statement-breakpoint
-CREATE INDEX "files_workspace_page_idx" ON "files" USING btree ("workspace_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "channel_id" IS NULL;--> statement-breakpoint
-CREATE INDEX "files_workspace_project_page_idx" ON "files" USING btree ("workspace_id","project_id","created_at" DESC NULLS FIRST,"id" DESC NULLS FIRST) WHERE "channel_id" IS NULL;

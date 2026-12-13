@@ -16,6 +16,11 @@ import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { AuthGuard } from './auth.guard.js';
 import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login-dto.js';
+import {
+  EmailLookupDto,
+  SendSignupCodeDto,
+  VerifySignupCodeDto,
+} from './dto/email-flow.dto.js';
 import { CreateUserDto } from '../users/dto/create-user.dto.js';
 import {
   ResetPasswordDto,
@@ -46,6 +51,33 @@ export class AuthController {
   @Post('login')
   login(@Body() loginDto: LoginDto) {
     return this.authService.login(loginDto);
+  }
+
+  /** Slack's "find your workspaces" step: directory for an email, before any sign-in. */
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @Post('email/lookup')
+  lookupEmail(@Body() body: EmailLookupDto) {
+    return this.authService.lookupEmail(body.email);
+  }
+
+  /** Emails a 6-digit pre-signup code (plus a magic continue-link) to this address. */
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 5, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @Post('signup-code')
+  sendSignupCode(@Body() body: SendSignupCodeDto) {
+    return this.authService.sendSignupCode(body.email);
+  }
+
+  /** Exchanges the emailed code for a registration token + the email directory. */
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @Post('signup-code/verify')
+  verifySignupCode(@Body() body: VerifySignupCodeDto) {
+    return this.authService.verifySignupCode(body.email, body.code);
   }
 
   @UseGuards(ThrottlerGuard)

@@ -40,6 +40,19 @@ export class PublicInvitesController {
   }
 }
 
+/** Workspace identity for a URL slug, shown on pre-sign-in pages. No membership data. */
+@Controller('workspaces/public')
+export class PublicWorkspacesController {
+  constructor(private readonly workspacesService: WorkspacesService) {}
+
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Get(':slug')
+  getWorkspaceBySlug(@Param('slug') slug: string) {
+    return this.workspacesService.getWorkspaceBySlug(slug);
+  }
+}
+
 @Controller('workspaces')
 @UseGuards(AuthGuard)
 export class WorkspacesController {

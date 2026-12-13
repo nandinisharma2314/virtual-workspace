@@ -4,7 +4,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { clearSession, decodeToken, getAuthToken, hasValidSession, SESSION_CHANGED_EVENT } from "@/lib/apis";
 
-const AUTH_PAGES = ["/login", "/register", "/forgot-password"];
+const AUTH_PAGES = ["/login", "/register", "/forgot-password", "/get-started", "/signin"];
 // Pages that work both signed in and signed out.
 const OPEN_PAGES = ["/reset-password", "/invite", "/verify-email"];
 
@@ -38,7 +38,10 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
   const signedIn = useSyncExternalStore(subscribeToSession, hasValidSession, () => null);
-  const isOpenPage = OPEN_PAGES.some((p) => pathname.startsWith(p));
+  // The root page is server-decided (landing when signed out, dashboard when signed in),
+  // so the guard never redirects it or blocks its server-rendered content.
+  const isOpenPage =
+    pathname === "/" || OPEN_PAGES.some((p) => pathname.startsWith(p));
   const isAuthPage = AUTH_PAGES.some((p) => pathname.startsWith(p));
 
   useEffect(() => {

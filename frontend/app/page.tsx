@@ -14,7 +14,7 @@ import RoadmapBoard from "@/components/RoadmapBoard";
 import DashboardSync from "@/components/DashboardSync";
 
 import { cookies } from "next/headers";
-import { redirect } from "next/navigation";
+import LandingPage from "@/components/LandingPage";
 import { NETWORK_ERROR_MESSAGE, SERVER_API_URL, readApiError } from "@/lib/apis";
 import { getUser } from "@/lib/user";
 
@@ -46,20 +46,36 @@ function greetingFor(tzOffset: number) {
   return "Good evening";
 }
 
+/** Local expiry check (no signature verification): an expired cookie means "signed out". */
+function tokenIsLive(token: string | undefined): boolean {
+  if (!token) return false;
+  try {
+    const payload = token.split(".")[1];
+    const claims = JSON.parse(
+      Buffer.from(payload.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8"),
+    ) as { exp?: number };
+    return typeof claims.exp !== "number" || claims.exp * 1000 > Date.now();
+  } catch {
+    return true; // malformed tokens are rejected by the API/AuthGuard, not here
+  }
+}
+
 export default async function Home() {
   const cookieStore = await cookies();
   const token = cookieStore.get("token")?.value;
-  if (!token) {
-    redirect("/login");
+  if (!tokenIsLive(token)) {
+    // Slack-style landing page for signed-out visitors, with the email-first entry.
+    return <LandingPage />;
   }
 
+  const sessionToken = token as string;
   const workspaceId = cookieStore.get("active_workspace_id")?.value;
   const offsetCookie = cookieStore.get("tz_offset")?.value;
   const renderedOffset = offsetCookie !== undefined && Number.isFinite(Number(offsetCookie)) ? Number(offsetCookie) : null;
   const tzOffset = renderedOffset ?? 0;
   const [user, { data: dashboardData, error: dashboardError }] = await Promise.all([
     getUser(),
-    getDashboardData(token, workspaceId, tzOffset),
+    getDashboardData(sessionToken, workspaceId, tzOffset),
   ]);
   const firstName = user?.name?.split(" ")[0] || "there";
 

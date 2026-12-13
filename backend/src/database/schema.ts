@@ -104,6 +104,39 @@ export const authSessions = pgTable(
   ],
 );
 
+/**
+ * Slack-style pre-signup email proof: a 6-digit code sent *before* an account exists.
+ * The code hash is cleared once the code is exchanged for a short-lived verification token
+ * (also hashed) that registration consumes exactly once.
+ */
+export const signupEmailVerifications = pgTable(
+  'signup_email_verifications',
+  {
+    id: serial('id').primaryKey(),
+    email: varchar('email', { length: 255 }).notNull().unique(),
+    codeHash: varchar('code_hash', { length: 255 }),
+    attempts: integer('attempts').default(0).notNull(),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    verificationTokenHash: varchar('verification_token_hash', {
+      length: 255,
+    }),
+    verificationExpiresAt: timestamp('verification_expires_at', {
+      withTimezone: true,
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index('signup_verifications_token_idx')
+      .on(table.verificationTokenHash)
+      .where(sql`${table.verificationTokenHash} is not null`),
+  ],
+);
+
 export const userAvatars = pgTable('user_avatars', {
   userId: integer('user_id')
     .primaryKey()

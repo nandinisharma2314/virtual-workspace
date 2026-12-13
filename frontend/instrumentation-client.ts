@@ -3,8 +3,8 @@
 import { API_URL, clearSession, getActiveWorkspaceId, getAuthToken, navigateAfterSessionChange, refreshSessionIfStale, waitForPasswordChange } from "./lib/apis";
 
 // Endpoints where 401 means "wrong credentials", not "your session expired".
-const CREDENTIAL_ENDPOINTS = ["/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password", "/auth/password", "/auth/email"];
-const PUBLIC_PAGES = ["/login", "/register", "/forgot-password", "/reset-password", "/invite", "/verify-email"];
+const CREDENTIAL_ENDPOINTS = ["/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password", "/auth/password", "/auth/email", "/auth/signup-code"];
+const PUBLIC_PAGES = ["/login", "/register", "/forgot-password", "/reset-password", "/invite", "/verify-email", "/get-started", "/signin"];
 
 let redirectingToLogin = false;
 
@@ -39,7 +39,9 @@ try {
     const response = await originalFetch(input, { ...init, headers });
 
     const path = url.pathname.slice(apiPath.length);
-    const onPublicPage = PUBLIC_PAGES.some((p) => window.location.pathname.startsWith(p));
+    const onPublicPage =
+      window.location.pathname === "/" ||
+      PUBLIC_PAGES.some((p) => window.location.pathname.startsWith(p));
     if (
       response.status === 401 &&
       Boolean(token) &&

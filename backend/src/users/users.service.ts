@@ -7,7 +7,7 @@ import {
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
-import { and, eq, or, sql } from 'drizzle-orm';
+import { and, eq, gt, or, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '../database/database.service.js';
 import {
@@ -35,6 +35,7 @@ import {
   workspaceMembers,
   workspaceInvites,
   userAvatars,
+  signupEmailVerifications,
 } from '../database/schema.js';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
 import { StorageService } from '../storage/storage.service.js';
@@ -337,6 +338,119 @@ export class UsersService {
       }
       throw err;
     }
+  }
+
+  /** Marks the account's current address as verified (used after a pre-signup code check). */
+  async markEmailVerifiedAt(userId: number) {
+    await this.database.db
+      .update(users)
+      .set({ emailVerifiedAt: sql`coalesce(${users.emailVerifiedAt}, now())` })
+      .where(eq(users.id, userId));
+  }
+
+  // --- Pre-signup email codes -------------------------------------------------------------
+  // Hashes are sha256 of "email:value"; codes and verification tokens are never stored raw.
+
+  private signupHash(email: string, value: string) {
+    return createHash('sha256')
+      .update(`${normalizeEmail(email)}:${value}`)
+      .digest('hex');
+  }
+
+  /** Stores (or replaces) the 6-digit sign-up code for an email that may not have an account yet. */
+  async saveSignupCode(email: string, code: string, expiresAt: Date) {
+    const normalized = normalizeEmail(email);
+    await this.database.db
+      .insert(signupEmailVerifications)
+      .values({
+        email: normalized,
+        codeHash: this.signupHash(normalized, code),
+        attempts: 0,
+        expiresAt,
+        verificationTokenHash: null,
+        verificationExpiresAt: null,
+      })
+      .onConflictDoUpdate({
+        target: signupEmailVerifications.email,
+        set: {
+          codeHash: this.signupHash(normalized, code),
+          attempts: 0,
+          expiresAt,
+          verificationTokenHash: null,
+          verificationExpiresAt: null,
+          updatedAt: sql`now()`,
+        },
+      });
+  }
+
+  async findSignupVerification(email: string) {
+    const [row] = await this.database.db
+      .select()
+      .from(signupEmailVerifications)
+      .where(eq(signupEmailVerifications.email, normalizeEmail(email)))
+      .limit(1);
+    return row ?? null;
+  }
+
+  /** Hashes a candidate code the same way it was stored, for comparison by the caller. */
+  hashSignupCode(email: string, code: string) {
+    return this.signupHash(email, code);
+  }
+
+  async recordFailedSignupCode(email: string) {
+    const [row] = await this.database.db
+      .update(signupEmailVerifications)
+      .set({ attempts: sql`${signupEmailVerifications.attempts} + 1` })
+      .where(eq(signupEmailVerifications.email, normalizeEmail(email)))
+      .returning({ attempts: signupEmailVerifications.attempts });
+    return row?.attempts ?? null;
+  }
+
+  /** Exchanges a correct code for a verification token (stored hashed); the code is cleared. */
+  async saveSignupVerificationToken(
+    email: string,
+    token: string,
+    expiresAt: Date,
+  ) {
+    const [row] = await this.database.db
+      .update(signupEmailVerifications)
+      .set({
+        codeHash: null,
+        verificationTokenHash: this.signupHash(email, token),
+        verificationExpiresAt: expiresAt,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(signupEmailVerifications.email, normalizeEmail(email)),
+          gt(signupEmailVerifications.expiresAt, new Date()),
+        ),
+      )
+      .returning({ id: signupEmailVerifications.id });
+    return Boolean(row);
+  }
+
+  /** Consumes a verification token exactly once; returns false when missing or expired. */
+  async consumeSignupVerificationToken(email: string, token: string) {
+    const [row] = await this.database.db
+      .update(signupEmailVerifications)
+      .set({
+        verificationTokenHash: null,
+        verificationExpiresAt: null,
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(signupEmailVerifications.email, normalizeEmail(email)),
+          eq(
+            signupEmailVerifications.verificationTokenHash,
+            this.signupHash(email, token),
+          ),
+          gt(signupEmailVerifications.verificationExpiresAt, new Date()),
+        ),
+      )
+      .returning({ id: signupEmailVerifications.id });
+    return Boolean(row);
   }
 
   /** Profile photo bytes for `GET /users/:id/avatar`. */

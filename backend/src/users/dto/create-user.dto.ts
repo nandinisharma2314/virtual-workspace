@@ -54,6 +54,28 @@ export class CreateUserDto {
   @IsOptional()
   @IsString()
   inviteToken?: string;
+
+  /**
+   * One-time token proving ownership of `email`, obtained by verifying the 6-digit
+   * pre-signup code (Slack's email-first sign-up). Optional for API compatibility;
+   * the web flow always sends it for direct sign-ups.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  emailVerificationToken?: string;
+
+  /** Direct sign-up wizard: name the new workspace instead of the auto default. */
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(255)
+  workspaceName?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  workspaceDescription?: string;
 }
 
 /** Platform-admin edits of another account. */

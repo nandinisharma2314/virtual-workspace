@@ -294,6 +294,20 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
               </p>
             </div>
 
+            {!invite && (
+              <div className="mb-5 rounded-2xl border border-purple-100 bg-purple-50/70 p-3.5 text-xs leading-relaxed text-purple-900">
+                Starting a new team? Slack-style sign-up starts with your work email:
+                we&apos;ll send a 6-digit code first, then let you name your workspace.{" "}
+                <Link
+                  href={`/get-started${email.trim() ? `?email=${encodeURIComponent(email.trim())}` : ""}`}
+                  className="font-bold text-purple-700 underline"
+                >
+                  Start with your email
+                </Link>{" "}
+                — or use the form below to create an account directly.
+              </div>
+            )}
+
             {inviteError && (
               <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200/70 text-amber-800 text-xs font-medium flex items-center gap-2.5 mb-5 shadow-sm">
                 <AlertCircle className="w-4 h-4 shrink-0" />

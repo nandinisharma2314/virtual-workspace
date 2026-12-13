@@ -6,6 +6,7 @@ import Image from "next/image";
 import { Mail, Eye, EyeOff, AlertCircle } from "lucide-react";
 import { useSearchParams } from "next/navigation";
 import { API_URL, getAuthToken, setSession, readApiError, navigateAfterSessionChange } from "@/lib/apis";
+import { fetchWorkspaceBySlug, WorkspaceSummary } from "@/lib/emailFlow";
 
 function LoginForm() {
   const searchParams = useSearchParams();
@@ -17,6 +18,25 @@ function LoginForm() {
   const [errors, setErrors] = useState<{ api?: string }>({});
   const pending = useRef<AbortController | null>(null);
   const sessionExpired = searchParams.get("expired") === "1";
+  // Slack-style workspace sign-in: ?workspace=<slug> pins this page to one workspace.
+  const workspaceSlug = searchParams.get("workspace") ?? "";
+  const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceSummary | null>(null);
+  const [workspaceMissing, setWorkspaceMissing] = useState(false);
+
+  useEffect(() => {
+    if (!workspaceSlug) return;
+    let cancelled = false;
+    fetchWorkspaceBySlug(workspaceSlug)
+      .then((ws) => {
+        if (!cancelled) setWorkspaceInfo(ws);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceMissing(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceSlug]);
 
   useEffect(() => () => pending.current?.abort(), []);
 
@@ -34,7 +54,11 @@ function LoginForm() {
       const response = await fetch(`${API_URL}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), password }),
+        body: JSON.stringify({
+          email: email.trim(),
+          password,
+          ...(workspaceSlug ? { workspaceSlug } : {}),
+        }),
         signal: AbortSignal.any([attempt.signal, AbortSignal.timeout(20_000)]),
       });
       if (!response.ok) {
@@ -170,11 +194,30 @@ function LoginForm() {
             {/* Header Titles */}
             <div className="text-center mb-8">
               <h2 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
-                Sign in to nannex
+                {workspaceInfo ? `Sign in to ${workspaceInfo.name}` : "Sign in to nannex"}
               </h2>
               <p className="text-sm text-slate-500 mt-1 font-normal">
-                Access your secure workspace.
+                {workspaceInfo
+                  ? `Access the ${workspaceInfo.name} workspace.`
+                  : "Access your secure workspace."}
               </p>
+              {workspaceInfo && (
+                <Link
+                  href={`/login${email.trim() ? `?email=${encodeURIComponent(email.trim())}` : ""}`}
+                  className="mt-3 inline-flex items-center gap-2 rounded-full bg-purple-50 px-3 py-1 text-[11px] font-bold text-purple-700 ring-1 ring-purple-200 transition-colors hover:bg-purple-100"
+                  title="Sign in to a different workspace"
+                >
+                  /{workspaceInfo.slug}
+                  <span aria-hidden="true">×</span>
+                  <span className="sr-only">choose a different workspace</span>
+                </Link>
+              )}
+              {workspaceMissing && (
+                <p role="alert" className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-medium text-amber-800">
+                  We couldn&apos;t find a workspace at <span className="font-mono">/{workspaceSlug}</span>.{" "}
+                  <Link href="/signin" className="font-bold underline">Find your workspace</Link> or sign in below.
+                </p>
+              )}
             </div>
 
             {sessionExpired && !errors.api && (
@@ -288,14 +331,24 @@ function LoginForm() {
             </form>
 
             {/* Sign up prompt footer */}
-            <div className="mt-8 text-center">
-              <span className="text-xs text-slate-500 font-normal">
+            <div className="mt-8 text-center space-y-2">
+              <span className="block text-xs text-slate-500 font-normal">
                 Don&apos;t have an account?{" "}
                 <Link
-                  href={`/register${searchParams.toString() ? `?${searchParams.toString()}` : ''}`}
+                  href={
+                    searchParams.get("invite")
+                      ? `/register${searchParams.toString() ? `?${searchParams.toString()}` : ''}`
+                      : `/get-started${email.trim() ? `?email=${encodeURIComponent(email.trim())}` : ''}`
+                  }
                   className="font-bold text-slate-900 hover:text-purple-600 transition-colors"
                 >
                   Sign up
+                </Link>
+              </span>
+              <span className="block text-xs text-slate-500 font-normal">
+                Not sure which workspace?{" "}
+                <Link href="/signin" className="font-bold text-slate-900 hover:text-purple-600 transition-colors">
+                  Find your workspace
                 </Link>
               </span>
             </div>

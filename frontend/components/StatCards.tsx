@@ -1,28 +1,30 @@
 
-import type { DashboardData } from "@/lib/dashboardTypes";
-export default function StatCards({ stats = [] }: { stats?: DashboardData["stats"] }) {
+import type { DashboardData, DashboardTaskFilter } from "@/lib/dashboardTypes";
+export default function StatCards({ stats, onSelect }: { stats: DashboardData["stats"]; onSelect: (filter: DashboardTaskFilter) => void }) {
   if (!stats || stats.length === 0) return null;
   return (
     <div className="grid grid-cols-2 gap-3.5 xl:grid-cols-4 shrink-0 w-full">
       {stats.map((s) => (
-        <div
-          key={s.label}
-          className="rounded-xl border border-gray-200/80 bg-white px-3 py-2.5 shadow-2xs hover:border-gray-300/80 transition-all flex flex-col justify-between w-full h-full min-w-0"
+        <button
+          type="button"
+          onClick={() => onSelect(s.filter)}
+          key={s.filter}
+          className="rounded-xl border border-gray-200/80 bg-white px-3 py-2.5 shadow-2xs hover:border-gray-300/80 transition-all flex flex-col justify-between w-full h-full min-w-0 text-left focus-visible:outline-indigo-600"
         >
-          <p className="text-[11px] font-medium leading-tight text-gray-500">{s.label}</p>
-          <p className="mt-1 text-xl font-bold tracking-tight text-gray-900 leading-none">
+          <span className="text-[11px] font-medium leading-tight text-gray-500">{s.label}</span>
+          <span className="mt-1 text-xl font-bold tracking-tight text-gray-900 leading-none">
             {s.value}
-          </p>
+          </span>
           {/* Context for the number: green when all is well, red when something needs attention. */}
           {s.delta && (
-            <p
+            <span
               className={`mt-1 truncate text-[10px] font-semibold ${s.up ? "text-emerald-600" : "text-rose-600"}`}
               title={s.delta}
             >
               {s.delta}
-            </p>
+            </span>
           )}
-        </div>
+        </button>
       ))}
     </div>
   );

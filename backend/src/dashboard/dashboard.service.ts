@@ -1,4 +1,8 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Injectable,
+} from '@nestjs/common';
 import { DatabaseService } from '../database/database.service.js';
 import * as schema from '../database/schema.js';
 import {
@@ -12,6 +16,7 @@ import {
   inArray,
   isNotNull,
   isNull,
+  lt,
   or,
   sql,
 } from 'drizzle-orm';
@@ -83,9 +88,35 @@ const roadmapStatus = sql<string>`case
   when ${inArray(taskStatusSql, ROADMAP_IN_PROGRESS)} then 'inprogress'
   when ${inArray(taskStatusSql, ROADMAP_DONE)} then 'done'
   else 'todo' end`;
+const dueDay = sql`(${schema.tasks.dueDate} at time zone 'UTC')::date`;
+
+function taskFilters(today: string) {
+  return {
+    today: sql`${roadmapStatus} <> 'done' and ${dueDay} = ${today}::date`,
+    overdue: sql`${roadmapStatus} <> 'done' and ${dueDay} < ${today}::date`,
+    inProgress: sql`${roadmapStatus} = 'inprogress'`,
+    completed: sql`${roadmapStatus} = 'done'`,
+  };
+}
+
+function taskScope(
+  workspaceId: number,
+  userId: number,
+  workspaceWide: boolean,
+) {
+  return and(
+    eq(schema.tasks.workspaceId, workspaceId),
+    workspaceWide ? undefined : eq(schema.tasks.assigneeId, userId),
+  );
+}
+
+function clockFor(offset: number) {
+  return new LocalClock(Math.max(-840, Math.min(840, Math.round(offset) || 0)));
+}
 
 function roadmapCard(
   task: Pick<typeof schema.tasks.$inferSelect, 'id' | 'title' | 'priority'>,
+  workspaceWide: boolean,
 ) {
   const priority = (task.priority || 'medium').toLowerCase();
   return {
@@ -93,7 +124,7 @@ function roadmapCard(
     title: task.title,
     tag: priority.toUpperCase(),
     tagColor: PRIORITY_TAGS[priority] ?? PRIORITY_TAGS.medium,
-    people: ['you'],
+    people: workspaceWide ? [] : ['you'],
   };
 }
 
@@ -169,6 +200,58 @@ export class DashboardService {
     private readonly chatService: ChatService,
   ) {}
 
+  isWorkspaceScope(access: WorkspaceAccess, scope?: string) {
+    if (scope === undefined || scope === 'mine') return false;
+    if (scope !== 'workspace')
+      throw new BadRequestException('Invalid dashboard scope');
+    if (!hasPermission(access, 'tasks:read_all'))
+      throw new ForbiddenException(
+        'You do not have access to workspace-wide tasks',
+      );
+    return true;
+  }
+
+  async getMatchingTasks(
+    userId: number,
+    access: WorkspaceAccess,
+    filter: string,
+    offset: number,
+    scope?: string,
+    before?: string,
+  ) {
+    const workspaceWide = this.isWorkspaceScope(access, scope);
+    const filters = taskFilters(clockFor(offset).dateKey(new Date()));
+    if (!Object.hasOwn(filters, filter))
+      throw new BadRequestException('Invalid dashboard task filter');
+    const cursor = before === undefined ? undefined : Number(before);
+    if (cursor !== undefined && (!Number.isSafeInteger(cursor) || cursor < 1)) {
+      throw new BadRequestException('Invalid dashboard task cursor');
+    }
+    const t = schema.tasks;
+    const size = 25;
+    const rows = await this.dbService.db
+      .select({
+        id: t.id,
+        title: t.title,
+        dueDate: t.dueDate,
+        status: t.status,
+      })
+      .from(t)
+      .where(
+        and(
+          taskScope(access.id, userId, workspaceWide),
+          filters[filter as keyof typeof filters],
+          cursor === undefined ? undefined : lt(t.id, cursor),
+        ),
+      )
+      .orderBy(desc(t.id))
+      .limit(size + 1);
+    return {
+      items: rows.slice(0, size),
+      nextCursor: rows.length > size ? rows[size - 1].id : null,
+    };
+  }
+
   async getRoadmap(
     userId: number,
     workspaceId: number,
@@ -176,6 +259,7 @@ export class DashboardService {
     column?: string,
     cursor?: string,
     pageSize = 20,
+    workspaceWide = false,
   ) {
     if (
       typeof query !== 'string' ||
@@ -195,7 +279,14 @@ export class DashboardService {
     if (selected.length === 0)
       throw new BadRequestException('Invalid roadmap column');
     const search = query.toLowerCase();
-    const scope = [workspaceId, userId, column, search];
+    const scopeFor = (key?: string) => [
+      workspaceId,
+      userId,
+      key,
+      search,
+      ...(workspaceWide ? ['workspace'] : []),
+    ];
+    const scope = scopeFor(column);
     let after: number | undefined;
     if (cursor !== undefined) {
       try {
@@ -228,8 +319,7 @@ export class DashboardService {
     const db = this.dbService.db;
     const t = schema.tasks;
     const matching = and(
-      eq(t.workspaceId, workspaceId),
-      eq(t.assigneeId, userId),
+      taskScope(workspaceId, userId, workspaceWide),
       search ? sql`strpos(lower(${t.title}), ${search}) > 0` : undefined,
     );
     const group = roadmapStatus;
@@ -263,7 +353,7 @@ export class DashboardService {
           return {
             ...metadata,
             tasks: rows.slice(0, pageSize).map((task) => ({
-              ...roadmapCard(task),
+              ...roadmapCard(task, workspaceWide),
               createdAt: task.createdAt?.toISOString(),
               dueDate: task.dueDate?.toISOString() ?? null,
             })),
@@ -271,10 +361,7 @@ export class DashboardService {
             nextCursor: hasMore
               ? Buffer.from(
                   JSON.stringify([
-                    workspaceId,
-                    userId,
-                    metadata.key,
-                    search,
+                    ...scopeFor(metadata.key),
                     rows[pageSize - 1].id,
                   ]),
                 ).toString('base64url')
@@ -295,9 +382,10 @@ export class DashboardService {
     todayKey: string,
     weekStart: Date,
     prevWeekStart: Date,
+    workspaceWide: boolean,
   ) {
     const t = schema.tasks;
-    const dueDay = sql`(${t.dueDate} at time zone 'UTC')::date`;
+    const filters = taskFilters(todayKey);
     const iso = (date: Date) => sql`${date.toISOString()}::timestamptz`;
     const occurrences = (condition: ReturnType<typeof sql>) =>
       sql<number>`count(*) filter (where ${condition})::int`;
@@ -318,8 +406,8 @@ export class DashboardService {
       .select({
         status: t.status,
         total: count(),
-        dueToday: occurrences(sql`${dueDay} = ${todayKey}::date`),
-        overdue: occurrences(sql`${dueDay} < ${todayKey}::date`),
+        dueToday: occurrences(filters.today),
+        overdue: occurrences(filters.overdue),
         oldestOverdueDays: sql<number>`coalesce(round(extract(epoch from (
           (${todayKey}::date::timestamp at time zone 'UTC') -
           min(${t.dueDate}) filter (where ${dueDay} < ${todayKey}::date)
@@ -333,7 +421,7 @@ export class DashboardService {
         todoDaily: daily(t.createdAt),
       })
       .from(t)
-      .where(and(eq(t.workspaceId, workspaceId), eq(t.assigneeId, userId)))
+      .where(taskScope(workspaceId, userId, workspaceWide))
       .groupBy(t.status);
 
     const metrics = {
@@ -532,12 +620,12 @@ export class DashboardService {
     tzOffsetMinutes = 0,
     pagedRoadmap = false,
     separateCalendar = false,
+    scope?: string,
   ) {
     const db = this.dbService.db;
     const workspaceId = access.id;
-    const clock = new LocalClock(
-      Math.max(-840, Math.min(840, Math.round(tzOffsetMinutes) || 0)),
-    );
+    const clock = clockFor(tzOffsetMinutes);
+    const workspaceWide = this.isWorkspaceScope(access, scope);
     const now = new Date();
     const todayStart = clock.startOfDay(now);
     const weekStart = new Date(todayStart.getTime() - 6 * DAY_MS);
@@ -545,15 +633,22 @@ export class DashboardService {
     const canReadAll = hasPermission(access, 'tasks:read_all');
 
     const todayKey = clock.dateKey(now);
-    const taskScope = and(
-      eq(schema.tasks.workspaceId, workspaceId),
-      eq(schema.tasks.assigneeId, userId),
-    );
+    const selectedTasks = taskScope(workspaceId, userId, workspaceWide);
     const legacyTasks: Promise<TaskRow[]> = pagedRoadmap
       ? Promise.resolve([])
-      : db.select(taskColumns).from(schema.tasks).where(taskScope);
+      : db.select(taskColumns).from(schema.tasks).where(selectedTasks);
     const [roadmapPages, metrics, myTasks, datedOpenTasks] = await Promise.all([
-      pagedRoadmap ? this.getRoadmap(userId, workspaceId) : undefined,
+      pagedRoadmap
+        ? this.getRoadmap(
+            userId,
+            workspaceId,
+            '',
+            undefined,
+            undefined,
+            undefined,
+            workspaceWide,
+          )
+        : undefined,
       pagedRoadmap
         ? this.getTaskMetrics(
             workspaceId,
@@ -561,19 +656,21 @@ export class DashboardService {
             todayKey,
             weekStart,
             prevWeekStart,
+            workspaceWide,
           )
         : undefined,
       legacyTasks,
       pagedRoadmap
         ? db
             .select({
+              id: schema.tasks.id,
               title: schema.tasks.title,
               dueDate: schema.tasks.dueDate,
             })
             .from(schema.tasks)
             .where(
               and(
-                taskScope,
+                selectedTasks,
                 sql`${roadmapStatus} <> 'done'`,
                 sql`${schema.tasks.dueDate} >= ${todayKey}::date`,
               ),
@@ -624,18 +721,21 @@ export class DashboardService {
 
     const stats = [
       {
+        filter: 'today',
         label: 'Tasks Due Today',
         value: String(dueTodayTotal),
         delta: overdueTotal > 0 ? `${overdueTotal} overdue` : 'Nothing overdue',
         up: overdueTotal === 0,
       },
       {
+        filter: 'inProgress',
         label: 'In Progress',
         value: String(inProgressTotal),
         delta: `${reviewTotal} in review`,
         up: true,
       },
       {
+        filter: 'completed',
         label: 'Completed',
         value: String(doneTotal),
         delta: `${metrics?.doneThisWeek ?? doneThisWeek} this week (${metrics?.donePrevWeek ?? donePrevWeek} last week)`,
@@ -644,6 +744,7 @@ export class DashboardService {
           (metrics?.donePrevWeek ?? donePrevWeek),
       },
       {
+        filter: 'overdue',
         label: 'Overdue',
         value: String(overdueTotal),
         delta:
@@ -689,7 +790,7 @@ export class DashboardService {
         return {
           ...metadata,
           count: items.length,
-          tasks: items.map(roadmapCard),
+          tasks: items.map((task) => roadmapCard(task, workspaceWide)),
         };
       });
 
@@ -814,6 +915,8 @@ export class DashboardService {
     // --- Activity (real task events) ---
     const activities = await db
       .select({
+        id: schema.taskActivities.id,
+        taskId: schema.tasks.id,
         action: schema.taskActivities.action,
         details: schema.taskActivities.details,
         createdAt: schema.taskActivities.createdAt,
@@ -855,6 +958,8 @@ export class DashboardService {
       }
     };
     const recentActivity = activities.map((a) => ({
+      id: a.id,
+      taskId: a.taskId,
       key: nameKey(a.userName),
       name: a.userId === userId ? 'You' : a.userName || 'Someone',
       action: describe(a),
@@ -926,6 +1031,8 @@ export class DashboardService {
       ...workspaceMeetings
         .filter((m) => m.endTime >= now)
         .map((m) => ({
+          id: m.id,
+          kind: 'meeting' as const,
           at: m.startTime,
           title: m.title,
           time: `${dayLabel(m.startTime)}, ${clock.time(m.startTime)}`,
@@ -942,6 +1049,8 @@ export class DashboardService {
               1,
           );
           return {
+            id: t.id,
+            kind: 'task' as const,
             at: endOfDueDay,
             title: `Due: ${t.title}`,
             time: `${key === todayKey ? 'Today' : MONTHS[Number(key.slice(5, 7)) - 1] + ' ' + Number(key.slice(8, 10))} (Deadline)`,
@@ -956,11 +1065,12 @@ export class DashboardService {
       startTime: e.at.toISOString(),
       ...eventColors[i % eventColors.length],
     }));
-    const icons = ['video', 'megaphone', 'palette', 'server'];
-    const upcomingList = upcomingEventsCard.map((e, i) => ({
+    const upcomingList = upcoming.map((e) => ({
+      id: e.id,
+      kind: e.kind,
       title: e.title,
       time: e.time,
-      icon: icons[i % icons.length],
+      icon: e.kind === 'meeting' ? 'video' : 'deadline',
     }));
 
     // --- Files (workspace files, not chat attachments) ---
@@ -1016,6 +1126,7 @@ export class DashboardService {
       : null;
 
     return {
+      refreshedAt: now.toISOString(),
       stats,
       projectProgress,
       roadmap,

@@ -1,335 +1,380 @@
 "use client";
 
-import { useState, useEffect, useRef, useSyncExternalStore } from "react";
-import { useParams, useRouter } from "next/navigation";
-import { API_URL, clearSession, decodeToken, getAuthHeaders, getAuthToken, hasValidSession, readApiError, SESSION_CHANGED_EVENT } from "@/lib/apis";
-import { toast } from "@/lib/toast";
-import { useWorkspace } from "@/lib/WorkspaceContext";
-import { Building, CheckCircle2, ArrowRight, AlertCircle } from "lucide-react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useParams } from "next/navigation";
 import Link from "next/link";
+import { ArrowRight, Building, CheckCircle2 } from "lucide-react";
+import {
+  API_URL,
+  decodeToken,
+  getAuthHeaders,
+  getAuthToken,
+  hasValidSession,
+  navigateAfterSessionChange,
+  readApiError,
+  revalidateCurrentSession,
+  setActiveWorkspaceId,
+  signOutTo,
+  subscribeToSession,
+} from "@/lib/apis";
+import { workspaceLogoSrc } from "@/lib/emailFlow";
 
-/** What the signed-in invitee sees: whether the invitation is for their address. */
-type InvitePreview = {
-  email: string;
-  status: string;
-  expiresAt?: string;
+type InviteStatus = "pending" | "expired" | "revoked" | "accepted" | "declined";
+type Invite = {
+  status: InviteStatus;
+  expiresAt: string;
   workspaceId: number;
   workspaceName: string;
-  roleName?: string | null;
+  slug: string;
+  logo: string | null;
+  logoFileId: number | null;
+  roleName: string | null;
   customRoleLabel?: string | null;
-  inviterName?: string | null;
-  emailMatches: boolean;
-};
-
-/** What anyone holding the link sees before signing in. */
-type InviteSummary = {
-  workspaceName: string;
-  inviterName: string;
-  roleName: string;
-  email: string;
+  inviterName: string | null;
   invitedEmail: string;
-  status: string;
-  expiresAt?: string;
+  signedInEmail?: string;
+  emailMatches?: boolean;
+  isMember?: boolean;
 };
 
-type Loaded<T> = { data: T } | { error: string };
+const unavailable = {
+  expired: { title: "Invitation expired", message: "Request access again or ask the person who invited you for a new link." },
+  revoked: { title: "Invitation cancelled", message: "The workspace cancelled this invitation. You can request access again." },
+  accepted: { title: "Invitation already used", message: "Sign in with an account that belongs to this workspace to open it." },
+  declined: { title: "Invitation declined", message: "If you change your mind, you can request access again." },
+};
 
-function load<T>(path: string, auth: boolean, signal: AbortSignal): Promise<Loaded<T>> {
-  return fetch(`${API_URL}${path}`, {
-    headers: auth ? getAuthHeaders() : undefined,
-    signal: AbortSignal.any([signal, AbortSignal.timeout(8_000)]),
-  })
-    .then(async (res): Promise<Loaded<T>> =>
-      res.ok ? { data: await res.json() } : { error: await readApiError(res, "This invitation could not be found.") },
-    )
-    .catch(() => ({ error: "The invitation could not be loaded. Check your connection and try again." }));
+const primaryButton = "inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60";
+const secondaryButton = "inline-flex w-full items-center justify-center rounded-xl bg-slate-100 px-4 py-3 text-sm font-semibold text-slate-800 hover:bg-slate-200 disabled:opacity-60";
+const textLink = "text-sm font-semibold text-indigo-700 hover:underline";
+
+function queryHref(path: string, params: Record<string, string>) {
+  return `${path}?${new URLSearchParams(params)}`;
 }
 
-function statusMessage(status: string) {
-  switch (status) {
-    case "expired":
-      return "This invitation has expired. Ask the person who invited you for a new one.";
-    case "revoked":
-      return "This invitation was cancelled. Ask for a new invitation if you still need access.";
-    case "accepted":
-      return "This invitation has already been used. Sign in to open the workspace.";
-    case "declined":
-      return "This invitation was declined.";
-    default:
-      return `This invitation is ${status}.`;
-  }
-}
-
-function subscribeToCredentials(update: () => void) {
-  window.addEventListener("storage", update);
-  window.addEventListener(SESSION_CHANGED_EVENT, update);
-  return () => {
-    window.removeEventListener("storage", update);
-    window.removeEventListener(SESSION_CHANGED_EVENT, update);
-  };
+function currentSession() {
+  const token = getAuthToken();
+  return token && hasValidSession() ? decodeToken(token)?.sid ?? null : null;
 }
 
 export default function AcceptInvitePage() {
   const { token } = useParams<{ token: string }>();
-  const credential = useSyncExternalStore(subscribeToCredentials, getAuthToken, () => null);
-  return <Invitation key={`${token}:${decodeToken(credential)?.sid ?? ""}`} token={token} authenticated={!!credential && hasValidSession()} />;
+  const sessionId = useSyncExternalStore(subscribeToSession, currentSession, () => null);
+  return <Invitation key={`${token}:${sessionId ?? ""}`} token={token} sessionId={sessionId} />;
 }
 
-function Invitation({ token, authenticated: isAuthenticated }: { token: string; authenticated: boolean }) {
-  const router = useRouter();
-  const { refreshWorkspaces, switchToWorkspace } = useWorkspace();
-  const submit = useRef<AbortController | null>(null);
-  const redirect = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+function Invitation({ token, sessionId }: { token: string; sessionId: string | null }) {
+  const [invite, setInvite] = useState<Invite>();
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "invalid" | "retry">("loading");
+  const [action, setAction] = useState<"accept" | "decline" | "switch" | "open">();
+  const [actionError, setActionError] = useState("");
+  const [openFailed, setOpenFailed] = useState(false);
+  const [confirmDecline, setConfirmDecline] = useState(false);
+  const [joinedHere, setJoinedHere] = useState(false);
+  const [failedLogo, setFailedLogo] = useState<string>();
+  const loadRequest = useRef<AbortController | null>(null);
+  const actionRequest = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const cancelDecline = useRef<HTMLButtonElement>(null);
+  const declineButton = useRef<HTMLButtonElement>(null);
+  const invitePath = `/invite/${encodeURIComponent(token)}`;
 
-  useEffect(() => () => {
-    submit.current?.abort();
-    clearTimeout(redirect.current);
-  }, []);
-
-  const [preview, setPreview] = useState<InvitePreview | null>(null);
-  const [summary, setSummary] = useState<InviteSummary | null>(null);
-  const [submittingAction, setSubmittingAction] = useState<"accept" | "decline" | null>(null);
-  const isSubmitting = submittingAction !== null;
-  const [result, setResult] = useState<"accepted" | "declined" | null>(null);
-  const [errorMessage, setErrorMessage] = useState("");
-
-  useEffect(() => {
-    if (!token) return;
+  const load = useCallback(async () => {
+    if (loadRequest.current || actionRequest.current) return;
     const request = new AbortController();
-    const encoded = encodeURIComponent(token);
-    if (isAuthenticated) {
-      load<InvitePreview>(`/workspaces/invites/${encoded}/preview`, true, request.signal).then((res) => {
-        if (request.signal.aborted) return;
-        if ("data" in res) setPreview(res.data);
-        else setErrorMessage(res.error);
-      });
-    } else {
-      load<InviteSummary>(`/workspaces/invites/${encoded}/summary`, false, request.signal).then((res) => {
-        if (request.signal.aborted) return;
-        if ("data" in res) setSummary(res.data);
-        else setErrorMessage(res.error);
-      });
-    }
-    return () => request.abort();
-  }, [isAuthenticated, token]);
-
-  /** Slack behaviour when signed in as the wrong account: sign out, then reload this invite signed-out. */
-  const switchAccount = async () => {
-    const credential = getAuthToken();
+    const current = () => !request.signal.aborted && currentSession() === sessionId;
+    loadRequest.current = request;
     try {
-      if (credential) {
-        await fetch(`${API_URL}/auth/logout`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${credential}` },
-          signal: AbortSignal.timeout(8_000),
-        });
+      const endpoint = sessionId ? "preview" : "summary";
+      const response = await fetch(`${API_URL}/workspaces/invites/${encodeURIComponent(token)}/${endpoint}`, {
+        headers: sessionId ? getAuthHeaders() : undefined,
+        cache: "no-store",
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]),
+      });
+      if (!current()) return;
+      if (response.status === 404) {
+        setInvite(undefined);
+        setLoadState("invalid");
+      } else if (response.ok) {
+        const data: Invite = await response.json();
+        if (!current()) return;
+        setInvite(data);
+        setLoadState("ready");
+        if (data.status !== "pending") setConfirmDecline(false);
+      } else {
+        if (response.status === 401 && sessionId) void revalidateCurrentSession();
+        setLoadState("retry");
       }
     } catch {
-      // The local session is cleared either way; the server token expires on its own.
+      if (current()) setLoadState("retry");
+    } finally {
+      if (loadRequest.current === request) loadRequest.current = null;
     }
-    clearSession();
-    // Same route: the cleared session re-renders this page in its signed-out summary state.
-    void router.replace(`/invite/${encodeURIComponent(token)}`);
+  }, [sessionId, token]);
+
+  useEffect(() => {
+    const initialLoad = window.setTimeout(load, 0);
+    return () => {
+      window.clearTimeout(initialLoad);
+      loadRequest.current?.abort();
+      loadRequest.current = null;
+      actionRequest.current?.abort();
+    };
+  }, [load]);
+
+  const status = invite?.status;
+  const pending = status === "pending";
+  const expiresAt = invite?.expiresAt;
+  useEffect(() => {
+    if (loadState === "invalid") return;
+    const refresh = () => {
+      if (document.visibilityState === "visible") void load();
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    const poll = pending ? window.setInterval(refresh, 15_000) : undefined;
+    const remaining = expiresAt ? Date.parse(expiresAt) - Date.now() : 0;
+    const expiry = pending && remaining > 0 && remaining < 2_147_483_647
+      ? window.setTimeout(refresh, remaining + 100)
+      : undefined;
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+      window.clearInterval(poll);
+      window.clearTimeout(expiry);
+    };
+  }, [expiresAt, load, loadState, pending]);
+
+  const canOpen = status === "accepted" && invite?.isMember === true;
+  const unavailableStatus = status && status !== "pending" ? unavailable[status] : undefined;
+  const title = invite
+    ? canOpen
+      ? joinedHere ? `Welcome to ${invite.workspaceName}` : `Open ${invite.workspaceName}`
+      : pending ? `Join ${invite.workspaceName}` : unavailableStatus?.title ?? "Invitation unavailable"
+    : loadState === "invalid" ? "Invitation link is invalid"
+      : loadState === "retry" ? "We couldn't load this invitation" : "Workspace invitation";
+  useEffect(() => {
+    if (loadState !== "loading") heading.current?.focus();
+  }, [loadState, title]);
+
+  useEffect(() => {
+    if (confirmDecline) cancelDecline.current?.focus();
+  }, [confirmDecline]);
+
+  const startAction = (next: NonNullable<typeof action>) => {
+    if (actionRequest.current || !sessionId || currentSession() !== sessionId) return null;
+    const request = new AbortController();
+    loadRequest.current?.abort();
+    loadRequest.current = null;
+    actionRequest.current = request;
+    setAction(next);
+    setActionError("");
+    return request;
   };
 
-  const respond = async (action: "accept" | "decline") => {
-    const credential = getAuthToken();
-    if (!token || !credential || !hasValidSession() || submit.current || !preview?.emailMatches || preview.status !== "pending") return;
-    const request = new AbortController();
-    const current = () => !request.signal.aborted && getAuthToken() === credential;
-    submit.current = request;
-    setSubmittingAction(action);
-    setErrorMessage("");
+  const finishAction = (request: AbortController) => {
+    if (actionRequest.current !== request) return;
+    actionRequest.current = null;
+    if (!request.signal.aborted) setAction(undefined);
+  };
+
+  const emailParams: Record<string, string> = invite ? { email: invite.invitedEmail } : {};
+  const signInHref = queryHref("/login", { ...emailParams, next: invitePath });
+
+  const switchAccount = async () => {
+    const request = startAction("switch");
+    if (!request) return;
     try {
-      const res = await fetch(`${API_URL}/workspaces/invites/${action}`, {
+      await signOutTo(signInHref, request.signal);
+    } catch {
+      if (!request.signal.aborted) {
+        setActionError("We couldn't sign you out. Check your connection and try switching accounts again.");
+      }
+    } finally {
+      finishAction(request);
+    }
+  };
+
+  const respond = async (responseAction: "accept" | "decline") => {
+    if (!invite?.emailMatches || !pending || loadState === "retry") return;
+    const request = startAction(responseAction);
+    if (!request) return;
+    const current = () => !request.signal.aborted && currentSession() === sessionId;
+    let refresh = false;
+    try {
+      const response = await fetch(`${API_URL}/workspaces/invites/${responseAction}`, {
         method: "POST",
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({ token }),
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]),
       });
       if (!current()) return;
-      if (!res.ok) {
-        const message = await readApiError(res, `The invitation could not be ${action === "accept" ? "accepted" : "declined"}.`);
-        if (current()) setErrorMessage(message);
+      if (!response.ok) {
+        if (response.status === 401) void revalidateCurrentSession();
+        const message = await readApiError(response, "We couldn't submit your response. Try again.");
+        if (current()) setActionError(message);
+        refresh = true;
         return;
       }
-      if (action === "decline") {
-        setResult("declined");
-        return;
-      }
-      setResult("accepted");
-      toast.success("You joined the workspace");
-      // Switch using the fresh list, which now contains the new workspace.
-      const list = await refreshWorkspaces();
-      if (!current()) return;
-      const joined = list.find((w) => w.id === preview?.workspaceId);
-      if (joined) switchToWorkspace(joined);
-      redirect.current = setTimeout(() => {
-        if (current()) router.push("/");
-      }, 1200);
+      setInvite({
+        ...invite,
+        status: responseAction === "accept" ? "accepted" : "declined",
+        isMember: responseAction === "accept" || invite.isMember,
+      });
+      setConfirmDecline(false);
+      setJoinedHere(responseAction === "accept");
     } catch {
-      if (current()) setErrorMessage("Network error. Please try again.");
+      if (current()) {
+        setActionError("We couldn't confirm your response. Check your connection and try again.");
+        refresh = true;
+      }
     } finally {
-      submit.current = null;
-      if (current()) setSubmittingAction(null);
+      finishAction(request);
+      if (refresh && current()) void load();
     }
   };
 
-  const details = preview ?? summary;
-  const role = preview ? preview.customRoleLabel || preview.roleName : summary?.roleName;
-  const inviter = preview?.inviterName ?? summary?.inviterName;
-  const status = details?.status;
-  const pending = status === "pending";
-  const signUpHref = summary
-    ? `/register?invite=${encodeURIComponent(token)}&email=${encodeURIComponent(summary.invitedEmail)}`
-    : `/register?invite=${encodeURIComponent(token)}`;
+  const openWorkspace = async () => {
+    if (!invite || !canOpen) return;
+    const request = startAction("open");
+    if (!request) return;
+    const current = () => !request.signal.aborted && currentSession() === sessionId;
+    let refresh = false;
+    try {
+      const response = await fetch(`${API_URL}/workspaces/${invite.workspaceId}`, {
+        headers: getAuthHeaders(),
+        cache: "no-store",
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(8_000)]),
+      });
+      if (!current()) return;
+      if (response.status === 401) void revalidateCurrentSession();
+      if (!response.ok) {
+        refresh = response.status === 403 || response.status === 404;
+        throw new Error("Workspace unavailable");
+      }
+      setActiveWorkspaceId(invite.workspaceId);
+      navigateAfterSessionChange("/");
+    } catch {
+      if (current()) {
+        setOpenFailed(true);
+        setActionError("We couldn't open the workspace. Try loading it again.");
+      }
+    } finally {
+      finishAction(request);
+      if (refresh && current()) void load();
+    }
+  };
+
+  const tryAgain = () => {
+    setLoadState("loading");
+    void load();
+  };
+  const otherWorkspaceHref = invite && !sessionId ? queryHref("/signin", { email: invite.invitedEmail }) : sessionId ? "/workspaces" : "/signin";
+  const requestHref = invite?.slug ? queryHref("/join", { ...emailParams, workspace: invite.slug }) : undefined;
+  const logo = invite ? workspaceLogoSrc(invite) : null;
+  const showLogo = logo && logo !== failedLogo;
+  const role = invite?.customRoleLabel || invite?.roleName || "Member";
+  const isBusy = !!action || loadState === "loading";
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-4">
-      <div className="w-full max-w-md rounded-3xl bg-white p-8 shadow-2xl border border-white/20 text-center relative overflow-hidden">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-gradient-to-tr from-indigo-600 to-violet-600 text-white shadow-lg mb-5">
-          <Building size={30} />
+    <main className="flex min-h-screen items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 p-4">
+      <section className="w-full max-w-md space-y-5 rounded-3xl border border-white/20 bg-white p-6 text-center shadow-2xl sm:p-8">
+        <div aria-hidden="true" className="mx-auto flex h-16 w-16 items-center justify-center overflow-hidden rounded-2xl bg-indigo-100 text-xl font-bold text-indigo-800">
+          {showLogo ? (
+            // eslint-disable-next-line @next/next/no-img-element -- Workspace-managed logos can come from arbitrary hosts.
+            <img src={logo} alt="" className="h-full w-full object-cover" onError={() => setFailedLogo(logo)} />
+          ) : invite ? <span>{invite.workspaceName.slice(0, 1).toUpperCase()}</span> : <Building size={28} />}
+        </div>
+        <div className="space-y-2">
+          <h1 ref={heading} tabIndex={-1} className="break-words text-2xl font-bold tracking-tight text-slate-900">{title}</h1>
+          {invite && <p className="break-all text-sm font-medium text-slate-500">{pending || canOpen ? "" : `${invite.workspaceName} · `}/{invite.slug}</p>}
         </div>
 
-        <h1 className="text-2xl font-black text-gray-900 tracking-tight break-words">
-          {details ? `Join ${details.workspaceName}` : "Workspace Invitation"}
-        </h1>
-        <p className="mt-2 text-xs text-gray-500 font-medium leading-relaxed">
-          {details
-            ? `${inviter ? `${inviter} invited ` : "Invitation for "}${details.email}${role ? ` as ${role}` : ""}.`
-            : errorMessage
-              ? ""
-              : "Loading invitation…"}
-        </p>
+        {loadState === "loading" && <p role="status" className="text-sm text-slate-600">Loading invitation…</p>}
+        {loadState === "retry" && (
+          <div className="space-y-3">
+            <p role="alert" className="text-sm text-rose-700">The invitation could not be checked. Check your connection and try again.</p>
+            <button type="button" className={secondaryButton} disabled={!!action} onClick={tryAgain}>Try again</button>
+          </div>
+        )}
+        {loadState === "invalid" && <p className="text-sm text-slate-600">Ask the person who invited you for a new link.</p>}
 
-        <p role="status" aria-label="Invitation progress" className="sr-only">
-          {isSubmitting ? "Responding to invitation…" : !details && !errorMessage ? "Loading invitation…" : ""}
-        </p>
-
-        {errorMessage && (
-          <div className="mt-6 flex items-center gap-2 rounded-xl bg-rose-50 border border-rose-200 p-3 text-left text-xs font-semibold text-rose-700" role="alert">
-            <AlertCircle size={16} className="shrink-0 text-rose-500" />
-            <span>{errorMessage}</span>
+        {pending && invite && (
+          <div className="space-y-2 text-sm text-slate-600">
+            <p>{invite.inviterName ?? "A teammate"} invited <strong className="break-all">{invite.invitedEmail}</strong> to join as <strong>{role}</strong>.</p>
+            <p>Expires <time dateTime={invite.expiresAt}>{new Date(invite.expiresAt).toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" })}</time></p>
           </div>
         )}
 
-        {details && pending && details.expiresAt && (
-          <p className="mt-3 text-[11px] font-medium text-slate-400">
-            This invitation expires on{" "}
-            {new Date(details.expiresAt).toLocaleDateString(undefined, {
-              day: "numeric",
-              month: "long",
-              year: "numeric",
-            })}
-            .
-          </p>
-        )}
-
-        {details && !pending && !result && (
-          <div className="mt-6 rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-semibold text-amber-800">
-            {statusMessage(status ?? "")}
+        {pending && invite && !sessionId && loadState === "ready" && (
+          <div className="space-y-2">
+            <Link prefetch={false} href={signInHref} className={primaryButton}>Sign in to review invitation <ArrowRight size={16} /></Link>
+            <Link prefetch={false} href={queryHref("/register", { invite: token, email: invite.invitedEmail })} className={secondaryButton}>Create an account</Link>
           </div>
         )}
 
-        {details && !pending && !result && (
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-x-5 gap-y-2">
-            <Link href="/get-started" className="text-xs font-bold text-indigo-600 hover:underline">
-              Create your own workspace
-            </Link>
-            <Link href="/signin" className="text-xs font-bold text-indigo-600 hover:underline">
-              Find your workspace
-            </Link>
+        {pending && invite && sessionId && !invite.emailMatches && (
+          <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-left text-sm text-amber-950">
+            <p>Signed in as <strong className="break-all">{invite.signedInEmail}</strong>. This invitation is for <strong className="break-all">{invite.invitedEmail}</strong>.</p>
+            <button type="button" className={primaryButton} disabled={isBusy} onClick={() => void switchAccount()}>
+              {action === "switch" ? "Signing out…" : "Switch to the invited account"}
+            </button>
           </div>
         )}
 
-        {result === "accepted" ? (
-          <div role="status" className="mt-6 rounded-2xl bg-emerald-50 border border-emerald-200 p-5 text-center">
-            <CheckCircle2 size={36} className="mx-auto text-emerald-600 mb-2" />
-            <div className="text-sm font-extrabold text-emerald-800">Welcome to the workspace!</div>
-            <p className="text-xs text-emerald-800 mt-1">Taking you to your dashboard…</p>
-          </div>
-        ) : result === "declined" ? (
-          <div className="mt-6 space-y-4">
-            <div className="rounded-2xl bg-gray-50 border border-gray-200 p-5 text-sm font-semibold text-gray-700">
-              You declined the invitation.
-            </div>
-            <Link href="/" className="text-xs font-bold text-indigo-600 hover:underline">Go to your workspaces</Link>
-          </div>
-        ) : !isAuthenticated ? (
-          summary && pending ? (
-            <div className="mt-6 space-y-4">
-              <div className="rounded-2xl bg-indigo-50/80 border border-indigo-100 p-4 text-xs font-medium text-indigo-900">
-                Create an account with {summary.invitedEmail}, or sign in if you already have one, to accept.
-              </div>
-              <div className="flex flex-col gap-2.5">
-                <Link
-                  href={signUpHref}
-                  className="w-full rounded-2xl bg-indigo-600 py-3 text-xs font-extrabold text-white shadow-md hover:bg-indigo-700 transition-all flex items-center justify-center gap-2 group"
-                >
-                  <span>Create New Account</span>
-                  <ArrowRight size={14} className="group-hover:translate-x-1 transition-transform" />
-                </Link>
-                <Link
-                  href={`/login?next=${encodeURIComponent(`/invite/${token}`)}`}
-                  className="w-full rounded-2xl bg-gray-100 py-3 text-xs font-extrabold text-gray-700 hover:bg-gray-200 transition-all flex items-center justify-center gap-2"
-                >
-                  <span>Sign In to Existing Account</span>
-                </Link>
-              </div>
+        {pending && invite?.emailMatches && (
+          confirmDecline ? (
+            <div className="space-y-3 rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm">
+              <p id="decline-question" className="font-semibold text-rose-950">Decline the invitation to {invite.workspaceName}?</p>
+              <button type="button" ref={cancelDecline} aria-describedby="decline-question" className={secondaryButton} disabled={!!action} onClick={() => {
+                setConfirmDecline(false);
+                requestAnimationFrame(() => declineButton.current?.focus());
+              }}>Keep invitation</button>
+              <button type="button" className="w-full rounded-xl bg-rose-700 px-4 py-3 font-semibold text-white hover:bg-rose-800 disabled:opacity-60" disabled={isBusy || loadState === "retry"} onClick={() => void respond("decline")}>
+                {action === "decline" ? "Declining…" : "Confirm decline"}
+              </button>
             </div>
           ) : (
-            <div className="pt-6">
-              <Link href="/login?next=%2F" className="text-xs font-bold text-indigo-600 hover:underline">
-                Go to sign in
-              </Link>
+            <div className="space-y-3">
+              <button type="button" className={primaryButton} disabled={isBusy || loadState === "retry"} onClick={() => void respond("accept")}>
+                {action === "accept" ? "Joining…" : "Accept invitation"} <ArrowRight size={16} />
+              </button>
+              <button type="button" ref={declineButton} className={textLink} disabled={isBusy || loadState === "retry"} onClick={() => setConfirmDecline(true)}>Decline invitation</button>
             </div>
           )
-        ) : (
-          <div className="mt-6 space-y-4">
-            {preview && pending && !preview.emailMatches && (
-              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-left text-xs font-semibold text-amber-800">
-                <p>
-                  This invitation was sent to {preview.email}, but you are signed in with a different email. Sign out and use
-                  that address, or ask for a new invitation.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void switchAccount()}
-                  className="mt-2.5 rounded-full bg-indigo-600 px-3.5 py-1.5 text-[11px] font-extrabold text-white shadow-sm transition-colors hover:bg-indigo-700"
-                >
-                  Sign out and use the invited email
-                </button>
-              </div>
-            )}
+        )}
 
-            {preview && pending && preview.emailMatches && (
-              <>
-                <button
-                  onClick={() => respond("accept")}
-                  disabled={isSubmitting}
-                  className="w-full rounded-2xl bg-indigo-600 py-3 text-xs font-extrabold text-white shadow-md hover:bg-indigo-700 disabled:opacity-50 transition-all flex items-center justify-center gap-2 group"
-                >
-                  <span>{submittingAction === "accept" ? "Joining…" : "Accept & Join Workspace"}</span>
-                  <ArrowRight size={14} className="group-hover:translate-x-1 transition-transform" />
-                </button>
-                <button
-                  onClick={() => respond("decline")}
-                  disabled={isSubmitting}
-                  className="text-xs font-bold text-gray-600 hover:text-gray-800 transition-colors"
-                >
-                  {submittingAction === "decline" ? "Declining…" : "Decline invitation"}
-                </button>
-              </>
-            )}
-
-            <div className="pt-1">
-              <Link href="/" className="text-xs font-bold text-gray-600 hover:text-gray-800 transition-colors">
-                Return to home
-              </Link>
-            </div>
+        {canOpen && (
+          <div className="space-y-3">
+            <CheckCircle2 aria-hidden="true" className="mx-auto text-emerald-600" size={32} />
+            <p className="text-sm text-slate-600">{joinedHere ? "Your workspace is ready to open." : "Your account has access to this workspace."}</p>
+            <button type="button" className={primaryButton} disabled={isBusy} onClick={() => void openWorkspace()}>
+              {action === "open" ? "Opening workspace…" : openFailed ? "Try opening workspace again" : "Open workspace"}
+            </button>
           </div>
         )}
-      </div>
-    </div>
+
+        {invite && !pending && !canOpen && (
+          <div className="space-y-3">
+            <p className="text-sm text-slate-600">{unavailableStatus?.message ?? "Ask the workspace for a new invitation."}</p>
+            {status === "accepted" && !sessionId && <Link prefetch={false} href={signInHref} className={primaryButton}>Sign in to open the workspace</Link>}
+            {status === "accepted" && sessionId && !invite.emailMatches && (
+              <button type="button" className={secondaryButton} disabled={isBusy} onClick={() => void switchAccount()}>
+                {action === "switch" ? "Signing out…" : "Switch to the invited account"}
+              </button>
+            )}
+            {(status === "expired" || status === "revoked" || status === "declined" || (status === "accepted" && invite.emailMatches)) && requestHref && (
+              <Link prefetch={false} href={requestHref} className={secondaryButton}>Request workspace access</Link>
+            )}
+          </div>
+        )}
+
+        {action && <p role="status" className="sr-only">{action === "open" ? "Opening workspace…" : action === "switch" ? "Signing out…" : "Sending your response…"}</p>}
+        {actionError && (pending || canOpen || (status === "accepted" && !invite?.emailMatches)) && (
+          <p role="alert" className="text-sm text-rose-700">{actionError}</p>
+        )}
+        <Link href={otherWorkspaceHref} className={textLink}>{sessionId ? "Your workspaces" : "Find your workspace"}</Link>
+      </section>
+    </main>
   );
 }

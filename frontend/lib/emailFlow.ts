@@ -88,23 +88,31 @@ export function suggestEmailCorrection(email: string): string | null {
   return fixed ? `${trimmed.slice(0, at)}@${fixed}` : null;
 }
 
-async function postJson<T>(path: string, body: unknown, fallback: string): Promise<T> {
+export class EmailFlowError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
+}
+
+async function postJson<T>(path: string, body: unknown, fallback: string, signal?: AbortSignal): Promise<T> {
+  const timeout = AbortSignal.timeout(20_000);
   const res = await fetch(`${API_URL}${path}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(20_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  if (!res.ok) throw new Error(await readApiError(res, fallback));
+  if (!res.ok) throw new EmailFlowError(await readApiError(res, fallback), res.status);
   return (await res.json()) as T;
 }
 
 /** Slack's "find your workspaces" lookup: workspaces + invites tied to an email. */
-export function lookupEmail(email: string): Promise<EmailDirectory> {
+export function lookupEmail(email: string, signal?: AbortSignal): Promise<EmailDirectory> {
   return postJson<EmailDirectory>(
     "/auth/email/lookup",
     { email: email.trim() },
     "We couldn't look up that email. Please try again.",
+    signal,
   );
 }
 
@@ -174,6 +182,7 @@ export function requestJoinWorkspace(
   email: string,
   name?: string,
   message?: string,
+  signal?: AbortSignal,
 ): Promise<{
   status: string;
   alreadyRequested: boolean;
@@ -187,6 +196,7 @@ export function requestJoinWorkspace(
       ...(message?.trim() ? { message: message.trim() } : {}),
     },
     "Your request couldn't be sent. Please try again.",
+    signal,
   );
 }
 
@@ -200,11 +210,12 @@ export function slugify(input: string): string {
 }
 
 /** Public identity of a workspace by its URL slug, for pre-sign-in pages. */
-export async function fetchWorkspaceBySlug(slug: string): Promise<WorkspaceSummary> {
+export async function fetchWorkspaceBySlug(slug: string, signal?: AbortSignal): Promise<WorkspaceSummary> {
+  const timeout = AbortSignal.timeout(8_000);
   const res = await fetch(`${API_URL}/workspaces/public/${encodeURIComponent(slug)}`, {
-    signal: AbortSignal.timeout(8_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
-  if (!res.ok) throw new Error(await readApiError(res, "We couldn't find that workspace."));
+  if (!res.ok) throw new EmailFlowError(await readApiError(res, "We couldn't find that workspace."), res.status);
   return (await res.json()) as WorkspaceSummary;
 }
 

@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect, useRef } from "react";
+import Link from "next/link";
 import {
   X,
   CheckSquare,
@@ -25,6 +26,7 @@ interface CardDetailModalProps {
   onTaskUpdated?: () => void;
   workspaceMembers?: { id: number; name: string; avatar?: string | null; email: string }[];
   lists?: { id: number; title: string }[];
+  showBoardLink?: boolean;
 }
 
 const ISSUE_TYPES = [
@@ -97,6 +99,7 @@ function OpenCardDetailModal({
   onTaskUpdated,
   workspaceMembers = [],
   lists = [],
+  showBoardLink = false,
 }: CardDetailModalProps) {
   const { can, currentWorkspace } = useWorkspace();
   const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
@@ -617,6 +620,9 @@ function OpenCardDetailModal({
               {issueType}
             </span>
             <span className="text-xs text-gray-400 font-medium">#{taskId}</span>
+            {showBoardLink && task?.boardId && (can("boards:read_all") || can("boards:read_assigned")) && (
+              <Link href={`/boards?id=${task.boardId}`} className="text-xs font-semibold text-indigo-700 hover:underline">Open board</Link>
+            )}
             {(can("tasks:delete") || task?.creatorId === currentUserId) && (
               <button type="button" onClick={handleDeleteTask} className="text-xs font-bold text-rose-600 hover:text-rose-800" aria-label="Delete task">
                 Delete task

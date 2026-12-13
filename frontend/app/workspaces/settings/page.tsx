@@ -219,6 +219,16 @@ export default function WorkspaceSettingsPage() {
   const workspaceMembers = useMemo(() => (workspaceDataCurrent ? members : []), [workspaceDataCurrent, members]);
   const workspaceInvites = useMemo(() => (workspaceDataCurrent ? invites : []), [workspaceDataCurrent, invites]);
 
+  useEffect(() => {
+    if (!workspaceDataCurrent || !canInvite || window.location.hash !== "#invite") return;
+    const timer = window.setTimeout(() => {
+      setActiveTab("invites");
+      setIsInviteModalOpen(true);
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [canInvite, workspaceDataCurrent]);
+
   // Load Permissions definitions
   useEffect(() => {
     async function loadPermissions() {
@@ -537,6 +547,8 @@ export default function WorkspaceSettingsPage() {
       if (res.ok) {
         if (data.autoAccepted) {
           toast.success("Existing user was automatically added to the workspace!");
+        } else if (data.emailDelivered === false) {
+          toast.warning("The invitation was created, but the email couldn't be delivered. You can copy the invite link.");
         } else {
           toast.success("Invitation generated! You can copy the invite link.");
         }

@@ -693,66 +693,131 @@ export class WorkspacesService {
     accept: boolean,
     roleId?: number,
   ) {
-    await this.requireAccess(userId, workspaceId, 'members:invite');
+    const access = await this.requireAccess(
+      userId,
+      workspaceId,
+      'members:invite',
+    );
+    const prepared = await this.dbService.db.transaction(async (tx) => {
+      const [request] = await tx
+        .select()
+        .from(workspaceJoinRequests)
+        .where(
+          and(
+            eq(workspaceJoinRequests.id, requestId),
+            eq(workspaceJoinRequests.workspaceId, workspaceId),
+          ),
+        )
+        .for('update');
+      if (!request || request.status !== 'pending') {
+        throw new NotFoundException(
+          'Join request not found or no longer pending',
+        );
+      }
+
+      let invitation:
+        | Awaited<ReturnType<WorkspacesService['prepareWorkspaceInvite']>>
+        | undefined;
+      if (accept) {
+        try {
+          invitation = await this.prepareWorkspaceInvite(
+            tx,
+            workspaceId,
+            userId,
+            access,
+            { email: request.email, roleId },
+            true,
+          );
+        } catch (err) {
+          // Existing membership already fulfills the request.
+          if (!(err instanceof ConflictException)) throw err;
+        }
+      }
+
+      await tx
+        .update(workspaceJoinRequests)
+        .set({
+          status: accept ? 'accepted' : 'declined',
+          decidedById: userId,
+          decidedAt: new Date(),
+          updatedAt: sql`now()`,
+        })
+        .where(eq(workspaceJoinRequests.id, requestId));
+      return invitation;
+    });
+
+    const invitationDelivery = prepared
+      ? (await this.deliverWorkspaceInvite(prepared.mail))
+        ? 'sent'
+        : 'failed'
+      : 'not-needed';
+    return {
+      success: true,
+      status: accept ? 'accepted' : 'declined',
+      invitationDelivery,
+    };
+  }
+
+  async getJoinRequestStatus(workspaceId: number, userId: number) {
+    const [account] = await this.dbService.db
+      .select({ email: users.email, emailVerifiedAt: users.emailVerifiedAt })
+      .from(users)
+      .where(eq(users.id, userId));
+    if (!account) throw new NotFoundException('Account not found');
+
+    const [member] = await this.dbService.db
+      .select({ id: workspaceMembers.id })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.userId, userId),
+          eq(workspaceMembers.status, 'active'),
+        ),
+      );
+    const email = normalizeEmail(account.email);
+    const accountStatus = {
+      email,
+      emailVerified: !!account.emailVerifiedAt,
+      isMember: !!member,
+    };
+    if (!account.emailVerifiedAt) {
+      return { ...accountStatus, request: null, inviteToken: null };
+    }
+
     const [request] = await this.dbService.db
-      .select()
+      .select({
+        id: workspaceJoinRequests.id,
+        status: workspaceJoinRequests.status,
+        createdAt: workspaceJoinRequests.createdAt,
+      })
       .from(workspaceJoinRequests)
       .where(
         and(
-          eq(workspaceJoinRequests.id, requestId),
           eq(workspaceJoinRequests.workspaceId, workspaceId),
+          eq(workspaceJoinRequests.email, email),
         ),
       )
+      .orderBy(desc(workspaceJoinRequests.id))
       .limit(1);
-    if (!request || request.status !== 'pending') {
-      throw new NotFoundException(
-        'Join request not found or no longer pending',
-      );
-    }
-
-    if (accept) {
-      if (!roleId) {
-        const [anyRole] = await this.dbService.db
-          .select({ id: workspaceRoles.id })
-          .from(workspaceRoles)
-          .where(eq(workspaceRoles.workspaceId, workspaceId))
-          .limit(1);
-        if (anyRole) {
-          throw new BadRequestException(
-            'Choose a role before approving this join request.',
-          );
-        }
-      }
-      try {
-        await this.inviteMember(workspaceId, userId, {
-          email: request.email,
-          ...(roleId ? { roleId } : {}),
-        });
-      } catch (err) {
-        // Already a member: the request is effectively fulfilled.
-        if (!(err instanceof ConflictException)) throw err;
-      }
-    }
-
-    const [decided] = await this.dbService.db
-      .update(workspaceJoinRequests)
-      .set({
-        status: accept ? 'accepted' : 'declined',
-        decidedById: userId,
-        decidedAt: new Date(),
-        updatedAt: sql`now()`,
-      })
+    const [invite] = await this.dbService.db
+      .select({ token: workspaceInvites.token })
+      .from(workspaceInvites)
       .where(
         and(
-          eq(workspaceJoinRequests.id, requestId),
-          eq(workspaceJoinRequests.status, 'pending'),
+          eq(workspaceInvites.workspaceId, workspaceId),
+          eq(workspaceInvites.email, email),
+          eq(workspaceInvites.status, 'pending'),
+          gt(workspaceInvites.expiresAt, new Date()),
         ),
       )
-      .returning({ id: workspaceJoinRequests.id });
-    if (!decided) {
-      throw new BadRequestException('This join request is no longer pending');
-    }
-    return { success: true, status: accept ? 'accepted' : 'declined' };
+      .orderBy(desc(workspaceInvites.id))
+      .limit(1);
+    return {
+      ...accountStatus,
+      request: request ?? null,
+      inviteToken: invite?.token ?? null,
+    };
   }
 
   /**
@@ -1622,18 +1687,52 @@ export class WorkspacesService {
       workspaceId,
       'members:invite',
     );
+    const prepared = await this.dbService.db.transaction((tx) =>
+      this.prepareWorkspaceInvite(tx, workspaceId, currentUserId, access, dto),
+    );
+    const emailDelivered = await this.deliverWorkspaceInvite(prepared.mail);
+    return {
+      ...prepared.invite,
+      inviteUrl: prepared.mail.inviteLink,
+      emailDelivered,
+    };
+  }
+
+  private async prepareWorkspaceInvite(
+    db: DbExecutor,
+    workspaceId: number,
+    currentUserId: number,
+    access: WorkspaceAccess,
+    dto: InviteMemberDto,
+    requireRole = false,
+  ) {
+    const [workspace] = await db
+      .select({ name: workspaces.name })
+      .from(workspaces)
+      .where(eq(workspaces.id, workspaceId))
+      .for('no key update');
+    if (!workspace) throw new NotFoundException('Workspace not found');
+
+    if (requireRole && !dto.roleId) {
+      const [anyRole] = await db
+        .select({ id: workspaceRoles.id })
+        .from(workspaceRoles)
+        .where(eq(workspaceRoles.workspaceId, workspaceId))
+        .limit(1);
+      if (anyRole)
+        throw new BadRequestException(
+          'Choose a role before approving this join request.',
+        );
+    }
+
     const email = normalizeEmail(dto.email);
     const role = dto.roleId
-      ? await this.getRoleInWorkspace(
-          this.dbService.db,
-          workspaceId,
-          dto.roleId,
-        )
+      ? await this.getRoleInWorkspace(db, workspaceId, dto.roleId)
       : null;
     if (role) this.assertCanGrant(access, role.permissions);
     const customRoleLabel = dto.customRoleLabel?.trim() || null;
 
-    const [existingUser] = await this.dbService.db
+    const [existingUser] = await db
       .select({ id: users.id })
       .from(users)
       .where(sql`lower(${users.email}) = ${email}`);
@@ -1642,7 +1741,7 @@ export class WorkspacesService {
       if (existingUser.id === currentUserId) {
         throw new BadRequestException('You cannot invite yourself');
       }
-      const [existingMember] = await this.dbService.db
+      const [existingMember] = await db
         .select({ id: workspaceMembers.id })
         .from(workspaceMembers)
         .where(
@@ -1659,7 +1758,7 @@ export class WorkspacesService {
       }
     }
 
-    const [{ sentToday }] = await this.dbService.db
+    const [{ sentToday }] = await db
       .select({ sentToday: sql<number>`count(*)::int` })
       .from(workspaceInvites)
       .where(
@@ -1679,24 +1778,23 @@ export class WorkspacesService {
     }
 
     const expiresAt = new Date(Date.now() + INVITE_LIFETIME_MS);
-    const invite = await this.dbService.db.transaction(async (tx) => {
-      const [pending] = await tx
-        .select()
-        .from(workspaceInvites)
-        .where(
-          and(
-            eq(workspaceInvites.workspaceId, workspaceId),
-            eq(workspaceInvites.email, email),
-            eq(workspaceInvites.status, 'pending'),
-            gt(workspaceInvites.expiresAt, new Date()),
-          ),
-        )
-        .orderBy(desc(workspaceInvites.createdAt))
-        .limit(1);
+    const [pending] = await db
+      .select()
+      .from(workspaceInvites)
+      .where(
+        and(
+          eq(workspaceInvites.workspaceId, workspaceId),
+          eq(workspaceInvites.email, email),
+          eq(workspaceInvites.status, 'pending'),
+          gt(workspaceInvites.expiresAt, new Date()),
+        ),
+      )
+      .orderBy(desc(workspaceInvites.createdAt))
+      .limit(1)
+      .for('update');
 
-      if (pending) {
-        // Resending keeps the link from the first email working.
-        const [refreshed] = await tx
+    const [invite] = pending
+      ? await db
           .update(workspaceInvites)
           .set({
             roleId: role?.id ?? null,
@@ -1705,34 +1803,25 @@ export class WorkspacesService {
             expiresAt,
           })
           .where(eq(workspaceInvites.id, pending.id))
+          .returning()
+      : await db
+          .insert(workspaceInvites)
+          .values({
+            workspaceId,
+            email,
+            token: randomBytes(24).toString('hex'),
+            roleId: role?.id ?? null,
+            customRoleLabel,
+            invitedById: currentUserId,
+            status: 'pending',
+            expiresAt,
+          })
           .returning();
-        return refreshed;
-      }
 
-      const [created] = await tx
-        .insert(workspaceInvites)
-        .values({
-          workspaceId,
-          email,
-          token: randomBytes(24).toString('hex'),
-          roleId: role?.id ?? null,
-          customRoleLabel,
-          invitedById: currentUserId,
-          status: 'pending',
-          expiresAt,
-        })
-        .returning();
-      return created;
-    });
-
-    const [inviter] = await this.dbService.db
+    const [inviter] = await db
       .select({ name: users.name })
       .from(users)
       .where(eq(users.id, currentUserId));
-    const [ws] = await this.dbService.db
-      .select({ name: workspaces.name })
-      .from(workspaces)
-      .where(eq(workspaces.id, workspaceId));
     const roleName = role
       ? customRoleLabel
         ? `${role.name} (${customRoleLabel})`
@@ -1742,23 +1831,32 @@ export class WorkspacesService {
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
     const inviteUrl = `${frontendUrl}/invite/${invite.token}`;
 
-    try {
-      await this.mailService.sendWorkspaceInvitation({
+    return {
+      invite,
+      mail: {
         email,
         inviterName: inviter?.name || 'A teammate',
-        workspaceName: ws?.name || 'Workspace',
+        workspaceName: workspace.name,
         roleName,
         inviteLink: inviteUrl,
         isNewUser: !existingUser,
-      });
-    } catch (mailErr) {
-      console.error(
-        `Failed to send workspace invitation email to ${email}:`,
-        mailErr,
-      );
-    }
+      },
+    };
+  }
 
-    return { ...invite, inviteUrl };
+  private async deliverWorkspaceInvite(
+    mail: Parameters<MailService['sendWorkspaceInvitation']>[0],
+  ) {
+    try {
+      const result = await this.mailService.sendWorkspaceInvitation(mail);
+      return (
+        result.success &&
+        !(result.devMode && process.env.NODE_ENV === 'production')
+      );
+    } catch {
+      console.error('Workspace invitation email could not be sent');
+      return false;
+    }
   }
 
   async getInvites(workspaceId: number, userId: number) {
@@ -1878,8 +1976,7 @@ export class WorkspacesService {
   }
 
   /**
-   * What an invitation is for, shown before accepting. The invited address is masked; the
-   * caller learns whether it is theirs.
+   * Enriches the invite summary with the signed-in account and its workspace membership.
    */
   async getInvitePreview(token: string, userId: number) {
     const [invite] = await this.inviteDetailsQuery().where(
@@ -1889,15 +1986,29 @@ export class WorkspacesService {
       throw new NotFoundException('Invitation not found or invalid');
     }
     const [user] = await this.dbService.db
-      .select({ email: users.email })
+      .select({ email: users.email, memberId: workspaceMembers.id })
       .from(users)
+      .leftJoin(
+        workspaceMembers,
+        and(
+          eq(workspaceMembers.userId, users.id),
+          eq(workspaceMembers.workspaceId, invite.workspaceId),
+          eq(workspaceMembers.status, 'active'),
+        ),
+      )
       .where(eq(users.id, userId));
     return {
       email: maskEmail(invite.email),
+      invitedEmail: invite.email,
+      signedInEmail: user?.email,
+      isMember: user?.memberId != null,
       status: this.effectiveStatus(invite),
       expiresAt: invite.expiresAt,
       workspaceId: invite.workspaceId,
       workspaceName: invite.workspaceName,
+      slug: invite.workspaceSlug,
+      logo: invite.workspaceLogo,
+      logoFileId: invite.workspaceLogoFileId,
       roleName: invite.roleName,
       customRoleLabel: invite.customRoleLabel,
       inviterName: invite.inviterName,
@@ -1947,27 +2058,36 @@ export class WorkspacesService {
     if (!invite || invite.status !== 'pending') {
       throw new NotFoundException('Invitation not found or no longer pending');
     }
-    const [user] = await this.dbService.db
-      .select({ email: users.email })
-      .from(users)
-      .where(eq(users.id, userId));
-    if (!user || normalizeEmail(user.email) !== normalizeEmail(invite.email)) {
-      throw new ForbiddenException(
-        'This invitation was sent to a different email address',
-      );
-    }
-    const [declined] = await this.dbService.db
-      .update(workspaceInvites)
-      .set({ status: 'declined' })
-      .where(
-        and(
-          eq(workspaceInvites.id, invite.id),
-          eq(workspaceInvites.status, 'pending'),
-        ),
-      )
-      .returning({ id: workspaceInvites.id });
-    if (!declined)
-      throw new NotFoundException('Invitation not found or no longer pending');
+    await this.dbService.db.transaction(async (tx) => {
+      const [user] = await tx
+        .select({ email: users.email })
+        .from(users)
+        .where(eq(users.id, userId))
+        .for('update');
+      if (
+        !user ||
+        normalizeEmail(user.email) !== normalizeEmail(invite.email)
+      ) {
+        throw new ForbiddenException(
+          'This invitation was sent to a different email address',
+        );
+      }
+      const [declined] = await tx
+        .update(workspaceInvites)
+        .set({ status: 'declined' })
+        .where(
+          and(
+            eq(workspaceInvites.id, invite.id),
+            eq(workspaceInvites.status, 'pending'),
+            sql`${workspaceInvites.expiresAt} >= clock_timestamp()`,
+          ),
+        )
+        .returning({ id: workspaceInvites.id });
+      if (!declined)
+        throw new NotFoundException(
+          'Invitation not found or no longer pending',
+        );
+    });
     return { success: true };
   }
 

@@ -292,7 +292,14 @@ export default function MeetingsView() {
   const cards = useMemo(() => meetings.map((m) => toCard(m, now)).filter((m) => m.end >= now), [meetings, now]);
   const filteredCards = cards.filter(m => m.title.toLowerCase().includes(searchQuery.toLowerCase()));
   const liveCount = cards.filter((m) => m.isNow).length;
-  const activeMeeting = cards.find(m => m.isNow) || cards[0];
+  const meetingParam = searchParams.get("meeting");
+  const selectedMeeting = meetingParam ? cards.find((meeting) => String(meeting.id) === meetingParam) : undefined;
+  const activeMeeting = selectedMeeting ?? (meetingParam ? undefined : cards.find((meeting) => meeting.isNow) ?? cards[0]);
+  const selectedMeetingId = selectedMeeting?.id;
+  const selectedHeading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    if (selectedMeetingId) selectedHeading.current?.focus();
+  }, [selectedMeetingId]);
 
   const callUser = useMemo(
     () => (currentUser ? { id: currentUser.id, sub: currentUser.id, name: currentUser.name, avatar: currentUser.avatar } : null),
@@ -368,7 +375,7 @@ export default function MeetingsView() {
                     <div className="flex flex-wrap items-center gap-3">
                       <div className={`flex items-center gap-2 rounded-full px-3 py-1 text-[12px] font-black uppercase tracking-widest border ${activeMeeting.isNow ? "bg-rose-50 text-rose-700 border-rose-200 shadow-sm" : "bg-indigo-50 text-indigo-600 border-indigo-200"}`}>
                         {activeMeeting.isNow && <div className="w-1.5 h-1.5 rounded-full bg-rose-700 animate-pulse" aria-hidden="true"></div>}
-                        {activeMeeting.isNow ? "Live Now" : "Up Next"}
+                        {activeMeeting.isNow ? "Live Now" : selectedMeeting ? "Scheduled" : "Up Next"}
                       </div>
                       <span className="text-[14px] font-semibold text-gray-500">
                         {activeMeeting.date} · {activeMeeting.time}
@@ -376,7 +383,7 @@ export default function MeetingsView() {
                     </div>
 
                     <div>
-                      <h3 className="text-3xl lg:text-5xl font-black text-gray-900 tracking-tight mb-4 break-words">
+                      <h3 ref={selectedMeeting ? selectedHeading : undefined} tabIndex={selectedMeeting ? -1 : undefined} className="text-3xl lg:text-5xl font-black text-gray-900 tracking-tight mb-4 break-words">
                         {activeMeeting.title}
                       </h3>
                       <p className="text-[16px] text-gray-600 font-medium max-w-2xl leading-relaxed">
@@ -426,6 +433,11 @@ export default function MeetingsView() {
                 </div>
               ) : loadError && meetings.length === 0 ? (
                 <ErrorState message={loadError} onRetry={fetchMeetings} className="relative z-10" />
+              ) : meetingParam && isLoaded ? (
+                <div className="relative z-10 space-y-2 p-8 text-center">
+                  <p role="status" className="font-semibold text-gray-900">This meeting is no longer upcoming or available.</p>
+                  <button type="button" className="text-sm font-semibold text-indigo-700 hover:underline" onClick={() => router.replace("/meetings")}>Show all meetings</button>
+                </div>
               ) : (
                 <div className="relative z-10 flex flex-col items-center justify-center p-12 text-center">
                   <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-500 mb-3">

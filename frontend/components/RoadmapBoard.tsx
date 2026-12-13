@@ -20,7 +20,7 @@ import { API_URL, decodeToken, getAuthHeaders, getAuthToken, readApiError } from
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { toast, confirmDialog } from "@/lib/toast";
 import { useDashboardRoadmap } from "@/lib/useDashboardRoadmap";
-import type { DashboardRoadmapColumn } from "@/lib/dashboardTypes";
+import type { DashboardRoadmapColumn, DashboardScope } from "@/lib/dashboardTypes";
 import type { BoardList, BoardRecord } from "@/lib/boardTypes";
 import { statusForListTitle } from "@/lib/tasks";
 import { motion, AnimatePresence } from "framer-motion";
@@ -40,6 +40,8 @@ export default function RoadmapBoard({
   board,
   roadmap,
   roadmapWorkspaceId,
+  roadmapScope,
+  onOpenTask,
   boardTitle = "Kanban Board",
   bgGradient,
   onBoardUpdated,
@@ -47,6 +49,8 @@ export default function RoadmapBoard({
   board?: BoardRecord | null;
   roadmap?: DashboardRoadmapColumn[];
   roadmapWorkspaceId?: string;
+  roadmapScope?: DashboardScope;
+  onOpenTask?: (id: number) => void;
   boardTitle?: string;
   bgGradient?: string;
   onBoardUpdated?: () => void;
@@ -54,6 +58,7 @@ export default function RoadmapBoard({
   const { currentWorkspace, can } = useWorkspace();
   // Without a real board (e.g. the dashboard's roadmap preview) the board is read-only.
   const isInteractive = Boolean(board?.id);
+  const canOpenTask = isInteractive || Boolean(onOpenTask);
   const roleLower = (currentWorkspace?.currentMember?.roleName ?? "").toLowerCase();
   const isManagerOrAdmin = Boolean(currentWorkspace?.isOwner) || roleLower === "admin" || roleLower === "manager";
   const isTeamLead = !isManagerOrAdmin && (roleLower === "team lead" || roleLower === "team_lead" || roleLower === "supervisor");
@@ -147,7 +152,7 @@ export default function RoadmapBoard({
   })();
 
   const switchingWorkspace = Boolean(roadmapWorkspaceId && currentWorkspace && String(currentWorkspace.id) !== roadmapWorkspaceId);
-  const paging = useDashboardRoadmap(switchingWorkspace ? undefined : roadmap, roadmapWorkspaceId, filterQuery);
+  const paging = useDashboardRoadmap(switchingWorkspace ? undefined : roadmap, roadmapWorkspaceId, filterQuery, roadmapScope);
   const rawLists: BoardList[] = board?.lists ?? (switchingWorkspace ? [] : paging.columns) ?? [
     { id: 1, title: "To Do", accent: "bg-gray-400", tasks: [] },
     { id: 2, title: "In Progress", accent: "bg-blue-500", tasks: [] },
@@ -190,6 +195,10 @@ export default function RoadmapBoard({
   };
 
   const openTask = (taskId: number) => {
+    if (onOpenTask) {
+      onOpenTask(taskId);
+      return;
+    }
     if (!isInteractive) return;
     setSelectedTaskId(taskId);
     setIsCardModalOpen(true);
@@ -560,9 +569,10 @@ export default function RoadmapBoard({
                     <motion.div
                       layout
                       key={task.id || `card-${list.id}-${taskIdx}`}
-                      role={isInteractive ? "button" : undefined}
-                      tabIndex={isInteractive ? 0 : undefined}
-                      aria-label={isInteractive ? `Open task: ${task.title}` : undefined}
+                      role={canOpenTask ? "button" : undefined}
+                      tabIndex={canOpenTask ? 0 : undefined}
+                      data-task-card-id={task.id}
+                      aria-label={canOpenTask ? `Open task: ${task.title}` : undefined}
                       draggable={canMoveCards}
                       onDragStartCapture={(e) => {
                         if (!canMoveCards) return;
@@ -570,7 +580,7 @@ export default function RoadmapBoard({
                       }}
                       onClick={() => openTask(task.id)}
                       onKeyDown={(event) => {
-                        if (!isInteractive || (event.key !== "Enter" && event.key !== " ")) return;
+                        if (!canOpenTask || (event.key !== "Enter" && event.key !== " ")) return;
                         event.preventDefault();
                         openTask(task.id);
                       }}
@@ -830,8 +840,8 @@ export default function RoadmapBoard({
                   <button
                     type="button"
                     key={task.id || `task-row-${list.id}-${taskIdx}`}
-                    aria-label={isInteractive ? `Open task: ${task.title}` : undefined}
-                    disabled={!isInteractive}
+                    aria-label={canOpenTask ? `Open task: ${task.title}` : undefined}
+                    disabled={!canOpenTask}
                     onClick={() => openTask(task.id)}
                     className="w-full flex items-center justify-between p-3 bg-white rounded-xl border border-gray-200/80 hover:border-indigo-300 transition text-left disabled:cursor-default"
                   >
@@ -858,8 +868,8 @@ export default function RoadmapBoard({
                   <div className="absolute w-3 h-3 bg-indigo-600 rounded-full border-2 border-white -left-[7px] top-1.5" />
                   <button
                     type="button"
-                    aria-label={isInteractive ? `Open task: ${task.title}` : undefined}
-                    disabled={!isInteractive}
+                    aria-label={canOpenTask ? `Open task: ${task.title}` : undefined}
+                    disabled={!canOpenTask}
                     onClick={() => openTask(task.id)}
                     className="w-full p-3 bg-white border border-gray-100 rounded-xl hover:border-indigo-300 shadow-2xs transition cursor-pointer text-left disabled:cursor-default"
                   >
@@ -875,10 +885,7 @@ export default function RoadmapBoard({
         <div className="flex-1 min-h-0 overflow-hidden flex flex-col">
           <GanttChartView
             columns={filteredLists.map((list) => ({ ...list, total: roadmapTotal(list) }))}
-            onOpenTask={isInteractive ? (taskId) => {
-              setSelectedTaskId(taskId);
-              setIsCardModalOpen(true);
-            } : undefined}
+            onOpenTask={canOpenTask ? openTask : undefined}
           />
         </div>
       )}

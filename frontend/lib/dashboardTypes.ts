@@ -1,14 +1,18 @@
+export type DashboardScope = "mine" | "workspace";
+export type DashboardTaskFilter = "today" | "inProgress" | "completed" | "overdue";
+
 export type DashboardData = {
-  stats: { label: string; value: string; delta: string; up: boolean }[];
+  refreshedAt: string;
+  stats: { filter: DashboardTaskFilter; label: string; value: string; delta: string; up: boolean }[];
   projectProgress: { name: string; value: number; color: string }[];
   tasksOverview: { day: string; completed: number; inProgress: number; todo: number }[];
   teamWorkload: { id: number; key: string; name: string; avatar: string | null; roleName?: string | null; openTasks: number; pct: number }[];
   recentActivity: { key: string; name: string; action: string; time: string }[];
   upcomingEventsCard: { title: string; time: string; color: string; bg: string }[];
   calendarData: { date: string; title: string; time: string; color: string }[];
-  upcomingList: { title: string; time: string; icon: string }[];
-  recentFiles: { name: string; updated: string; icon: string }[];
-  activityFeed: { key: string; name: string; action: string; time: string; detail: string }[];
+  upcomingList: { id: number; kind: "meeting" | "task"; title: string; time: string }[];
+  recentFiles: { id: number; name: string; updated: string; icon: string }[];
+  activityFeed: { id: number; taskId: number; key: string; name: string; action: string; time: string; detail: string }[];
   roadmap: DashboardRoadmapColumn[];
 };
 

@@ -1,16 +1,6 @@
 import type { DashboardData } from "@/lib/dashboardTypes";
 import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
-import StatCards from "@/components/StatCards";
-import ProjectProgress from "@/components/ProjectProgress";
-import TasksOverview from "@/components/TasksOverview";
-import TeamWorkload from "@/components/TeamWorkload";
-import QuickActionsCard from "@/components/QuickActionsCard";
-import CalendarCard from "@/components/CalendarCard";
-import UpcomingListCard from "@/components/UpcomingListCard";
-import RecentFilesCard from "@/components/RecentFilesCard";
-import ActivityFeedCard from "@/components/ActivityFeedCard";
-import RoadmapBoard from "@/components/RoadmapBoard";
 import DashboardSync from "@/components/DashboardSync";
 
 import { cookies } from "next/headers";
@@ -99,59 +89,7 @@ export default async function Home() {
             </div>
           </div>
 
-          <DashboardSync renderedOffset={renderedOffset} workspaceId={workspaceId} error={dashboardError}>
-            <div className="flex-none xl:flex-1 grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_315px] gap-3.5 items-stretch">
-
-              {/* Main Workspace (Left Analytics + Calendar + wide Roadmap Board at bottom) */}
-              <div className="flex flex-col gap-3.5 min-w-0">
-
-                {/* Upper Split: Analytics Desk on left, Calendar on right */}
-                <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_270px] gap-3.5 items-stretch">
-
-                  {/* Left Analytics Desk */}
-                  <div className="flex flex-col gap-3.5 min-w-0">
-                    <StatCards stats={dashboardData?.stats} />
-
-                    {/* Charts Row */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[215px]">
-                      <div className="h-[215px] md:h-full w-full flex flex-col min-h-0"><ProjectProgress projectProgress={dashboardData?.projectProgress} /></div>
-                      <div className="h-[215px] md:h-full w-full flex flex-col min-h-0"><TasksOverview tasksOverview={dashboardData?.tasksOverview} /></div>
-                    </div>
-
-                    {/* Supporting Row: Team Workload + Quick Actions */}
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 md:h-[170px]">
-                      <div className="h-[170px] md:h-full w-full flex flex-col min-h-0 overflow-hidden"><TeamWorkload teamWorkload={dashboardData?.teamWorkload} /></div>
-                      <div className="h-[170px] md:h-full w-full flex flex-col min-h-0 overflow-hidden"><QuickActionsCard stats={dashboardData?.stats} /></div>
-                    </div>
-                  </div>
-
-                  {/* Middle Column: Calendar */}
-                  <div className="w-full min-h-[380px] lg:min-h-0 lg:h-full flex flex-col overflow-hidden">
-                    <CalendarCard key={workspaceId} workspaceId={workspaceId} />
-                  </div>
-                </div>
-
-                {/* Lower Section: Roadmap Board */}
-                <div className="shrink-0 h-[245px] w-full flex flex-col overflow-hidden">
-                  <RoadmapBoard key={workspaceId} roadmap={dashboardData?.roadmap} roadmapWorkspaceId={workspaceId} />
-                </div>
-              </div>
-
-              {/* Far-Right Column: Feeds & Lists */}
-              <div className="grid grid-cols-1 md:grid-cols-3 xl:flex xl:flex-col gap-3.5 xl:h-0 xl:min-h-full w-full justify-between">
-                <div className="flex-1 min-h-[220px] xl:min-h-0 w-full flex flex-col overflow-hidden">
-                  <UpcomingListCard upcomingList={dashboardData?.upcomingList} />
-                </div>
-                <div className="flex-1 min-h-[220px] xl:min-h-0 w-full flex flex-col overflow-hidden">
-                  <RecentFilesCard recentFiles={dashboardData?.recentFiles} />
-                </div>
-                <div className="flex-[1.1] min-h-[220px] xl:min-h-0 w-full flex flex-col overflow-hidden">
-                  <ActivityFeedCard activityFeed={dashboardData?.activityFeed} />
-                </div>
-              </div>
-
-            </div>
-          </DashboardSync>
+          <DashboardSync initial={{ workspaceId, offset: renderedOffset, data: dashboardData, error: dashboardError }} />
         </main>
       </div>
     </div>

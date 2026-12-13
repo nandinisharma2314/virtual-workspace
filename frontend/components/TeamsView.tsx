@@ -486,7 +486,8 @@ export default function TeamsView() {
       } else {
         // The invitation was emailed; the link can also be shared directly (it only works for that email).
         setCreatedInviteUrl(`${window.location.origin}/invite/${inv.token}`);
-        toast.success("Invitation sent");
+        if (inv.emailDelivered === false) toast.warning("The invitation was created, but the email couldn't be delivered. Copy the link to share it.");
+        else toast.success("Invitation sent");
       }
       fetchMembers();
     } catch {

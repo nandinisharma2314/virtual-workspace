@@ -136,15 +136,6 @@ export default function AccountNotices({ userId, email, emailVerified }: { userI
     ).then((entries) => {
       if (request.signal.aborted || getAuthToken() !== token) return;
       setRolesByWorkspace((prev) => ({ ...prev, ...Object.fromEntries(entries) }));
-      setSelectedRoleByRequest((prev) => {
-        const next = { ...prev };
-        for (const [workspaceId, roles] of entries) {
-          for (const req of joinIncoming.filter((r) => r.workspaceId === workspaceId)) {
-            if (!next[req.id] && roles[0]) next[req.id] = String(roles[0].id);
-          }
-        }
-        return next;
-      });
     });
     return () => request.abort();
     // rolesByWorkspace guards refetching; joinIncoming drives which workspaces are needed.
@@ -255,15 +246,20 @@ export default function AccountNotices({ userId, email, emailVerified }: { userI
             res,
             `The join request could not be ${action === "accept" ? "accepted" : "declined"}.`,
           );
-          if (current()) toast.error(message);
+          if (current()) {
+            if (res.status === 404) setJoinIncoming((prev) => prev.filter((r) => r.id !== request.id));
+            toast.error(message);
+          }
           return;
         }
+        const { invitationDelivery } = await res.json();
+        if (!current()) return;
         setJoinIncoming((prev) => prev.filter((r) => r.id !== request.id));
-        toast.success(
-          action === "accept"
-            ? `Invitation emailed to ${request.email}.`
-            : "Join request declined.",
-        );
+        if (action === "decline") toast.success("Join request declined.");
+        else if (invitationDelivery === "failed") {
+          toast.warning("Request approved. Email delivery failed. Share or resend the invitation from workspace settings.");
+        } else if (invitationDelivery === "not-needed") toast.success("Request approved. The requester is already a member.");
+        else toast.success(`Invitation emailed to ${request.email}.`);
       } catch {
         if (current()) toast.error("The response could not be confirmed. Check your connection and try again.");
       } finally {
@@ -352,6 +348,7 @@ export default function AccountNotices({ userId, email, emailVerified }: { userI
                   }
                   className="rounded-lg border border-emerald-200 bg-white px-2 py-1 text-[11px] font-bold text-emerald-800"
                 >
+                  <option value="" disabled>Choose a role</option>
                   {rolesByWorkspace[request.workspaceId].map((role) => (
                     <option key={role.id} value={role.id}>
                       {role.name}

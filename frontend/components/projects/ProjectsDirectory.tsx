@@ -11,7 +11,7 @@ import { toast } from "@/lib/toast";
 import ErrorState from "@/components/ErrorState";
 import { projectStatusLabel } from "./projectStatus";
 
-export default function ProjectsDirectory() {
+export default function ProjectsDirectory({ openCreate = false }: { openCreate?: boolean }) {
   const { currentWorkspace, can } = useWorkspace();
   const workspaceId = currentWorkspace?.id ?? null;
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
@@ -20,7 +20,8 @@ export default function ProjectsDirectory() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
-  const [isCreateModalOpen, setIsCreateModalOpen] = useState(false);
+  const [isCreateModalOpen, setIsCreateModalOpen] = useState(openCreate);
+  const canOpenCreate = isCreateModalOpen && can("projects:create");
   const [newName, setNewName] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newTeamId, setNewTeamId] = useState<number | "">("");
@@ -121,7 +122,7 @@ export default function ProjectsDirectory() {
   }, [fetchProjects]);
 
   useEffect(() => {
-    if (!isCreateModalOpen) return;
+    if (!canOpenCreate) return;
     const previouslyFocused = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const opener = createOpenerRef.current;
     const dialog = createDialogRef.current;
@@ -152,7 +153,7 @@ export default function ProjectsDirectory() {
       document.removeEventListener("keydown", handleKeyDown);
       (previouslyFocused ?? opener)?.focus();
     };
-  }, [isCreateModalOpen]);
+  }, [canOpenCreate]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -403,7 +404,7 @@ export default function ProjectsDirectory() {
       </div>
 
       {/* Create Project Modal */}
-      {isCreateModalOpen && (
+      {canOpenCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div ref={createDialogRef} role="dialog" aria-modal="true" aria-labelledby="create-project-dialog-title" tabIndex={-1} className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">
             <div className="flex justify-between items-center p-5 border-b border-gray-100">

@@ -125,30 +125,34 @@ export function navigateAfterSessionChange(path: string | null) {
 
 let logoutInFlight: Promise<void> | null = null;
 
+/** Switch pages only after the current session has been revoked by the API. */
+export async function signOutTo(path: string, signal?: AbortSignal) {
+  const token = getAuthToken();
+  if (token) {
+    const timeout = AbortSignal.timeout(8_000);
+    const response = await fetch(`${API_URL}/auth/logout`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    if (!response.ok) throw new Error("Logout was not confirmed");
+  }
+  if (signal?.aborted) return;
+  const current = getAuthToken();
+  const sessionId = decodeToken(token)?.sid;
+  if (current && current !== token && (!sessionId || decodeToken(current)?.sid !== sessionId)) return;
+  clearSession();
+  navigateAfterSessionChange(path);
+}
+
 export function logout(): Promise<void> {
   if (logoutInFlight) return logoutInFlight;
-  logoutInFlight = Promise.resolve().then(async () => {
-    const token = getAuthToken();
-    try {
-      if (token) {
-        const response = await fetch(`${API_URL}/auth/logout`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${token}` },
-          signal: AbortSignal.timeout(8_000),
-        });
-        if (!response.ok) throw new Error("Logout was not confirmed");
-      }
-      const current = getAuthToken();
-      const sessionId = decodeToken(token)?.sid;
-      if (current && current !== token && (!sessionId || decodeToken(current)?.sid !== sessionId)) return;
-      clearSession();
-      navigateAfterSessionChange("/login");
-    } catch {
+  logoutInFlight = Promise.resolve().then(() => signOutTo("/login"))
+    .catch(() => {
       toast.error("Could not sign out. Check your connection and try again.");
-    } finally {
+    }).finally(() => {
       logoutInFlight = null;
-    }
-  });
+    });
   return logoutInFlight;
 }
 

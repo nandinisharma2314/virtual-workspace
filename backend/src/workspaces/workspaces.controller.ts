@@ -158,6 +158,14 @@ export class WorkspacesController {
     return this.workspacesService.getWorkspaceJoinRequests(id, req.user.sub);
   }
 
+  @Get(':id/join-requests/mine')
+  getJoinRequestStatus(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+  ) {
+    return this.workspacesService.getJoinRequestStatus(id, req.user.sub);
+  }
+
   @Post(':id/join-requests/:requestId/accept')
   acceptJoinRequest(
     @Req() req: AuthenticatedRequest,

@@ -2,7 +2,8 @@ import Sidebar from "@/components/Sidebar";
 import Topbar from "@/components/Topbar";
 import ProjectsDirectory from "@/components/projects/ProjectsDirectory";
 
-export default function ProjectsPage() {
+export default async function ProjectsPage({ searchParams }: { searchParams: Promise<{ create?: string }> }) {
+  const { create } = await searchParams;
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-[#FAFBFC]">
       <Sidebar />
@@ -11,7 +12,7 @@ export default function ProjectsPage() {
         <Topbar />
 
         <main className="flex-1 w-full h-full min-h-0 overflow-hidden flex flex-row bg-white">
-          <ProjectsDirectory />
+          <ProjectsDirectory openCreate={create === "1"} />
         </main>
       </div>
     </div>

@@ -25,6 +25,7 @@ export class DashboardController {
     @Query('tzOffset') tzOffset?: string,
     @Query('roadmap') roadmap?: string,
     @Query('calendar') calendar?: string,
+    @Query('scope') scope?: string,
   ) {
     return this.dashboardService.getDashboardData(
       req.user.sub,
@@ -32,6 +33,7 @@ export class DashboardController {
       Number(tzOffset) || 0,
       roadmap === 'paged',
       calendar === 'day',
+      scope,
     );
   }
 
@@ -44,6 +46,7 @@ export class DashboardController {
     @Query('column') column?: string,
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
+    @Query('scope') scope?: string,
   ) {
     return this.dashboardService.getRoadmap(
       req.user.sub,
@@ -52,6 +55,27 @@ export class DashboardController {
       column,
       cursor,
       limit === undefined ? undefined : Number(limit),
+      this.dashboardService.isWorkspaceScope(workspace, scope),
+    );
+  }
+
+  @Get('tasks')
+  @RequireWorkspace()
+  getMatchingTasks(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Query('filter') filter: string,
+    @Query('tzOffset') offset?: string,
+    @Query('scope') scope?: string,
+    @Query('before') before?: string,
+  ) {
+    return this.dashboardService.getMatchingTasks(
+      req.user.sub,
+      workspace,
+      filter,
+      Number(offset) || 0,
+      scope,
+      before,
     );
   }
   @Get('calendar')

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_URL, getAuthHeaders, readApiError } from "./apis";
-import type { DashboardRoadmapColumn } from "./dashboardTypes";
+import type { DashboardRoadmapColumn, DashboardScope } from "./dashboardTypes";
 
 type Roadmap = DashboardRoadmapColumn[];
 type View = {
@@ -13,7 +13,7 @@ type View = {
   errors: Record<number, string>;
 };
 
-export function useDashboardRoadmap(source: Roadmap | undefined, workspaceId: string | undefined, query: string) {
+export function useDashboardRoadmap(source: Roadmap | undefined, workspaceId: string | undefined, query: string, scope: DashboardScope = "mine") {
   const [view, setView] = useState<View>();
   const requests = useRef(new Map<number, AbortController>());
   const active = view?.source === source && view?.query === query ? view : undefined;
@@ -35,7 +35,7 @@ export function useDashboardRoadmap(source: Roadmap | undefined, workspaceId: st
       busy: [...current.busy, requestId],
       errors: { ...current.errors, [requestId]: "" },
     }));
-    const params = new URLSearchParams({ q: query });
+    const params = new URLSearchParams({ q: query, scope });
     if (column?.nextCursor) {
       params.set("column", column.key);
       params.set("cursor", column.nextCursor);
@@ -84,7 +84,7 @@ export function useDashboardRoadmap(source: Roadmap | undefined, workspaceId: st
         update((current) => ({ ...current, busy: current.busy.filter((id) => id !== requestId) }));
       }
     }
-  }, [source, workspaceId, query]);
+  }, [source, workspaceId, query, scope]);
 
   useEffect(() => {
     const pending = requests.current;

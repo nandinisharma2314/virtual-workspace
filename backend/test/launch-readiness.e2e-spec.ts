@@ -303,6 +303,105 @@ describe('Launch readiness (e2e)', () => {
       expect(responseObject(responseObject(res.body).user).emailVerified).toBe(
         true,
       );
+      const token = responseText(responseObject(invite.body).token);
+      const accessToken = responseText(responseObject(res.body).access_token);
+      const preview = await api()
+        .get(`/workspaces/invites/${token}/preview`)
+        .set('Authorization', `Bearer ${accessToken}`)
+        .expect(200);
+      expect(responseObject(preview.body)).toMatchObject({
+        status: 'accepted',
+        isMember: true,
+        signedInEmail: email,
+        invitedEmail: email,
+        slug: responseObject(summary.body).slug,
+      });
+    });
+
+    it('keeps an expired invitation unavailable to decline', async () => {
+      const owner = await register('expiryowner');
+      const recipient = await register('expiryrecipient');
+      const role = await roleId(owner, 'Normal Employee');
+      const issued = await api()
+        .post(`/workspaces/${owner.workspaceId}/invites`)
+        .set(auth(owner))
+        .send({ email: recipient.email, roleId: role })
+        .expect(201);
+      const token = responseText(responseObject(issued.body).token);
+
+      const wrongAccount = await api()
+        .get(`/workspaces/invites/${token}/preview`)
+        .set(auth(owner))
+        .expect(200);
+      expect(responseObject(wrongAccount.body)).toMatchObject({
+        emailMatches: false,
+        isMember: true,
+        signedInEmail: owner.email,
+        invitedEmail: recipient.email,
+      });
+
+      await db
+        .update(schema.workspaceInvites)
+        .set({ expiresAt: new Date(0) })
+        .where(eq(schema.workspaceInvites.token, token));
+      await api()
+        .post('/workspaces/invites/decline')
+        .set(auth(recipient))
+        .send({ token })
+        .expect(404);
+      const expired = await api()
+        .get(`/workspaces/invites/${token}/preview`)
+        .set(auth(recipient))
+        .expect(200);
+      expect(responseObject(expired.body)).toMatchObject({
+        status: 'expired',
+        isMember: false,
+      });
+    });
+
+    it('keeps request status private and commits only one admin decision before delivery', async () => {
+      const owner = await register('joinowner');
+      const applicant = await register('joinapplicant');
+      const other = await register('joinother');
+      const role = await roleId(owner, 'Normal Employee');
+      const [workspace] = await db.select({ slug: schema.workspaces.slug }).from(schema.workspaces)
+        .where(eq(schema.workspaces.id, owner.workspaceId));
+      const endpoint = `/workspaces/public/${workspace.slug}/join-requests`;
+      const submit = () => api().post(endpoint).send({ email: applicant.email }).expect(201);
+      expect(responseObject((await submit()).body).alreadyRequested).toBe(false);
+      expect(responseObject((await submit()).body).alreadyRequested).toBe(true);
+      const statusPath = `/workspaces/${owner.workspaceId}/join-requests/mine`;
+      await api().get(statusPath).expect(401);
+      expect(responseObject((await api().get(statusPath).set(auth(applicant)).expect(200)).body)).toMatchObject({
+        request: null, inviteToken: null, emailVerified: false,
+      });
+      await db.update(schema.users).set({ emailVerifiedAt: new Date() })
+        .where(sql`${schema.users.id} in (${applicant.id}, ${other.id})`);
+      expect(responseObject((await api().get(statusPath).set(auth(other)).expect(200)).body).request).toBeNull();
+      const pending = responseObject((await api().get(statusPath).set(auth(applicant)).expect(200)).body);
+      const requestId = responseId(responseObject(pending.request).id);
+      expect(responseObject(pending.request).status).toBe('pending');
+      const decision = `/workspaces/${owner.workspaceId}/join-requests/${requestId}`;
+      await api().post(`${decision}/accept`).set(auth(owner)).send({}).expect(400);
+
+      const deliver = jest.spyOn(app.get(MailService), 'sendWorkspaceInvitation')
+        .mockRejectedValue(new Error('mail unavailable'));
+      try {
+        const approve = () => api().post(`${decision}/accept`).set(auth(owner)).send({ roleId: role });
+        const results = await Promise.all([approve(), approve()]);
+        expect(results.map(({ status }) => status).sort()).toEqual([201, 404]);
+        expect(responseObject(results.find(({ status }) => status === 201)?.body).invitationDelivery).toBe('failed');
+        expect(deliver).toHaveBeenCalledTimes(1);
+        await api().post(`${decision}/decline`).set(auth(owner)).send({}).expect(404);
+        const approved = responseObject((await api().get(statusPath).set(auth(applicant)).expect(200)).body);
+        expect(responseObject(approved.request).status).toBe('accepted');
+        const token = responseText(approved.inviteToken);
+        const [invitation] = await db.select().from(schema.workspaceInvites).where(eq(schema.workspaceInvites.token, token));
+        expect(invitation.roleId).toBe(role);
+        expect(responseObject((await api().get(statusPath).set(auth(other)).expect(200)).body).inviteToken).toBeNull();
+      } finally {
+        deliver.mockRestore();
+      }
     });
 
     it('refuses a bad link before creating the account', async () => {
@@ -2072,6 +2171,47 @@ describe('Launch readiness (e2e)', () => {
     expect(
       responseObjects(responseObjects(done.body)[0].tasks).map(({ id }) => id),
     ).toEqual([inserted.id]);
+  });
+
+  it('matches dashboard task totals to scoped lists and protects workspace-wide queries', async () => {
+    const owner = await register('dashboardfilters');
+    const member = await register('dashboardassigned');
+    await join(owner, member);
+    const workspaceId = owner.workspaceId;
+    const today = new Date();
+    today.setUTCHours(0, 0, 0, 0);
+    const yesterday = new Date(today.getTime() - 86_400_000);
+    const task = { workspaceId, creatorId: owner.id, assigneeId: owner.id };
+    await db.insert(schema.tasks).values([
+      ...Array.from({ length: 27 }, (_, index) => ({ ...task, title: `Due today ${index}`, dueDate: today })),
+      { ...task, title: 'Overdue', status: ' In Review ', dueDate: yesterday },
+      { ...task, title: 'Completed yesterday', status: ' CLOSED ', dueDate: yesterday },
+      { ...task, title: 'Member task', assigneeId: member.id, dueDate: today },
+    ]);
+    const check = async (scope: 'mine' | 'workspace', todayTotal: number) => {
+      const summary = await api().get('/dashboard').query({ roadmap: 'paged', scope }).set(inWs(owner)).expect(200);
+      expect(responseObjects(responseObject(summary.body).stats)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ filter: 'today', value: String(todayTotal) }),
+        expect.objectContaining({ filter: 'overdue', value: '1' }),
+        expect.objectContaining({ filter: 'inProgress', value: '1' }),
+        expect.objectContaining({ filter: 'completed', value: '1' }),
+      ]));
+      const list = (filter: string, before?: number) => api().get('/dashboard/tasks')
+        .query({ filter, scope, ...(before ? { before } : {}) }).set(inWs(owner)).expect(200);
+      const first = responseObject((await list('today')).body);
+      const second = responseObject((await list('today', responseId(first.nextCursor))).body);
+      expect(responseObjects(first.items)).toHaveLength(25);
+      expect(responseObjects(second.items)).toHaveLength(todayTotal - 25);
+      expect(second.nextCursor).toBeNull();
+      expect(responseObjects(responseObject((await list('overdue')).body).items).map(({ title }) => title)).toEqual(['Overdue']);
+      expect(responseObjects(responseObject((await list('inProgress')).body).items).map(({ title }) => title)).toEqual(['Overdue']);
+      expect(responseObjects(responseObject((await list('completed')).body).items).map(({ title }) => title)).toEqual(['Completed yesterday']);
+    };
+    await check('mine', 27);
+    await check('workspace', 28);
+    for (const path of ['/dashboard', '/dashboard/roadmap', '/dashboard/tasks']) {
+      await api().get(path).query({ filter: 'today', scope: 'workspace' }).set(inWs(member, workspaceId)).expect(403);
+    }
   });
 
   it('bounds dashboard schedules by a local day and pages identical task deadlines', async () => {

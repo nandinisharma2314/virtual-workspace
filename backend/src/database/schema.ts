@@ -467,6 +467,9 @@ export const tasks = pgTable(
     order: doublePrecision('order').default(0).notNull(),
     assigneeId: integer('assignee_id').references(() => users.id),
     creatorId: integer('creator_id').references(() => users.id),
+    teamId: integer('team_id').references(() => teams.id, {
+      onDelete: 'set null',
+    }),
     channelId: varchar('channel_id', { length: 255 }).references(
       () => channels.id,
     ),
@@ -493,7 +496,28 @@ export const tasks = pgTable(
     index('tasks_board_id_idx').on(table.boardId),
     index('tasks_board_list_id_idx').on(table.boardId, table.boardListId),
     index('tasks_assignee_id_idx').on(table.assigneeId),
+    index('tasks_team_id_idx').on(table.teamId),
     index('tasks_status_idx').on(table.status),
+  ],
+);
+
+export const taskMentions = pgTable(
+  'task_mentions',
+  {
+    id: serial('id').primaryKey(),
+    taskId: integer('task_id')
+      .references(() => tasks.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex('task_mentions_task_user_idx').on(table.taskId, table.userId),
+    index('task_mentions_user_id_idx').on(table.userId),
   ],
 );
 

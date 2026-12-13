@@ -78,7 +78,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         return list;
       })
       .catch((err) => {
-        console.error("Failed to load workspaces:", err);
+        // Use console.warn instead of console.error so temporary backend restarts don't trigger Next.js error overlay.
+        console.warn("Failed to load workspaces (backend might be restarting):", err);
         setLoadError(NETWORK_ERROR_MESSAGE);
         return [];
       })

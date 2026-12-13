@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, useRef } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   X,
   CheckSquare,
@@ -10,6 +10,8 @@ import {
   Check,
   Send,
   FileText,
+  AtSign,
+  Users,
 } from "lucide-react";
 import { API_URL, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
 import { confirmDialog, toast } from "@/lib/toast";
@@ -38,6 +40,12 @@ type TaskChecklist = { id: number; title: string; items: { id: number; title: st
 type TaskComment = { id: number; userName?: string | null; content: string; createdAt: string };
 type TaskActivity = { id: number; action: string; details?: Record<string, unknown> | null; userName?: string | null; createdAt: string };
 type TaskModalMember = { id: number; name: string; avatar?: string | null; email: string };
+type WorkspaceTeamOption = {
+  id: number;
+  name: string;
+  leadId?: number | null;
+  members?: { userId?: number }[];
+};
 
 function isWorkspaceMember(value: unknown): value is { userId: number; name: string; email: string; avatar?: string | null } {
   return typeof value === "object" && value !== null &&
@@ -56,6 +64,8 @@ function describeActivity(activity: TaskActivity) {
       return `changed the status from ${statusLabel(details.from)} to ${statusLabel(details.to)}`;
     case "assigned":
       return details.to ? "changed the assignee" : "removed the assignee";
+    case "team_assigned":
+      return details.to ? "assigned this card to a team" : "removed team assignment";
     case "moved_list":
       return `moved this card to ${details.targetListTitle || "another column"}`;
     case "commented":
@@ -102,6 +112,8 @@ function OpenCardDetailModal({
     boardListId?: number | null;
     creatorId?: number;
     assigneeId?: number | null;
+    teamId?: number | null;
+    teamName?: string | null;
     isCommon?: boolean;
     creatorIsManagerOrAdmin?: boolean;
   } | null>(null);
@@ -111,10 +123,12 @@ function OpenCardDetailModal({
   const [membersLoading, setMembersLoading] = useState(false);
   const [membersError, setMembersError] = useState<string | null>(null);
   const [membersAttempt, setMembersAttempt] = useState(0);
+  const [workspaceTeams, setWorkspaceTeams] = useState<WorkspaceTeamOption[]>([]);
   const [ledTeamMemberIds, setLedTeamMemberIds] = useState<number[]>([]);
   const [loadedTeamsKey, setLoadedTeamsKey] = useState<string | null>(null);
   const [teamsLoading, setTeamsLoading] = useState(false);
   const titleInputRef = useRef<HTMLInputElement>(null);
+  const commentInputRef = useRef<HTMLInputElement>(null);
   const openerRef = useRef<HTMLElement | null>(null);
 
   // Form states
@@ -126,8 +140,12 @@ function OpenCardDetailModal({
   const [storyPoints, setStoryPoints] = useState<number | null>(null);
   const [coverColor, setCoverColor] = useState<string | null>(null);
   const [assigneeId, setAssigneeId] = useState<number | null>(null);
+  const [teamId, setTeamId] = useState<number | null>(null);
   const [isCommon, setIsCommon] = useState(false);
   const [dueDate, setDueDate] = useState<string>("");
+  const [mentionedUserIds, setMentionedUserIds] = useState<number[]>([]);
+  const [mentionQuery, setMentionQuery] = useState<string | null>(null);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   // Checklists and comments
   const [checklists, setChecklists] = useState<TaskChecklist[]>([]);
@@ -183,14 +201,14 @@ function OpenCardDetailModal({
   }, [isOpen, currentWorkspace?.id, workspaceMembers.length, membersAttempt]);
 
   const expectedTeamsKey =
-    isOpen && currentWorkspace?.id && isTeamLeadViewer && currentUserId
-      ? `${currentWorkspace.id}:${currentUserId}`
+    isOpen && currentWorkspace?.id
+      ? `${currentWorkspace.id}:${currentUserId ?? "anon"}`
       : null;
 
   useEffect(() => {
     if (!expectedTeamsKey) return;
     const controller = new AbortController();
-    const loadLedTeamMembers = async () => {
+    const loadWorkspaceTeams = async () => {
       setTeamsLoading(true);
       try {
         const res = await fetch(`${API_URL}/teams`, {
@@ -200,45 +218,54 @@ function OpenCardDetailModal({
         if (!res.ok) throw new Error("Failed to load teams");
         const teams: unknown = await res.json();
         if (!Array.isArray(teams)) return;
+        const parsedTeams = teams.filter(
+          (t): t is WorkspaceTeamOption =>
+            Boolean(t && typeof t === "object" && "id" in t && "name" in t),
+        );
         const memberIds = new Set<number>();
-        for (const team of teams) {
-          if (
-            team &&
-            typeof team === "object" &&
-            (team as { leadId?: number | null }).leadId === currentUserId &&
-            Array.isArray((team as { members?: unknown[] }).members)
-          ) {
-            for (const member of (team as { members: { userId?: number }[] }).members) {
-              if (typeof member?.userId === "number") {
-                memberIds.add(member.userId);
+        if (currentUserId) {
+          for (const team of parsedTeams) {
+            if (team.leadId === currentUserId && Array.isArray(team.members)) {
+              for (const member of team.members) {
+                if (typeof member?.userId === "number") {
+                  memberIds.add(member.userId);
+                }
               }
             }
           }
         }
         if (!controller.signal.aborted) {
           setLoadedTeamsKey(expectedTeamsKey);
+          setWorkspaceTeams(parsedTeams);
           setLedTeamMemberIds(Array.from(memberIds));
         }
       } catch {
         if (!controller.signal.aborted) {
           setLoadedTeamsKey(expectedTeamsKey);
+          setWorkspaceTeams([]);
           setLedTeamMemberIds([]);
         }
       } finally {
         if (!controller.signal.aborted) setTeamsLoading(false);
       }
     };
-    void loadLedTeamMembers();
+    void loadWorkspaceTeams();
     return () => controller.abort();
   }, [expectedTeamsKey, currentUserId]);
 
-  const fetchTaskDetails = useCallback(async () => {
-    if (!taskId) return;
-    return fetch(`${API_URL}/tasks/${taskId}/full`, {
-        headers: getAuthHeaders(),
-      })
+  const fetchTaskDetails = () => {
+    setRefreshTick((t) => t + 1);
+  };
+
+  useEffect(() => {
+    if (!isOpen || !taskId) return;
+    const controller = new AbortController();
+    fetch(`${API_URL}/tasks/${taskId}/full`, {
+      headers: getAuthHeaders(),
+      signal: controller.signal,
+    })
       .then(async (res) => {
-        if (res.ok) {
+        if (res.ok && !controller.signal.aborted) {
           const data = await res.json();
           setTask(data);
           setTitle(data.title || "");
@@ -249,6 +276,7 @@ function OpenCardDetailModal({
           setStoryPoints(data.storyPoints || null);
           setCoverColor(data.coverColor || null);
           setAssigneeId(data.assigneeId || null);
+          setTeamId(data.teamId || null);
           setIsCommon(Boolean(data.isCommon));
           setDueDate(data.dueDate ? new Date(data.dueDate).toISOString().split("T")[0] : "");
           setChecklists(data.checklists || []);
@@ -257,18 +285,22 @@ function OpenCardDetailModal({
         }
       })
       .catch((e) => {
-        console.error("Failed to load task details:", e);
+        if (!controller.signal.aborted) {
+          console.error("Failed to load task details:", e);
+        }
       })
       .finally(() => {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       });
-  }, [taskId]);
+    return () => controller.abort();
+  }, [isOpen, taskId, refreshTick]);
 
   useEffect(() => {
     if (isOpen && taskId) {
       openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
       titleInputRef.current?.focus();
-      fetchTaskDetails();
     }
     return () => {
       const opener = openerRef.current?.isConnected
@@ -277,7 +309,7 @@ function OpenCardDetailModal({
       opener?.focus();
       openerRef.current = null;
     };
-  }, [isOpen, taskId, fetchTaskDetails]);
+  }, [isOpen, taskId]);
 
   if (!isOpen || !taskId) return null;
 
@@ -427,22 +459,89 @@ function OpenCardDetailModal({
     }
   };
 
+  const handleCommentInputChange = (val: string) => {
+    setNewComment(val);
+    const match = /(?:^|\s)@([^\s@]{0,40})$/.exec(val);
+    setMentionQuery(match ? match[1] : null);
+  };
+
+  const handleInsertMention = (member: TaskModalMember) => {
+    setNewComment((prev) => {
+      if (/(?:^|\s)@([^\s@]{0,40})$/.test(prev)) {
+        return prev.replace(/(^|\s)@([^\s@]{0,40})$/, `$1@${member.name} `);
+      }
+      const sep = prev && !prev.endsWith(" ") ? " " : "";
+      return `${prev}${sep}@${member.name} `;
+    });
+    setMentionedUserIds((prev) => (prev.includes(member.id) ? prev : [...prev, member.id]));
+    setMentionQuery(null);
+    queueMicrotask(() => commentInputRef.current?.focus());
+  };
+
+  const mentionMatches =
+    mentionQuery !== null && availableWorkspaceMembers.length > 0
+      ? availableWorkspaceMembers
+          .filter((m) => {
+            const q = mentionQuery.trim().toLowerCase();
+            return (
+              m.id !== currentUserId &&
+              (!q ||
+                m.name.toLowerCase().includes(q) ||
+                m.email.toLowerCase().includes(q))
+            );
+          })
+          .slice(0, 6)
+      : [];
+
+  const renderCommentText = (text: string) => {
+    const names = availableWorkspaceMembers
+      .map((m) => m.name.trim())
+      .filter(Boolean)
+      .sort((a, b) => b.length - a.length);
+    if (names.length === 0) return text;
+    const escaped = names.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const regex = new RegExp(`(@(?:${escaped.join("|")}))`, "gi");
+    const parts = text.split(regex);
+    return parts.map((part, idx) =>
+      part.startsWith("@") ? (
+        <span
+          key={idx}
+          className="inline-block rounded-md bg-indigo-50 px-1.5 py-0.2 font-semibold text-indigo-700"
+        >
+          {part}
+        </span>
+      ) : (
+        <React.Fragment key={idx}>{part}</React.Fragment>
+      ),
+    );
+  };
+
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newComment.trim()) return;
     setSubmittingComment(true);
     try {
+      const lower = newComment.toLowerCase();
+      const activeMentionIds = mentionedUserIds.filter((id) => {
+        const m = availableWorkspaceMembers.find((mem) => mem.id === id);
+        return m && lower.includes(`@${m.name.trim().toLowerCase()}`);
+      });
       const res = await runTaskRequest(
         `${API_URL}/tasks/${taskId}/comments`,
         {
           method: "POST",
           headers: getAuthHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ content: newComment.trim() }),
+          body: JSON.stringify({
+            content: newComment.trim(),
+            mentionedUserIds: activeMentionIds.length > 0 ? activeMentionIds : undefined,
+          }),
         },
         "The comment could not be posted",
       );
       if (res) {
         setNewComment("");
+        setMentionedUserIds([]);
+        setMentionQuery(null);
         onTaskUpdated?.();
         fetchTaskDetails();
       }
@@ -731,24 +830,64 @@ function OpenCardDetailModal({
                 <MessageSquare size={14} /> Comments & Activity
               </label>
 
-              {/* Add Comment Input */}
-              <form onSubmit={handleAddComment} className="flex gap-2">
-                <input
-                  type="text"
-                  aria-label="Write a comment"
-                  value={newComment}
-                  onChange={(e) => setNewComment(e.target.value)}
-                  placeholder="Write a comment..."
-                  className="flex-1 text-sm px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-2xl outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 transition"
-                />
-                <button
-                  type="submit"
-                  disabled={submittingComment || !newComment.trim()}
-                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-2xl flex items-center gap-1.5 shadow-md transition"
-                >
-                  <Send size={14} /> Post
-                </button>
-              </form>
+              {/* Add Comment Input with @Mention picker */}
+              <div className="relative">
+                <form onSubmit={handleAddComment} className="flex gap-2">
+                  <div className="relative flex-1">
+                    <input
+                      ref={commentInputRef}
+                      type="text"
+                      aria-label="Write a comment"
+                      value={newComment}
+                      onChange={(e) => handleCommentInputChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape" && mentionQuery !== null) {
+                          setMentionQuery(null);
+                        }
+                      }}
+                      placeholder="Write a comment or type @ to mention someone..."
+                      className="w-full text-sm px-4 py-2.5 pr-10 bg-gray-50 border border-gray-200 rounded-2xl outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500 transition"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setMentionQuery((q) => (q === null ? "" : null))}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-lg text-gray-400 hover:text-indigo-600 hover:bg-indigo-50 transition"
+                      title="Mention a teammate"
+                      aria-label="Mention a teammate"
+                    >
+                      <AtSign size={15} />
+                    </button>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submittingComment || !newComment.trim()}
+                    className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white font-bold text-xs rounded-2xl flex items-center gap-1.5 shadow-md transition"
+                  >
+                    <Send size={14} /> Post
+                  </button>
+                </form>
+
+                {mentionMatches.length > 0 && (
+                  <div className="absolute left-0 right-20 bottom-full mb-1.5 z-30 rounded-2xl border border-gray-200 bg-white p-1.5 shadow-xl">
+                    <p className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-gray-400">
+                      Mention teammate
+                    </p>
+                    <div className="max-h-44 overflow-y-auto divide-y divide-gray-50">
+                      {mentionMatches.map((m) => (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() => handleInsertMention(m)}
+                          className="flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left hover:bg-indigo-50/70 transition"
+                        >
+                          <span className="text-xs font-bold text-gray-900 truncate">{m.name}</span>
+                          <span className="text-[11px] text-gray-400 truncate">{m.email}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
 
               {activities.length > 0 && (
                 <ul className="space-y-1.5 border-l-2 border-gray-100 pl-3">
@@ -779,7 +918,7 @@ function OpenCardDetailModal({
                           {new Date(c.createdAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
                         </span>
                       </div>
-                      <p className="text-xs text-gray-700 mt-1 whitespace-pre-wrap">{c.content}</p>
+                      <p className="text-xs text-gray-700 mt-1 whitespace-pre-wrap">{renderCommentText(c.content)}</p>
                     </div>
                   </div>
                 ))}
@@ -855,6 +994,41 @@ function OpenCardDetailModal({
                   </button>
                 ))}
               </div>
+            </div>
+
+            {/* Assigned Team */}
+            <div className="space-y-1.5">
+              <label htmlFor="task-detail-team" className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
+                <Users size={12} /> Assigned Team
+              </label>
+              {isManagerOrAdmin ? (
+                <select
+                  id="task-detail-team"
+                  value={teamId || ""}
+                  onChange={(e) => {
+                    const val = e.target.value ? Number(e.target.value) : null;
+                    setTeamId(val);
+                    handleSaveField({ teamId: val });
+                  }}
+                  disabled={Boolean(expectedTeamsKey && teamsLoading)}
+                  className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-gray-200 text-gray-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                >
+                  <option value="">No team assigned</option>
+                  {workspaceTeams.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="w-full text-xs font-semibold px-3 py-2 bg-white rounded-xl border border-gray-200 text-gray-700">
+                  {teamId
+                    ? workspaceTeams.find((t) => t.id === teamId)?.name ||
+                      task?.teamName ||
+                      `Team #${teamId}`
+                    : "No team assigned"}
+                </div>
+              )}
             </div>
 
             {/* Assignee */}

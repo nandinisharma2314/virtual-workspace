@@ -199,6 +199,10 @@ export class TeamsService {
         .set({ teamId: null })
         .where(eq(schema.messages.teamId, id));
       await tx
+        .update(schema.tasks)
+        .set({ teamId: null })
+        .where(eq(schema.tasks.teamId, id));
+      await tx
         .delete(schema.teamMembers)
         .where(eq(schema.teamMembers.teamId, id));
       await tx.delete(schema.teams).where(eq(schema.teams.id, id));

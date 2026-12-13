@@ -39,7 +39,8 @@ export const categoryStyles: Record<InboxCategory, { bg: string; text: string; b
 const TYPE_INFO: Record<string, { category: InboxCategory; title: string; link?: InboxItem["link"] }> = {
   message: { category: "Messages", title: "New direct message", link: { href: "/chat", label: "Open chat" } },
   channel_message: { category: "Channels", title: "New group message", link: { href: "/chat", label: "Open chat" } },
-  task: { category: "Tasks", title: "Task assigned to you", link: { href: "/boards", label: "Open boards" } },
+  task: { category: "Tasks", title: "Task notification", link: { href: "/boards", label: "Open boards" } },
+  task_mention: { category: "Tasks", title: "Mentioned in a task", link: { href: "/boards", label: "Open boards" } },
   meeting: { category: "Meetings", title: "Meeting invitation", link: { href: "/meetings", label: "Open meetings" } },
   file: { category: "Files", title: "New file shared", link: { href: "/files", label: "Open files" } },
   channel_invite: { category: "Channels", title: "Channel invitation", link: { href: "/chat", label: "Respond in chat" } },

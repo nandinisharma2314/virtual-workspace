@@ -43,6 +43,7 @@ import {
 import ChatWallpaperModal from "./ChatWallpaperModal";
 import { useTemplates } from "@/lib/useTemplates";
 import TemplateTabRenderer from "./templates/TemplateTabRenderer";
+import CardDetailModal from "../boards/CardDetailModal";
 
 const VideoCall = dynamic(() => import("./VideoCall"), { ssr: false });
 const EmojiPicker = dynamic(() => import("emoji-picker-react"), { ssr: false });
@@ -289,6 +290,9 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
   const [incomingCallOffer, setIncomingCallOffer] = useState<CallOffer | null>(null);
   const isDirectMessage = channelId.startsWith("dm-");
   const isGeneralChannel = Boolean(currentWorkspace && channelId === `c-general-ws-${currentWorkspace.id}`);
+  const roleLower = (currentWorkspace?.currentMember?.roleName ?? "").toLowerCase();
+  const isManagerOrAdmin = Boolean(currentWorkspace?.isOwner) || roleLower === "admin" || roleLower === "manager";
+  const isTeamLead = roleLower === "team lead" || roleLower === "team_lead" || roleLower === "supervisor";
   const canManageTasks = Boolean(currentWorkspace?.isOwner) || can("tasks:edit_all");
   const canCreateTasks = Boolean(currentWorkspace?.isOwner) || can("tasks:create");
   const channelLabel = isGeneralChannel
@@ -324,10 +328,79 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
   const [taskToEdit, setTaskToEdit] = useState<ChatTask | null>(null);
   const [editTaskTitle, setEditTaskTitle] = useState("");
   const [taskToDelete, setTaskToDelete] = useState<ChatTask | null>(null);
+  const [openTaskDetailId, setOpenTaskDetailId] = useState<number | null>(null);
   const [isAddTaskOpen, setIsAddTaskOpen] = useState(false);
   const [newTaskTitle, setNewTaskTitle] = useState("");
   const [newTaskPriority, setNewTaskPriority] = useState<"Low" | "Medium" | "High">("Medium");
+  const [newTaskTeamId, setNewTaskTeamId] = useState("");
+  const [newTaskAssigneeId, setNewTaskAssigneeId] = useState("");
+  const [newTaskMentionIds, setNewTaskMentionIds] = useState<number[]>([]);
+  const [newTaskMentionNote, setNewTaskMentionNote] = useState("");
+  const [mentionPickerOpen, setMentionPickerOpen] = useState(false);
+  const [workspaceMembers, setWorkspaceMembers] = useState<{ id: number; name: string; email: string; avatar?: string | null; role?: string | null }[]>([]);
+  const [workspaceTeams, setWorkspaceTeams] = useState<{ id: number; name: string; leadId?: number | null; members?: { userId?: number }[] }[]>([]);
   const [isCreatingTask, setIsCreatingTask] = useState(false);
+
+  useEffect(() => {
+    const wsId = currentWorkspace?.id;
+    if (!wsId || (!isAddTaskOpen && activeTab !== "Tasks" && openTaskDetailId === null)) return;
+
+    fetch(`${API_URL}/workspaces/${wsId}/members`, {
+      headers: getAuthHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) {
+          setWorkspaceMembers(
+            data.map((m: { userId?: number; id: number; name: string; email: string; avatar?: string | null; roleName?: string | null; role?: string | null }) => ({
+              id: m.userId || m.id,
+              name: m.name,
+              email: m.email,
+              avatar: m.avatar,
+              role: m.roleName || m.role || null,
+            })),
+          );
+        }
+      })
+      .catch(console.error);
+
+    fetch(`${API_URL}/teams`, {
+      headers: getAuthHeaders(),
+    })
+      .then((res) => (res.ok ? res.json() : []))
+      .then((data) => {
+        if (Array.isArray(data)) {
+          setWorkspaceTeams(data);
+        }
+      })
+      .catch(console.error);
+  }, [currentWorkspace?.id, isAddTaskOpen, activeTab, openTaskDetailId]);
+
+  const assignableMembers = useMemo(() => {
+    if (!isTeamLead || !currentUserId) return workspaceMembers;
+    const ledTeams = workspaceTeams.filter((t) => String(t.leadId ?? "") === currentUserId);
+    if (ledTeams.length === 0) {
+      return workspaceMembers.filter((m) => String(m.id) === currentUserId);
+    }
+    const allowedIds = new Set<string>([currentUserId]);
+    for (const t of ledTeams) {
+      for (const m of t.members ?? []) {
+        if (m.userId) allowedIds.add(String(m.userId));
+      }
+    }
+    return workspaceMembers.filter((m) => allowedIds.has(String(m.id)));
+  }, [isTeamLead, currentUserId, workspaceMembers, workspaceTeams]);
+
+  const resetAddTaskModal = () => {
+    setIsAddTaskOpen(false);
+    setNewTaskTitle("");
+    setNewTaskPriority("Medium");
+    setNewTaskTeamId("");
+    setNewTaskAssigneeId("");
+    setNewTaskMentionIds([]);
+    setNewTaskMentionNote("");
+    setMentionPickerOpen(false);
+  };
 
   useEffect(() => {
     const handleSwitchTab = (e: Event) => {
@@ -351,7 +424,9 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
           title: newTaskTitle.trim(),
           priority: newTaskPriority.toLowerCase(),
           channelId: channelId,
-          status: 'todo'
+          status: 'todo',
+          ...(newTaskAssigneeId ? { assigneeId: Number(newTaskAssigneeId) } : {}),
+          ...(isManagerOrAdmin && newTaskTeamId ? { teamId: Number(newTaskTeamId) } : {}),
         })
       });
       if (!res.ok) {
@@ -359,17 +434,48 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         return;
       }
       const created = await res.json();
-      const formatted = {
+
+      if (newTaskMentionIds.length > 0 || newTaskMentionNote.trim()) {
+        const mentionedNames = newTaskMentionIds
+          .map((id) => workspaceMembers.find((m) => m.id === id)?.name)
+          .filter((name): name is string => Boolean(name));
+        const baseNote = newTaskMentionNote.trim();
+        const missingTagNames = mentionedNames.filter(
+          (name) => !baseNote.toLowerCase().includes(`@${name.toLowerCase()}`),
+        );
+        const tagPrefix = missingTagNames.map((name) => `@${name}`).join(" ");
+        const content = [tagPrefix, baseNote].filter(Boolean).join(" ").trim() || "Mentioned on task creation";
+
+        await fetch(`${API_URL}/tasks/${created.id}/comments`, {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            content,
+            mentionedUserIds: newTaskMentionIds,
+          }),
+        }).catch(() => {});
+      }
+
+      const assignedTeam = newTaskTeamId
+        ? workspaceTeams.find((t) => String(t.id) === newTaskTeamId)
+        : undefined;
+      const assignedMember = newTaskAssigneeId
+        ? workspaceMembers.find((m) => String(m.id) === newTaskAssigneeId)
+        : undefined;
+
+      const formatted: ChatTask = {
         id: created.id,
         title: created.title,
         status: created.status || 'todo',
         priority: newTaskPriority,
         color: newTaskPriority === 'High' ? 'text-rose-600' : newTaskPriority === 'Medium' ? 'text-amber-500' : 'text-emerald-500',
         dueDate: created.dueDate ?? null,
+        teamId: assignedTeam?.id ?? created.teamId ?? null,
+        teamName: assignedTeam?.name ?? created.teamName ?? null,
+        assigneeName: assignedMember?.name ?? created.assigneeName ?? null,
       };
       setInfo((prev) => prev ? { ...prev, tasks: [...prev.tasks, formatted] } : prev);
-      setNewTaskTitle("");
-      setIsAddTaskOpen(false);
+      resetAddTaskModal();
     } catch (e) {
       console.error(e);
       toast.error("The task could not be created");
@@ -1859,7 +1965,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                     Channel Tasks
                   </h2>
                   <p className="text-xs text-gray-500 mt-0.5">
-                    Shared tasks and action items for this channel
+                    Shared tasks and action items for this channel — click a task to assign teams or @mention teammates
                   </p>
                 </div>
                 {canCreateTasks && (
@@ -1876,8 +1982,15 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                 <div className="bg-white border border-gray-200/80 rounded-2xl shadow-2xs overflow-hidden">
                   <div className="divide-y divide-gray-100">
                     {info.tasks.map((t) => (
-                      <div key={t.id} className="flex items-center p-4 hover:bg-gray-50/80 transition-colors group overflow-hidden">
-                        <div className={`flex items-center justify-center shrink-0 transition-all duration-300 ease-out ${t.status === 'done' ? 'w-5 mr-4 opacity-100 translate-x-0' : 'w-0 mr-0 opacity-0 -translate-x-5 group-hover:w-5 group-hover:mr-4 group-hover:opacity-100 group-hover:translate-x-0'}`}>
+                      <div
+                        key={t.id}
+                        onClick={() => setOpenTaskDetailId(t.id)}
+                        className="flex items-center p-4 hover:bg-gray-50/80 transition-colors group overflow-hidden cursor-pointer"
+                      >
+                        <div
+                          onClick={(e) => e.stopPropagation()}
+                          className={`flex items-center justify-center shrink-0 transition-all duration-300 ease-out ${t.status === 'done' ? 'w-5 mr-4 opacity-100 translate-x-0' : 'w-0 mr-0 opacity-0 -translate-x-5 group-hover:w-5 group-hover:mr-4 group-hover:opacity-100 group-hover:translate-x-0'}`}
+                        >
                           <input
                             type="checkbox"
                             checked={t.status === 'done'}
@@ -1911,7 +2024,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                           />
                         </div>
                         <div className="min-w-0 flex-1 pl-1">
-                          <div className="flex items-center gap-2 mb-1">
+                          <div className="flex items-center gap-2 flex-wrap mb-1">
                             <span className={`text-[15px] font-bold truncate ${t.status === 'done' ? 'text-gray-400 line-through' : 'text-gray-900'}`}>
                               {t.title}
                             </span>
@@ -1920,12 +2033,25 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                                 {t.priority}
                               </span>
                             )}
+                            {t.teamName && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700">
+                                <Users size={10} />
+                                {t.teamName}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-3 text-[12px] font-medium text-gray-500">
                             {t.dueDate ? <span>Due {formatDueDate(t.dueDate)}</span> : <span>No due date</span>}
+                            {t.assigneeName && <span>Assigned to {t.assigneeName}</span>}
                           </div>
                         </div>
-                        <div className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <div onClick={(e) => e.stopPropagation()} className="flex items-center gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <button
+                            onClick={() => setOpenTaskDetailId(t.id)}
+                            className="px-2 py-1 text-[11px] font-bold text-indigo-600 hover:bg-indigo-50 rounded-lg transition-colors"
+                          >
+                            Details / @Mention
+                          </button>
                           {canManageTasks && (
                             <>
                               <button
@@ -2258,14 +2384,14 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
       {/* Add Task Modal */}
       {isAddTaskOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150">
             <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
               <h3 className="text-[16px] font-black text-gray-900">Add Channel Task</h3>
-              <button onClick={() => setIsAddTaskOpen(false)} className="text-gray-400 hover:text-gray-700 transition-colors">
+              <button onClick={resetAddTaskModal} className="text-gray-400 hover:text-gray-700 transition-colors">
                 <X size={18} strokeWidth={2.5} />
               </button>
             </div>
-            <div className="p-5 space-y-4">
+            <div className="p-5 space-y-4 max-h-[75vh] overflow-y-auto">
               <div>
                 <label className="block text-[12px] font-bold text-gray-700 mb-1.5">Task Title</label>
                 <input
@@ -2306,10 +2432,122 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   ))}
                 </div>
               </div>
+
+              <div className={`grid gap-3 ${isManagerOrAdmin ? "grid-cols-2" : "grid-cols-1"}`}>
+                {isManagerOrAdmin && (
+                  <div>
+                    <label className="flex items-center gap-1.5 text-[12px] font-bold text-gray-700 mb-1.5">
+                      <Users size={13} className="text-indigo-600" />
+                      Assign to Team
+                    </label>
+                    <select
+                      value={newTaskTeamId}
+                      onChange={(e) => setNewTaskTeamId(e.target.value)}
+                      className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-[13px] font-medium text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                    >
+                      <option value="">No specific team</option>
+                      {workspaceTeams.map((t) => (
+                        <option key={t.id} value={String(t.id)}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-[12px] font-bold text-gray-700 mb-1.5">Assignee</label>
+                  <select
+                    value={newTaskAssigneeId}
+                    onChange={(e) => setNewTaskAssigneeId(e.target.value)}
+                    className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-[13px] font-medium text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                  >
+                    <option value="">Unassigned</option>
+                    {assignableMembers.map((m) => (
+                      <option key={m.id} value={String(m.id)}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="flex items-center gap-1.5 text-[12px] font-bold text-gray-700">
+                    <AtSign size={13} className="text-indigo-600" />
+                    Mention Teammates
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setMentionPickerOpen((prev) => !prev)}
+                    className="text-[11px] font-bold text-indigo-600 hover:text-indigo-700"
+                  >
+                    {mentionPickerOpen ? "Done" : "+ Select people"}
+                  </button>
+                </div>
+
+                {newTaskMentionIds.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mb-2">
+                    {newTaskMentionIds.map((id) => {
+                      const member = workspaceMembers.find((m) => m.id === id);
+                      if (!member) return null;
+                      return (
+                        <span
+                          key={id}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-[11px] font-bold"
+                        >
+                          @{member.name}
+                          <button
+                            type="button"
+                            onClick={() => setNewTaskMentionIds((prev) => prev.filter((item) => item !== id))}
+                            className="hover:text-indigo-900"
+                          >
+                            <X size={11} />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {mentionPickerOpen && (
+                  <div className="mb-2 max-h-32 overflow-y-auto border border-gray-200 rounded-xl bg-gray-50 p-1.5 space-y-0.5">
+                    {workspaceMembers.map((m) => {
+                      const selected = newTaskMentionIds.includes(m.id);
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          onClick={() =>
+                            setNewTaskMentionIds((prev) =>
+                              selected ? prev.filter((id) => id !== m.id) : [...prev, m.id],
+                            )
+                          }
+                          className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-left text-[12px] font-semibold transition ${
+                            selected ? "bg-indigo-100 text-indigo-800" : "hover:bg-white text-gray-700"
+                          }`}
+                        >
+                          <span className="truncate">{m.name}</span>
+                          {selected && <Check size={13} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <input
+                  type="text"
+                  placeholder="Optional note for mentioned teammates..."
+                  value={newTaskMentionNote}
+                  onChange={(e) => setNewTaskMentionNote(e.target.value)}
+                  className="w-full bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 text-[12px] text-gray-800 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500"
+                />
+              </div>
             </div>
             <div className="px-5 py-4 bg-gray-50 flex justify-end gap-2 border-t border-gray-100">
               <button
-                onClick={() => setIsAddTaskOpen(false)}
+                onClick={resetAddTaskModal}
                 className="px-4 py-2 rounded-xl text-[13px] font-bold text-gray-600 hover:bg-gray-100 transition-colors"
               >
                 Cancel
@@ -2391,6 +2629,23 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
           onClose={handleCloseCall}
         />
       )}
+
+      <CardDetailModal
+        taskId={openTaskDetailId}
+        isOpen={openTaskDetailId !== null}
+        onClose={() => setOpenTaskDetailId(null)}
+        onTaskUpdated={() => {
+          fetch(`${API_URL}/chat/info/${encodeURIComponent(channelId)}`, {
+            headers: getAuthHeaders(),
+          })
+            .then((res) => (res.ok ? res.json() : null))
+            .then((data) => {
+              if (data) setInfo(data);
+            })
+            .catch(() => {});
+        }}
+        workspaceMembers={workspaceMembers}
+      />
     </div>
   );
 }

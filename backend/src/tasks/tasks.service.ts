@@ -34,6 +34,8 @@ const taskColumns = {
   order: schema.tasks.order,
   assigneeId: schema.tasks.assigneeId,
   creatorId: schema.tasks.creatorId,
+  teamId: schema.tasks.teamId,
+  teamName: schema.teams.name,
   channelId: schema.tasks.channelId,
   estimatedHours: schema.tasks.estimatedHours,
   storyPoints: schema.tasks.storyPoints,
@@ -128,7 +130,54 @@ export class TasksService {
     );
     const isAssignee = task.assigneeId === userId;
     const isCreator = task.creatorId === userId;
+    let isTeamMember = false;
+    let isMentioned = false;
     if (!hasPermission(access, 'tasks:read_all') && !isAssignee && !isCreator) {
+      if (task.teamId) {
+        const [teamAccess] = await this.dbService.db
+          .select({ id: schema.teams.id })
+          .from(schema.teams)
+          .leftJoin(
+            schema.teamMembers,
+            and(
+              eq(schema.teamMembers.teamId, schema.teams.id),
+              eq(schema.teamMembers.userId, userId),
+            ),
+          )
+          .where(
+            and(
+              eq(schema.teams.id, task.teamId),
+              or(
+                eq(schema.teams.leadId, userId),
+                eq(schema.teams.managerId, userId),
+                eq(schema.teamMembers.userId, userId),
+              ),
+            ),
+          )
+          .limit(1);
+        isTeamMember = Boolean(teamAccess);
+      }
+      if (!isTeamMember) {
+        const [mentionRow] = await this.dbService.db
+          .select({ id: schema.taskMentions.id })
+          .from(schema.taskMentions)
+          .where(
+            and(
+              eq(schema.taskMentions.taskId, taskId),
+              eq(schema.taskMentions.userId, userId),
+            ),
+          )
+          .limit(1);
+        isMentioned = Boolean(mentionRow);
+      }
+    }
+    if (
+      !hasPermission(access, 'tasks:read_all') &&
+      !isAssignee &&
+      !isCreator &&
+      !isTeamMember &&
+      !isMentioned
+    ) {
       throw new NotFoundException(`Task with ID ${taskId} not found`);
     }
     const canEdit =
@@ -257,6 +306,11 @@ export class TasksService {
         'Only managers or admins can mark a task as a common task',
       );
     }
+    if (dto.teamId && !this.isManagerOrAdminRole(access)) {
+      throw new ForbiddenException(
+        'Only managers or admins can assign tasks to a team',
+      );
+    }
     await this.assertTeamLeadCanAssign(access, userId, assigneeId);
     await this.workspacesService.assertReferencesInWorkspace(workspaceId, {
       projectId: dto.projectId,
@@ -265,6 +319,7 @@ export class TasksService {
       boardListId: dto.boardListId,
       channelId: dto.channelId,
       assigneeId,
+      teamId: dto.teamId,
     });
 
     const status = dto.status || 'todo';
@@ -290,6 +345,7 @@ export class TasksService {
           coverColor: dto.coverColor || null,
           dueDate: toDueDate(dto.dueDate),
           assigneeId,
+          teamId: dto.teamId ?? null,
           creatorId: userId,
           completedAt: isDoneStatus(status) ? new Date() : null,
         })
@@ -308,9 +364,26 @@ export class TasksService {
     if (assigneeId && assigneeId !== userId) {
       await this.notifyAssignee(assigneeId, userId, newTask.title, workspaceId);
     }
+    if (newTask.teamId) {
+      await this.notifyTeamAssignment(
+        newTask.teamId,
+        userId,
+        newTask.title,
+        workspaceId,
+        assigneeId,
+      );
+    }
 
     this.announceChange(workspaceId, 'created', newTask);
     return newTask;
+  }
+
+  private async getActorName(actorId: number): Promise<string> {
+    const [actor] = await this.dbService.db
+      .select({ name: schema.users.name })
+      .from(schema.users)
+      .where(eq(schema.users.id, actorId));
+    return actor?.name || 'Someone';
   }
 
   private async notifyAssignee(
@@ -319,16 +392,51 @@ export class TasksService {
     title: string,
     workspaceId: number,
   ) {
-    const [actor] = await this.dbService.db
-      .select({ name: schema.users.name })
-      .from(schema.users)
-      .where(eq(schema.users.id, actorId));
+    const actorName = await this.getActorName(actorId);
     await this.notificationsService.createNotification(
       assigneeId,
-      `${actor?.name || 'Someone'} assigned you a task: "${title}"`,
-      'Task',
+      `${actorName} assigned you a task: "${title}"`,
+      'task',
       workspaceId,
     );
+  }
+
+  private async notifyTeamAssignment(
+    teamId: number,
+    actorId: number,
+    title: string,
+    workspaceId: number,
+    alreadyNotifiedAssigneeId?: number | null,
+  ) {
+    const [team] = await this.dbService.db
+      .select({ name: schema.teams.name, leadId: schema.teams.leadId })
+      .from(schema.teams)
+      .where(eq(schema.teams.id, teamId))
+      .limit(1);
+    if (!team) return;
+
+    const members = await this.dbService.db
+      .select({ userId: schema.teamMembers.userId })
+      .from(schema.teamMembers)
+      .where(eq(schema.teamMembers.teamId, teamId));
+
+    const recipientIds = new Set<number>(members.map((m) => m.userId));
+    if (team.leadId) recipientIds.add(team.leadId);
+    recipientIds.delete(actorId);
+    if (alreadyNotifiedAssigneeId) {
+      recipientIds.delete(alreadyNotifiedAssigneeId);
+    }
+    if (recipientIds.size === 0) return;
+
+    const actorName = await this.getActorName(actorId);
+    for (const recipientId of recipientIds) {
+      await this.notificationsService.createNotification(
+        recipientId,
+        `${actorName} assigned task "${title}" to team "${team.name}"`,
+        'task',
+        workspaceId,
+      );
+    }
   }
 
   async findAll(
@@ -342,10 +450,55 @@ export class TasksService {
       Math.max(filters.limit ?? MAX_TASK_PAGE, 1),
       MAX_TASK_PAGE,
     );
+
+    let myTeamIds: number[] = [];
+    let mentionedTaskIds: number[] = [];
+    if (onlyOwn && !filters.assignedOnly) {
+      const [ledOrManaged, memberTeams, mentionedRows] = await Promise.all([
+        this.dbService.db
+          .select({ id: schema.teams.id })
+          .from(schema.teams)
+          .where(
+            and(
+              eq(schema.teams.workspaceId, access.id),
+              or(
+                eq(schema.teams.leadId, userId),
+                eq(schema.teams.managerId, userId),
+              ),
+            ),
+          ),
+        this.dbService.db
+          .select({ teamId: schema.teamMembers.teamId })
+          .from(schema.teamMembers)
+          .innerJoin(
+            schema.teams,
+            eq(schema.teamMembers.teamId, schema.teams.id),
+          )
+          .where(
+            and(
+              eq(schema.teams.workspaceId, access.id),
+              eq(schema.teamMembers.userId, userId),
+            ),
+          ),
+        this.dbService.db
+          .select({ taskId: schema.taskMentions.taskId })
+          .from(schema.taskMentions)
+          .where(eq(schema.taskMentions.userId, userId)),
+      ]);
+      myTeamIds = Array.from(
+        new Set([
+          ...ledOrManaged.map((t) => t.id),
+          ...memberTeams.map((t) => t.teamId),
+        ]),
+      );
+      mentionedTaskIds = mentionedRows.map((r) => r.taskId);
+    }
+
     return this.dbService.db
       .select(taskListColumns)
       .from(schema.tasks)
       .leftJoin(schema.users, eq(schema.tasks.assigneeId, schema.users.id))
+      .leftJoin(schema.teams, eq(schema.tasks.teamId, schema.teams.id))
       .where(
         and(
           eq(schema.tasks.workspaceId, access.id),
@@ -355,6 +508,12 @@ export class TasksService {
               : or(
                   eq(schema.tasks.assigneeId, userId),
                   eq(schema.tasks.creatorId, userId),
+                  ...(myTeamIds.length > 0
+                    ? [inArray(schema.tasks.teamId, myTeamIds)]
+                    : []),
+                  ...(mentionedTaskIds.length > 0
+                    ? [inArray(schema.tasks.id, mentionedTaskIds)]
+                    : []),
                 )
             : undefined,
           filters.sprintId !== undefined
@@ -388,6 +547,7 @@ export class TasksService {
       .select({ ...taskColumns, assigneeEmail: schema.users.email })
       .from(schema.tasks)
       .leftJoin(schema.users, eq(schema.tasks.assigneeId, schema.users.id))
+      .leftJoin(schema.teams, eq(schema.tasks.teamId, schema.teams.id))
       .where(eq(schema.tasks.id, id));
 
     return task || null;
@@ -487,6 +647,15 @@ export class TasksService {
       );
     }
     if (
+      dto.teamId !== undefined &&
+      dto.teamId !== existing.teamId &&
+      !this.isManagerOrAdminRole(access)
+    ) {
+      throw new ForbiddenException(
+        'Only managers or admins can assign tasks to a team',
+      );
+    }
+    if (
       dto.assigneeId !== undefined &&
       dto.assigneeId !== existing.assigneeId
     ) {
@@ -505,14 +674,15 @@ export class TasksService {
       boardListId: dto.boardListId,
       channelId: dto.channelId,
       assigneeId: dto.assigneeId,
+      teamId: dto.teamId,
     });
 
     if (dto.order === null || dto.issueType === null) {
       throw new BadRequestException('Order and issue type cannot be null');
     }
 
-    const { updated, previousAssigneeId } = await this.dbService.db.transaction(
-      async (tx) => {
+    const { updated, previousAssigneeId, previousTeamId } =
+      await this.dbService.db.transaction(async (tx) => {
         const [current] = await tx
           .select()
           .from(schema.tasks)
@@ -635,6 +805,7 @@ export class TasksService {
           updateData.dueDate = toDueDate(dto.dueDate);
         if (dto.assigneeId !== undefined)
           updateData.assigneeId = dto.assigneeId;
+        if (dto.teamId !== undefined) updateData.teamId = dto.teamId || null;
 
         const [updated] = await tx
           .update(schema.tasks)
@@ -661,13 +832,21 @@ export class TasksService {
             details: { from: current.assigneeId, to: dto.assigneeId },
           });
         }
+        if (dto.teamId !== undefined && dto.teamId !== current.teamId) {
+          await tx.insert(schema.taskActivities).values({
+            taskId: id,
+            userId,
+            action: 'team_assigned',
+            details: { from: current.teamId, to: dto.teamId },
+          });
+        }
 
         return {
           updated,
           previousAssigneeId: current.assigneeId,
+          previousTeamId: current.teamId,
         };
-      },
-    );
+      });
 
     this.announceChange(
       workspaceId,
@@ -687,6 +866,15 @@ export class TasksService {
         userId,
         updated.title,
         workspaceId,
+      );
+    }
+    if (previousTeamId !== updated.teamId && updated.teamId) {
+      await this.notifyTeamAssignment(
+        updated.teamId,
+        userId,
+        updated.title,
+        workspaceId,
+        previousAssigneeId !== updated.assigneeId ? updated.assigneeId : null,
       );
     }
 
@@ -844,9 +1032,14 @@ export class TasksService {
 
   // --- Comment Management ---
 
-  /** Anyone who can see a task can comment on it. */
-  async addComment(taskId: number, userId: number, content: string) {
-    await this.getTaskAccess(taskId, userId);
+  /** Anyone who can see a task can comment on it and @mention workspace teammates. */
+  async addComment(
+    taskId: number,
+    userId: number,
+    content: string,
+    mentionedUserIds?: number[],
+  ) {
+    const { task, access } = await this.getTaskAccess(taskId, userId);
 
     const [comment] = await this.dbService.db
       .insert(schema.taskComments)
@@ -857,21 +1050,103 @@ export class TasksService {
       })
       .returning();
 
+    const workspaceMembers = await this.dbService.db
+      .select({
+        id: schema.users.id,
+        name: schema.users.name,
+        email: schema.users.email,
+      })
+      .from(schema.workspaceMembers)
+      .innerJoin(
+        schema.users,
+        eq(schema.workspaceMembers.userId, schema.users.id),
+      )
+      .where(
+        and(
+          eq(schema.workspaceMembers.workspaceId, access.id),
+          eq(schema.workspaceMembers.status, 'active'),
+        ),
+      );
+
+    const validMemberMap = new Map(workspaceMembers.map((m) => [m.id, m]));
+    const resolvedMentionIds = new Set<number>();
+    for (const id of mentionedUserIds ?? []) {
+      if (id !== userId && validMemberMap.has(id)) {
+        resolvedMentionIds.add(id);
+      }
+    }
+
+    const lowerContent = content.toLowerCase();
+    for (const m of workspaceMembers) {
+      if (m.id === userId) continue;
+      const nameToken = `@${m.name.trim().toLowerCase()}`;
+      const emailToken = `@${m.email.trim().toLowerCase()}`;
+      if (
+        (m.name.trim() && lowerContent.includes(nameToken)) ||
+        (m.email.trim() && lowerContent.includes(emailToken))
+      ) {
+        resolvedMentionIds.add(m.id);
+      }
+    }
+
+    if (resolvedMentionIds.size > 0) {
+      await this.dbService.db
+        .insert(schema.taskMentions)
+        .values(
+          Array.from(resolvedMentionIds).map((mentionedId) => ({
+            taskId,
+            userId: mentionedId,
+          })),
+        )
+        .onConflictDoNothing();
+    }
+
     await this.dbService.db.insert(schema.taskActivities).values({
       taskId,
       userId,
       action: 'commented',
-      details: { commentId: comment.id },
+      details: {
+        commentId: comment.id,
+        mentionedUserIds: Array.from(resolvedMentionIds),
+      },
     });
 
     const [user] = await this.dbService.db
       .select({ name: schema.users.name, avatar: schema.users.avatar })
       .from(schema.users)
       .where(eq(schema.users.id, userId));
+    const actorName = user?.name || 'Teammate';
+    const snippet = content.trim().slice(0, 80);
+
+    for (const mentionedId of resolvedMentionIds) {
+      await this.notificationsService.createNotification(
+        mentionedId,
+        `${actorName} mentioned you in task "${task.title}": "${snippet}"`,
+        'task_mention',
+        access.id,
+      );
+    }
+
+    const commentWatcherIds = new Set<number>();
+    if (task.assigneeId && task.assigneeId !== userId) {
+      commentWatcherIds.add(task.assigneeId);
+    }
+    if (task.creatorId && task.creatorId !== userId) {
+      commentWatcherIds.add(task.creatorId);
+    }
+    for (const watcherId of commentWatcherIds) {
+      if (resolvedMentionIds.has(watcherId)) continue;
+      await this.notificationsService.createNotification(
+        watcherId,
+        `${actorName} commented on task "${task.title}": "${snippet}"`,
+        'task',
+        access.id,
+      );
+    }
 
     return {
       ...comment,
-      userName: user?.name || 'Teammate',
+      userName: actorName,
       userAvatar: user?.avatar || null,
     };
   }

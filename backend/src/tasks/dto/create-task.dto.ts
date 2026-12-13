@@ -1,5 +1,7 @@
 import { Transform } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsString,
   IsOptional,
@@ -70,6 +72,12 @@ export class CreateTaskDto {
   @IsInt()
   @IsOptional()
   assigneeId?: number | null;
+
+  // null clears the team
+  @ValidateIf((_, value) => value !== null)
+  @IsInt()
+  @IsOptional()
+  teamId?: number | null;
 
   @IsInt()
   @IsOptional()
@@ -152,4 +160,10 @@ export class TaskCommentDto {
   @IsNotEmpty()
   @MaxLength(5000)
   content: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(50)
+  @IsInt({ each: true })
+  mentionedUserIds?: number[];
 }

@@ -31,6 +31,8 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
   const [newTitle, setNewTitle] = useState("");
   const [newDescription, setNewDescription] = useState("");
   const [newPriority, setNewPriority] = useState("medium");
+  const [newTeamId, setNewTeamId] = useState<number | "">("");
+  const [workspaceTeams, setWorkspaceTeams] = useState<{ id: number; name: string }[]>([]);
   const [newIsCommon, setNewIsCommon] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [openTaskId, setOpenTaskId] = useState<number | null>(null);
@@ -42,11 +44,26 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
   useEffect(() => {
     if (!isAddModalOpen) return;
     addTaskTitleRef.current?.focus();
+    if (isManagerOrAdmin && currentWorkspace?.id) {
+      fetch(`${API_URL}/teams`, { headers: getAuthHeaders() })
+        .then((res) => (res.ok ? res.json() : []))
+        .then((data) => {
+          if (Array.isArray(data)) {
+            setWorkspaceTeams(
+              data.filter(
+                (t): t is { id: number; name: string } =>
+                  Boolean(t && typeof t === "object" && "id" in t && "name" in t),
+              ),
+            );
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       if (addTaskOpenerRef.current?.isConnected) addTaskOpenerRef.current.focus();
       addTaskOpenerRef.current = null;
     };
-  }, [isAddModalOpen]);
+  }, [isAddModalOpen, isManagerOrAdmin, currentWorkspace?.id]);
 
   const handleAddTaskDialogKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (event.key === "Escape" && !submitting) {
@@ -85,6 +102,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
           description: newDescription.trim() || undefined,
           status: targetStatus,
           priority: newPriority,
+          teamId: isManagerOrAdmin && newTeamId ? Number(newTeamId) : undefined,
           isCommon: isManagerOrAdmin ? newIsCommon : undefined,
           projectId: projectId ? parseInt(projectId, 10) : undefined,
         }),
@@ -95,6 +113,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
       }
       setNewTitle("");
       setNewDescription("");
+      setNewTeamId("");
       setNewIsCommon(false);
       setIsAddModalOpen(false);
       reload();
@@ -358,7 +377,27 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
               </div>
 
               {isManagerOrAdmin && (
-                <label className="flex items-start gap-2.5 cursor-pointer select-none rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2.5">
+                <>
+                  <div>
+                    <label htmlFor="project-task-team" className="block text-xs font-bold text-gray-700 uppercase tracking-wider mb-1">
+                      Assign to Team (Optional)
+                    </label>
+                    <select
+                      id="project-task-team"
+                      value={newTeamId}
+                      onChange={(e) => setNewTeamId(e.target.value ? Number(e.target.value) : "")}
+                      className="w-full rounded-xl border border-gray-200 bg-white px-3 py-2 text-sm text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all"
+                    >
+                      <option value="">No team assigned</option>
+                      {workspaceTeams.map((t) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer select-none rounded-xl border border-gray-200 bg-gray-50/70 px-3 py-2.5">
                   <input
                     type="checkbox"
                     checked={newIsCommon}
@@ -374,6 +413,7 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                     </span>
                   </div>
                 </label>
+                </>
               )}
 
               <div className="pt-2 flex justify-end gap-2.5">

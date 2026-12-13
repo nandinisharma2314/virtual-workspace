@@ -12,8 +12,11 @@ import {
   X,
   Trash2,
   CheckSquare,
+  Users,
+  AtSign,
+  Check,
 } from "lucide-react";
-import { API_URL, getAuthHeaders, readApiError } from "@/lib/apis";
+import { API_URL, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { toast, confirmDialog } from "@/lib/toast";
 import { useDashboardRoadmap } from "@/lib/useDashboardRoadmap";
@@ -51,6 +54,10 @@ export default function RoadmapBoard({
   const { currentWorkspace, can } = useWorkspace();
   // Without a real board (e.g. the dashboard's roadmap preview) the board is read-only.
   const isInteractive = Boolean(board?.id);
+  const roleLower = (currentWorkspace?.currentMember?.roleName ?? "").toLowerCase();
+  const isManagerOrAdmin = Boolean(currentWorkspace?.isOwner) || roleLower === "admin" || roleLower === "manager";
+  const isTeamLead = !isManagerOrAdmin && (roleLower === "team lead" || roleLower === "team_lead" || roleLower === "supervisor");
+  const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
   const canEditBoard = isInteractive && can("boards:edit");
   const canCreateTask = isInteractive && can("tasks:create");
   const canMoveCards = isInteractive && (can("boards:edit") || can("tasks:edit_all") || can("tasks:edit_assigned"));
@@ -74,6 +81,10 @@ export default function RoadmapBoard({
   // New task creation inside column
   const [addingTaskColId, setAddingTaskColId] = useState<number | null>(null);
   const [newTaskTitle, setNewTaskTitle] = useState("");
+  const [newTaskTeamId, setNewTaskTeamId] = useState("");
+  const [newTaskAssigneeId, setNewTaskAssigneeId] = useState("");
+  const [newTaskMentionIds, setNewTaskMentionIds] = useState<number[]>([]);
+  const [cardMentionOpen, setCardMentionOpen] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   // Card detail modal
@@ -83,8 +94,9 @@ export default function RoadmapBoard({
   // Drag and drop state
   const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
 
-  // Workspace members for assignee dropdown
+  // Workspace members & teams for assignment / mentions
   const [workspaceMembers, setWorkspaceMembers] = useState<{ id: number; name: string; email: string; avatar?: string | null }[]>([]);
+  const [workspaceTeams, setWorkspaceTeams] = useState<{ id: number; name: string; leadId?: number | null; members?: { userId?: number }[] }[]>([]);
 
   useEffect(() => {
     const wsId = currentWorkspace?.id;
@@ -104,8 +116,35 @@ export default function RoadmapBoard({
           }
         })
         .catch(console.error);
+
+      fetch(`${API_URL}/teams`, {
+        headers: getAuthHeaders(),
+      })
+        .then((res) => (res.ok ? res.json() : []))
+        .then((data) => {
+          if (Array.isArray(data)) {
+            setWorkspaceTeams(data);
+          }
+        })
+        .catch(console.error);
     }
   }, [currentWorkspace?.id, isInteractive]);
+
+  const assignableMembers = (() => {
+    if (!isTeamLead || !currentUserId) return workspaceMembers;
+    const myId = String(currentUserId);
+    const ledTeams = workspaceTeams.filter((t) => String(t.leadId ?? "") === myId);
+    if (ledTeams.length === 0) {
+      return workspaceMembers.filter((m) => String(m.id) === myId);
+    }
+    const allowedIds = new Set<string>([myId]);
+    for (const t of ledTeams) {
+      for (const m of t.members ?? []) {
+        if (m.userId) allowedIds.add(String(m.userId));
+      }
+    }
+    return workspaceMembers.filter((m) => allowedIds.has(String(m.id)));
+  })();
 
   const switchingWorkspace = Boolean(roadmapWorkspaceId && currentWorkspace && String(currentWorkspace.id) !== roadmapWorkspaceId);
   const paging = useDashboardRoadmap(switchingWorkspace ? undefined : roadmap, roadmapWorkspaceId, filterQuery);
@@ -187,9 +226,18 @@ export default function RoadmapBoard({
     });
   };
 
+  const resetNewCardForm = () => {
+    setAddingTaskColId(null);
+    setNewTaskTitle("");
+    setNewTaskTeamId("");
+    setNewTaskAssigneeId("");
+    setNewTaskMentionIds([]);
+    setCardMentionOpen(false);
+  };
+
   const handleCreateTask = async (list: BoardList) => {
     if (!newTaskTitle.trim() || !board?.id) {
-      setAddingTaskColId(null);
+      resetNewCardForm();
       return;
     }
 
@@ -203,14 +251,33 @@ export default function RoadmapBoard({
           status: statusForListTitle(list.title),
           boardId: board.id,
           boardListId: list.id,
+          ...(newTaskAssigneeId ? { assigneeId: Number(newTaskAssigneeId) } : {}),
+          ...(isManagerOrAdmin && newTaskTeamId ? { teamId: Number(newTaskTeamId) } : {}),
         }),
       });
       if (!res.ok) {
         toast.error(await readApiError(res, "The card could not be created"));
         return;
       }
-      setNewTaskTitle("");
-      setAddingTaskColId(null);
+      const created = await res.json();
+      if (newTaskMentionIds.length > 0 && created?.id) {
+        const mentionedNames = newTaskMentionIds
+          .map((id) => workspaceMembers.find((m) => m.id === id)?.name)
+          .filter((name): name is string => Boolean(name));
+        const content =
+          mentionedNames.length > 0
+            ? `${mentionedNames.map((n) => `@${n}`).join(" ")} — mentioned on this task.`
+            : "Mentioned on task creation.";
+        await fetch(`${API_URL}/tasks/${created.id}/comments`, {
+          method: "POST",
+          headers: getAuthHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            content,
+            mentionedUserIds: newTaskMentionIds,
+          }),
+        }).catch(() => {});
+      }
+      resetNewCardForm();
       onBoardUpdated?.();
     } catch (e) {
       console.error(e);
@@ -331,9 +398,8 @@ export default function RoadmapBoard({
                   aria-pressed={isActive}
                   aria-label={t.label}
                   onClick={() => setTab(t.key)}
-                  className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs font-semibold transition-all focus-visible:outline-2 focus-visible:outline-indigo-600 sm:gap-1.5 sm:px-2.5 ${
-                    isActive ? "bg-white text-gray-900 shadow-xs" : "text-gray-700 hover:text-gray-900"
-                  }`}
+                  className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs font-semibold transition-all focus-visible:outline-2 focus-visible:outline-indigo-600 sm:gap-1.5 sm:px-2.5 ${isActive ? "bg-white text-gray-900 shadow-xs" : "text-gray-700 hover:text-gray-900"
+                    }`}
                 >
                   <Icon size={13} />
                   <span className="hidden sm:inline">{t.label}</span>
@@ -516,15 +582,14 @@ export default function RoadmapBoard({
                       {/* Header tags: Issue Type & Story Points */}
                       <div className="flex items-center justify-between gap-1">
                         <span
-                          className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded ${
-                            task.issueType === "bug"
-                              ? "bg-rose-100 text-rose-700"
-                              : task.issueType === "story"
+                          className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded ${task.issueType === "bug"
+                            ? "bg-rose-100 text-rose-700"
+                            : task.issueType === "story"
                               ? "bg-emerald-100 text-emerald-700"
                               : task.issueType === "epic"
-                              ? "bg-purple-100 text-purple-700"
-                              : "bg-blue-100 text-blue-700"
-                          }`}
+                                ? "bg-purple-100 text-purple-700"
+                                : "bg-blue-100 text-blue-700"
+                            }`}
                         >
                           {task.issueType || "task"}
                         </span>
@@ -540,6 +605,15 @@ export default function RoadmapBoard({
                       <p className="text-xs font-bold text-gray-800 leading-snug break-words line-clamp-3 group-hover:text-indigo-600 transition-colors" title={task.title}>
                         {task.title}
                       </p>
+
+                      {task.teamName && (
+                        <div className="flex flex-wrap gap-1">
+                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold">
+                            <Users size={10} />
+                            {task.teamName}
+                          </span>
+                        </div>
+                      )}
 
                       {/* Card Footer: Checklists, Comments, Assignee */}
                       <div className="flex items-center justify-between pt-1 border-t border-gray-50 text-[11px] text-gray-400">
@@ -589,20 +663,116 @@ export default function RoadmapBoard({
                         void handleCreateTask(list);
                       }
                       if (e.key === "Escape") {
-                        setAddingTaskColId(null);
-                        setNewTaskTitle("");
+                        resetNewCardForm();
                       }
                     }}
                     className="w-full text-xs font-semibold px-2 py-1 outline-none text-gray-800"
                   />
+
+                  <div className="space-y-1.5 px-1">
+                    {isManagerOrAdmin && (
+                      <select
+                        aria-label={`Assign team for card in ${list.title}`}
+                        value={newTaskTeamId}
+                        onChange={(e) => setNewTaskTeamId(e.target.value)}
+                        className="w-full text-[11px] font-semibold bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-gray-700 outline-none focus:border-indigo-400"
+                      >
+                        <option value="">Assign to Team (optional)</option>
+                        {workspaceTeams.map((t) => (
+                          <option key={t.id} value={String(t.id)}>
+                            {t.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    <select
+                      aria-label={`Assign person for card in ${list.title}`}
+                      value={newTaskAssigneeId}
+                      onChange={(e) => setNewTaskAssigneeId(e.target.value)}
+                      className="w-full text-[11px] font-semibold bg-gray-50 border border-gray-200 rounded-lg px-2 py-1 text-gray-700 outline-none focus:border-indigo-400"
+                    >
+                      <option value="">Assignee (optional)</option>
+                      {assignableMembers.map((m) => (
+                        <option key={m.id} value={String(m.id)}>
+                          {m.name}
+                        </option>
+                      ))}
+                    </select>
+
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => setCardMentionOpen((prev) => !prev)}
+                        className="w-full flex items-center justify-between text-[11px] font-semibold bg-gray-50 hover:bg-indigo-50/50 border border-gray-200 rounded-lg px-2 py-1 text-gray-700 transition"
+                      >
+                        <span className="flex items-center gap-1 truncate">
+                          <AtSign size={11} className="text-indigo-600 shrink-0" />
+                          {newTaskMentionIds.length > 0
+                            ? `${newTaskMentionIds.length} mentioned`
+                            : "Mention teammates (@)"}
+                        </span>
+                        <span className="text-[10px] text-indigo-600 font-bold">
+                          {cardMentionOpen ? "Hide" : "Pick"}
+                        </span>
+                      </button>
+
+                      {newTaskMentionIds.length > 0 && (
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {newTaskMentionIds.map((id) => {
+                            const member = workspaceMembers.find((m) => m.id === id);
+                            if (!member) return null;
+                            return (
+                              <span
+                                key={id}
+                                className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-700 text-[10px] font-bold"
+                              >
+                                @{member.name}
+                                <button
+                                  type="button"
+                                  onClick={() => setNewTaskMentionIds((prev) => prev.filter((item) => item !== id))}
+                                  className="hover:text-indigo-900"
+                                >
+                                  <X size={10} />
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      {cardMentionOpen && (
+                        <div className="mt-1 max-h-28 overflow-y-auto border border-gray-200 rounded-lg bg-white p-1 space-y-0.5">
+                          {workspaceMembers.map((m) => {
+                            const selected = newTaskMentionIds.includes(m.id);
+                            return (
+                              <button
+                                key={m.id}
+                                type="button"
+                                onClick={() =>
+                                  setNewTaskMentionIds((prev) =>
+                                    selected ? prev.filter((id) => id !== m.id) : [...prev, m.id],
+                                  )
+                                }
+                                className={`w-full flex items-center justify-between px-2 py-1 rounded text-left text-[11px] font-medium ${
+                                  selected ? "bg-indigo-50 text-indigo-700 font-bold" : "text-gray-700 hover:bg-gray-50"
+                                }`}
+                              >
+                                <span className="truncate">{m.name}</span>
+                                {selected && <Check size={11} />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="flex justify-end gap-1.5">
                     <button
                       type="button"
                       aria-label={`Cancel adding card in ${list.title}`}
-                      onClick={() => {
-                        setAddingTaskColId(null);
-                        setNewTaskTitle("");
-                      }}
+                      onClick={resetNewCardForm}
                       className="p-1 text-gray-400 hover:text-gray-700"
                     >
                       <X size={14} />
@@ -620,8 +790,8 @@ export default function RoadmapBoard({
               ) : canCreateTask ? (
                 <button
                   onClick={() => {
+                    resetNewCardForm();
                     setAddingTaskColId(list.id);
-                    setNewTaskTitle("");
                   }}
                   className="mt-2.5 w-full flex items-center justify-center gap-1.5 py-1.5 text-xs font-bold text-gray-500 hover:text-gray-800 hover:bg-white rounded-xl border border-transparent hover:border-gray-200 transition shrink-0"
                 >

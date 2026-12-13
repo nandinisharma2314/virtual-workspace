@@ -4,6 +4,8 @@ export type BoardTask = Omit<TaskRecord, "status"> & {
   status?: string;
   order?: number;
   issueType?: string | null;
+  teamId?: number | null;
+  teamName?: string | null;
   coverColor?: string | null;
   storyPoints?: number | null;
   checklistCompleted?: number;

@@ -200,7 +200,7 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
     });
 
     // Share minimal message activity with the persistent sidebar for unread chat badges.
-    socket.on("conversation_activity", (activity: { channelId?: string; workspaceId?: number | null; messageId?: string; isDirect?: boolean; isThreadReply?: boolean; senderName?: string; preview?: string; createdAt?: string }) => {
+    socket.on("conversation_activity", (activity: { channelId?: string; workspaceId?: number | null; messageId?: string; isDirect?: boolean; isThreadReply?: boolean; senderName?: string; channelName?: string | null; preview?: string; createdAt?: string }) => {
       window.dispatchEvent(new CustomEvent("conversation-activity", {
         detail: {
           channelId: activity.channelId,
@@ -210,8 +210,18 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
           isThreadReply: activity.isThreadReply,
         },
       }));
-      if (!activity.isDirect || activity.isThreadReply || window.location.pathname.startsWith("/chat")) return;
-      const text = `${activity.senderName || "Someone"}: ${activity.preview || "sent you a message"}`;
+      if (activity.isThreadReply || window.location.pathname.startsWith("/chat")) return;
+      if (!activity.isDirect && workspaceId && activity.workspaceId !== workspaceId) return;
+      const channelTag =
+        activity.channelName === "general"
+          ? "Common Group"
+          : activity.channelName
+            ? `#${activity.channelName}`
+            : "";
+      const prefix = activity.isDirect
+        ? `${activity.senderName || "Someone"}`
+        : `${activity.senderName || "Someone"} in ${channelTag || "a group"}`;
+      const text = `${prefix}: ${activity.preview || "sent a message"}`;
       toast.info(text.length > 120 ? `${text.slice(0, 117)}…` : text, 5000);
       if (
         desktopAlertsRef.current &&

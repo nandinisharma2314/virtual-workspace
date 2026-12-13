@@ -3,6 +3,7 @@
 import {
   Inbox as InboxIcon,
   Mail,
+  MessageSquare,
   CheckSquare,
   Calendar,
   FileText,
@@ -14,6 +15,7 @@ import { inboxCategories, InboxTab } from "@/lib/inboxTypes";
 const iconMap: Record<string, React.ElementType> = {
   Inbox: InboxIcon,
   Mail,
+  MessageSquare,
   CheckSquare,
   Calendar,
   FileText,

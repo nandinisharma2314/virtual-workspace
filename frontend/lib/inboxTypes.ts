@@ -1,4 +1,4 @@
-export type InboxCategory = "Tasks" | "Meetings" | "Files" | "Channels" | "System";
+export type InboxCategory = "Messages" | "Tasks" | "Meetings" | "Files" | "Channels" | "System";
 
 /** A notification as shown in the inbox. Everything here comes from the notification itself. */
 export type InboxItem = {
@@ -28,6 +28,7 @@ export type DbNotification = {
 };
 
 export const categoryStyles: Record<InboxCategory, { bg: string; text: string; border: string }> = {
+  Messages: { bg: "bg-violet-50", text: "text-violet-700", border: "border-violet-200/60" },
   Tasks: { bg: "bg-emerald-50", text: "text-emerald-700", border: "border-emerald-200/60" },
   Meetings: { bg: "bg-indigo-50", text: "text-indigo-600", border: "border-indigo-200/60" },
   Files: { bg: "bg-amber-50", text: "text-amber-700", border: "border-amber-200/60" },
@@ -36,6 +37,8 @@ export const categoryStyles: Record<InboxCategory, { bg: string; text: string; b
 };
 
 const TYPE_INFO: Record<string, { category: InboxCategory; title: string; link?: InboxItem["link"] }> = {
+  message: { category: "Messages", title: "New direct message", link: { href: "/chat", label: "Open chat" } },
+  channel_message: { category: "Channels", title: "New group message", link: { href: "/chat", label: "Open chat" } },
   task: { category: "Tasks", title: "Task assigned to you", link: { href: "/boards", label: "Open boards" } },
   meeting: { category: "Meetings", title: "Meeting invitation", link: { href: "/meetings", label: "Open meetings" } },
   file: { category: "Files", title: "New file shared", link: { href: "/files", label: "Open files" } },
@@ -77,6 +80,7 @@ export function toInboxItem(n: DbNotification): InboxItem {
 export const inboxCategories = [
   { key: "All", label: "All", icon: "Inbox" },
   { key: "Unread", label: "Unread", icon: "Mail" },
+  { key: "Messages", label: "Messages", icon: "MessageSquare" },
   { key: "Tasks", label: "Tasks", icon: "CheckSquare" },
   { key: "Meetings", label: "Meetings", icon: "Calendar" },
   { key: "Files", label: "Files", icon: "FileText" },

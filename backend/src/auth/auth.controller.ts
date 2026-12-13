@@ -18,6 +18,7 @@ import { AuthService } from './auth.service.js';
 import { LoginDto } from './dto/login-dto.js';
 import {
   EmailLookupDto,
+  LoginCodeDto,
   SendSignupCodeDto,
   VerifySignupCodeDto,
 } from './dto/email-flow.dto.js';
@@ -53,6 +54,19 @@ export class AuthController {
     return this.authService.login(loginDto);
   }
 
+  /** Passwordless sign-in with the emailed 6-digit code. */
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @HttpCode(HttpStatus.OK)
+  @Post('login/code')
+  loginWithCode(@Body() body: LoginCodeDto) {
+    return this.authService.loginWithCode(
+      body.email,
+      body.code,
+      body.workspaceSlug,
+    );
+  }
+
   /** Slack's "find your workspaces" step: directory for an email, before any sign-in. */
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 10, ttl: 60_000 } })
@@ -68,7 +82,10 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Post('signup-code')
   sendSignupCode(@Body() body: SendSignupCodeDto) {
-    return this.authService.sendSignupCode(body.email);
+    return this.authService.sendSignupCode(
+      body.email,
+      body.purpose ?? 'signup',
+    );
   }
 
   /** Exchanges the emailed code for a registration token + the email directory. */
@@ -85,7 +102,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Post('forgot-password')
   forgotPassword(@Body() body: ForgotPasswordDto) {
-    return this.authService.forgotPassword(body.email);
+    return this.authService.forgotPassword(body.email, body.workspaceSlug);
   }
 
   @UseGuards(ThrottlerGuard)
@@ -102,7 +119,7 @@ export class AuthController {
   @HttpCode(HttpStatus.OK)
   @Post('verify-email')
   verifyEmail(@Body() body: VerifyEmailDto) {
-    return this.authService.verifyEmail(body.token);
+    return this.authService.verifyEmail(body.token, body.confirmChange);
   }
 
   @UseGuards(AuthGuard, UserThrottlerGuard)

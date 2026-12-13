@@ -6,6 +6,7 @@ import {
   ForbiddenException,
   HttpException,
   HttpStatus,
+  ServiceUnavailableException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
@@ -121,20 +122,47 @@ export class AuthService {
     userId: number,
     email: string,
     purpose: 'verify' | 'change',
+    previous?: UserRecord,
   ) {
     const token = randomBytes(32).toString('hex');
-    await this.usersService.saveEmailVerification(
+    const previousLink = {
+      emailVerificationToken: previous?.emailVerificationToken ?? null,
+      emailVerificationExpires: previous?.emailVerificationExpires ?? null,
+      pendingEmail: previous?.pendingEmail ?? null,
+    };
+    const saved = await this.usersService.replaceEmailVerification(
       userId,
-      token,
-      new Date(Date.now() + EMAIL_LINK_LIFETIME_MS),
-      purpose === 'change' ? normalizeEmail(email) : null,
+      previousLink.emailVerificationToken,
+      {
+        emailVerificationToken: token,
+        emailVerificationExpires: new Date(Date.now() + EMAIL_LINK_LIFETIME_MS),
+        pendingEmail: purpose === 'change' ? normalizeEmail(email) : null,
+      },
+      purpose === 'verify',
     );
+    if (!saved) return 'skipped';
     const link = `${frontendUrl()}/verify-email?token=${token}`;
     try {
-      await this.mailService.sendEmailVerification(email, link, purpose);
+      const delivery = await this.mailService.sendEmailVerification(
+        email,
+        link,
+        purpose,
+      );
+      if (
+        delivery.success &&
+        !(delivery.devMode && process.env.NODE_ENV === 'production')
+      ) {
+        return 'sent';
+      }
     } catch {
       console.error('Verification email could not be sent');
     }
+    await this.usersService
+      .replaceEmailVerification(userId, token, previousLink)
+      .catch(() =>
+        console.error('Previous verification link could not be restored'),
+      );
+    return 'failed';
   }
 
   /**
@@ -148,7 +176,10 @@ export class AuthService {
   }
 
   /** Emails a 6-digit code (plus a magic continue-link) to prove ownership of the inbox. */
-  async sendSignupCode(rawEmail: string) {
+  async sendSignupCode(
+    rawEmail: string,
+    purpose: 'signup' | 'login' = 'signup',
+  ) {
     const email = normalizeEmail(rawEmail);
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     await this.usersService.saveSignupCode(
@@ -156,7 +187,8 @@ export class AuthService {
       code,
       new Date(Date.now() + SIGNUP_CODE_LIFETIME_MS),
     );
-    const continueLink = `${frontendUrl()}/get-started?email=${encodeURIComponent(email)}&code=${code}`;
+    const intent = purpose === 'login' ? '&intent=login' : '';
+    const continueLink = `${frontendUrl()}/get-started?email=${encodeURIComponent(email)}&code=${code}${intent}`;
     try {
       await this.mailService.sendSignupCode(email, code, continueLink);
     } catch {
@@ -170,12 +202,8 @@ export class AuthService {
     };
   }
 
-  /**
-   * Exchanges a correct code for a one-time verification token for registration, and
-   * returns the email directory so the UI can route existing users to sign-in.
-   */
-  async verifySignupCode(rawEmail: string, code: string) {
-    const email = normalizeEmail(rawEmail);
+  /** Validates a 6-digit code (expiry, attempt limit, constant-time hash compare). */
+  private async checkSignupCode(email: string, code: string) {
     const row = await this.usersService.findSignupVerification(email);
     if (
       !row?.codeHash ||
@@ -200,12 +228,28 @@ export class AuthService {
       candidate.length === stored.length && timingSafeEqual(candidate, stored);
     if (!matches) {
       const attempts = await this.usersService.recordFailedSignupCode(email);
+      if (attempts !== null && attempts >= SIGNUP_CODE_MAX_ATTEMPTS) {
+        throw new UnauthorizedException(
+          'Too many incorrect codes. Request a new code to continue.',
+        );
+      }
+      const remaining =
+        attempts !== null
+          ? SIGNUP_CODE_MAX_ATTEMPTS - attempts
+          : SIGNUP_CODE_MAX_ATTEMPTS - 1;
       throw new UnauthorizedException(
-        attempts !== null && attempts >= SIGNUP_CODE_MAX_ATTEMPTS
-          ? 'Too many incorrect codes. Request a new code to continue.'
-          : 'That code isn\u2019t right. Check the email and try again.',
+        `That code isn\u2019t right. ${remaining} attempt${remaining === 1 ? '' : 's'} remaining \u2014 check the email and try again.`,
       );
     }
+  }
+
+  /**
+   * Exchanges a correct code for a one-time verification token for registration, and
+   * returns the email directory so the UI can route existing users to sign-in.
+   */
+  async verifySignupCode(rawEmail: string, code: string) {
+    const email = normalizeEmail(rawEmail);
+    await this.checkSignupCode(email, code);
 
     const verificationToken = randomBytes(32).toString('hex');
     const verificationExpiresAt = new Date(
@@ -240,8 +284,10 @@ export class AuthService {
 
     // Direct sign-ups from the web flow must prove the inbox first (Slack-style code).
     // Checked (and consumed) before creation so a bad token never creates an account.
+    // Invited sign-ups may also prove the inbox with a code instead of choosing a
+    // password; the invite check above still runs first.
     let verifiedByCode = false;
-    if (!createUserDto.inviteToken && createUserDto.emailVerificationToken) {
+    if (createUserDto.emailVerificationToken) {
       verifiedByCode = await this.usersService.consumeSignupVerificationToken(
         createUserDto.email,
         createUserDto.emailVerificationToken,
@@ -251,6 +297,11 @@ export class AuthService {
           'Your email verification code has expired. Start again with your work email.',
         );
       }
+    }
+    if (!createUserDto.password && !verifiedByCode) {
+      throw new BadRequestException(
+        'Please create a password, or sign up with an emailed code instead.',
+      );
     }
 
     const user = await this.usersService.create(createUserDto);
@@ -281,13 +332,18 @@ export class AuthService {
 
     // Direct sign-up wizard: the user named their workspace up front instead of
     // receiving the auto-created "<name>'s Workspace".
+    let namedWorkspaceCreated = false;
     if (!activeWorkspaceId && createUserDto.workspaceName?.trim()) {
       try {
         const created = await this.workspacesService.createWorkspace(user.id, {
           name: createUserDto.workspaceName.trim(),
           description: createUserDto.workspaceDescription?.trim() || undefined,
+          slug: createUserDto.workspaceSlug?.trim().toLowerCase() || undefined,
+          ownerUsername:
+            createUserDto.workspaceUsername?.trim().toLowerCase() || undefined,
         });
         activeWorkspaceId = created.id;
+        namedWorkspaceCreated = true;
       } catch (e) {
         console.error('Failed to create named workspace on register:', e);
       }
@@ -302,10 +358,47 @@ export class AuthService {
       }
     }
 
+    // Skipped naming (auto default workspace): still honour the chosen @handle.
+    if (
+      !namedWorkspaceCreated &&
+      activeWorkspaceId &&
+      createUserDto.workspaceUsername?.trim()
+    ) {
+      try {
+        await this.workspacesService.updateMyUsername(
+          activeWorkspaceId,
+          user.id,
+          createUserDto.workspaceUsername,
+        );
+      } catch (e) {
+        console.error('Failed to set chosen username on register:', e);
+      }
+    }
+
+    // Include the workspace list (with @username) like startSession does, so
+    // the client can greet the new member by handle without a second round-trip.
+    let sessionWorkspaces: Awaited<
+      ReturnType<WorkspacesService['getUserWorkspaces']>
+    > = [];
+    try {
+      sessionWorkspaces =
+        (await this.workspacesService.getUserWorkspaces(user.id)) ?? [];
+    } catch {
+      sessionWorkspaces = [];
+    }
+
     return {
       user: { ...user, emailVerified },
       access_token: await this.issueToken(user.id),
       activeWorkspaceId,
+      workspaces: sessionWorkspaces.map((w) => ({
+        id: w.id,
+        name: w.name,
+        slug: w.slug,
+        logo: w.logo,
+        logoFileId: w.logoFileId,
+        username: w.currentMember?.username ?? null,
+      })),
     };
   }
 
@@ -340,6 +433,65 @@ export class AuthService {
       await this.usersService.clearFailedLogins(user.id);
     }
 
+    return this.startSession(user, loginDto.workspaceSlug);
+  }
+
+  /**
+   * Passwordless sign-in (Slack's email-code login): the 6-digit emailed code *is*
+   * the credential. Account existence is checked first so a code sent to an address
+   * without an account fails helpfully instead of burning attempts; the code is
+   * consumed only on success.
+   */
+  async loginWithCode(emailRaw: string, code: string, workspaceSlug?: string) {
+    const email = normalizeEmail(emailRaw);
+    const user = await this.usersService.findByEmail(email);
+    if (!user) {
+      throw new BadRequestException(
+        'We couldn\u2019t find an account for this email. Create an account to continue.',
+      );
+    }
+    if (user.lockedUntil && user.lockedUntil > new Date()) {
+      const minutes = Math.ceil(
+        (user.lockedUntil.getTime() - Date.now()) / 60_000,
+      );
+      throw new HttpException(
+        `Too many failed sign-in attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'}, or reset your password.`,
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    if (user.status && user.status.toLowerCase() !== 'active') {
+      throw new ForbiddenException(
+        'This account has been suspended. Contact your administrator.',
+      );
+    }
+
+    await this.checkSignupCode(email, code);
+    // Validate the workspace choice before consuming the code, so picking the
+    // wrong workspace doesn't burn a valid code.
+    if (workspaceSlug) {
+      const mine = await this.workspacesService.getUserWorkspaces(user.id);
+      if (
+        !mine.some(
+          (w) => w.slug.toLowerCase() === workspaceSlug.trim().toLowerCase(),
+        )
+      ) {
+        throw new ForbiddenException(
+          'You are not a member of this workspace. Sign in with the email you joined with, or ask a workspace admin for an invitation.',
+        );
+      }
+    }
+    await this.usersService.clearSignupCode(email);
+    if (user.failedLoginCount > 0 || user.lockedUntil) {
+      await this.usersService.clearFailedLogins(user.id);
+    }
+    return this.startSession(user, workspaceSlug);
+  }
+
+  /** Shared sign-in tail: resolve the active workspace and issue the session token. */
+  private async startSession(
+    user: Awaited<ReturnType<UsersService['findByEmail']>> & object,
+    workspaceSlug?: string,
+  ) {
     const userWorkspaces = await this.workspacesService.getUserWorkspaces(
       user.id,
     );
@@ -349,8 +501,8 @@ export class AuthService {
     // Workspace-specific sign-in (Slack's acme.slack.com page): the caller picked a
     // workspace up front, so landing anywhere else would be wrong — and landing in a
     // workspace they don't belong to must fail rather than silently redirect.
-    if (loginDto.workspaceSlug) {
-      const wanted = loginDto.workspaceSlug.trim().toLowerCase();
+    if (workspaceSlug) {
+      const wanted = workspaceSlug.trim().toLowerCase();
       const match = userWorkspaces.find((w) => w.slug.toLowerCase() === wanted);
       if (!match) {
         throw new ForbiddenException(
@@ -369,6 +521,8 @@ export class AuthService {
         name: w.name,
         slug: w.slug,
         logo: w.logo,
+        logoFileId: w.logoFileId,
+        username: w.currentMember?.username ?? null,
       })),
     };
   }
@@ -429,10 +583,13 @@ export class AuthService {
       .where(and(eq(authSessions.id, sid), eq(authSessions.userId, sub)));
   }
 
-  async forgotPassword(email: string) {
+  async forgotPassword(email: string, workspaceSlug?: string) {
+    // Identical shape on every path (including "no such account") so the
+    // response never reveals whether an address is registered.
+    const reply = { message: 'Reset link sent', expiresInMinutes: 60 };
     const user = await this.usersService.findByEmail(email);
     if (!user || (user.status && user.status.toLowerCase() !== 'active')) {
-      return { message: 'Reset link sent' };
+      return reply;
     }
 
     const token = randomBytes(32).toString('hex');
@@ -443,13 +600,16 @@ export class AuthService {
       token,
       expires,
     );
-    if (!saved) return { message: 'Reset link sent' };
+    if (!saved) return reply;
 
-    const resetLink = `${frontendUrl()}/reset-password?token=${token}`;
+    // Carry the address (and originating workspace, when known) so the reset
+    // page can prefill recovery and land back in that workspace after sign-in.
+    const slug = workspaceSlug?.trim().toLowerCase();
+    const resetLink = `${frontendUrl()}/reset-password?token=${token}&email=${encodeURIComponent(user.email)}${slug ? `&workspace=${encodeURIComponent(slug)}` : ''}`;
 
     await this.mailService.sendPasswordReset(user.email, resetLink);
 
-    return { message: 'Reset link sent' };
+    return reply;
   }
 
   async resetPassword(token: string, newPassword: string) {
@@ -476,6 +636,12 @@ export class AuthService {
       throw new UnauthorizedException('Reset token has expired');
     }
 
+    if (await bcrypt.compare(newPassword, user.password)) {
+      throw new BadRequestException(
+        'Your new password must be different from your current password.',
+      );
+    }
+
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     // The link came by email, so the address is proven too.
     const changed = await this.usersService.updatePassword(
@@ -493,34 +659,44 @@ export class AuthService {
   }
 
   /** Follows a link from a verification or email-change email. */
-  async verifyEmail(token: string) {
+  async verifyEmail(token: string, confirmChange = false) {
     const user = await this.usersService.findByVerificationToken(token);
+    const invalidLink = () =>
+      new BadRequestException({
+        code: 'INVALID_VERIFICATION_LINK',
+        message: 'This verification link is invalid or has already been used.',
+      });
     if (!user) {
-      throw new BadRequestException(
-        'This verification link is invalid or has already been used.',
-      );
+      throw invalidLink();
     }
+    const newEmail = user.pendingEmail ?? undefined;
     if (
       user.emailVerificationExpires &&
       new Date() > user.emailVerificationExpires
     ) {
-      throw new BadRequestException(
-        'This verification link has expired. Request a new one from Settings.',
-      );
+      throw new BadRequestException({
+        code: newEmail
+          ? 'EXPIRED_EMAIL_CHANGE_LINK'
+          : 'EXPIRED_VERIFICATION_LINK',
+        message: newEmail
+          ? 'This email change link has expired. Restart the change in Account Settings.'
+          : 'This verification link has expired. Request a new one.',
+      });
     }
 
-    const newEmail = user.pendingEmail ?? undefined;
+    if (newEmail && !confirmChange) {
+      return { state: 'confirm-change', email: newEmail };
+    }
     const verified = await this.usersService.markEmailVerified(
       user.id,
       token,
       newEmail,
     );
     if (!verified) {
-      throw new BadRequestException(
-        'This verification link is invalid or has already been used.',
-      );
+      throw invalidLink();
     }
     return {
+      state: newEmail ? 'changed' : 'verified',
       message: newEmail
         ? 'Your sign-in email has been changed.'
         : 'Your email address is verified.',
@@ -530,10 +706,30 @@ export class AuthService {
 
   async resendVerification(userId: number) {
     const user = await this.getUserOrThrow(userId);
+    if (user.pendingEmail) {
+      throw new ConflictException(
+        'An email change is pending. Open Account Settings to review it.',
+      );
+    }
     if (user.emailVerifiedAt) {
       return { message: 'Your email address is already verified.' };
     }
-    await this.sendVerificationLink(user.id, user.email, 'verify');
+    const delivery = await this.sendVerificationLink(
+      user.id,
+      user.email,
+      'verify',
+      user,
+    );
+    if (delivery === 'skipped') {
+      throw new ConflictException(
+        'Your verification status changed. Open Account Settings to review it.',
+      );
+    }
+    if (delivery === 'failed') {
+      throw new ServiceUnavailableException(
+        'The verification email could not be sent. Try again later.',
+      );
+    }
     return { message: `We sent a new verification link to ${user.email}.` };
   }
 
@@ -550,7 +746,7 @@ export class AuthService {
 
   /**
    * Changing the sign-in email requires the current password and a confirmation from the new
-   * address; the email changes only when that link is followed.
+   * address; the email changes once the recipient confirms it.
    */
   async changeEmail(userId: number, email: string, currentPassword: string) {
     const user = await this.getUserOrThrow(userId);
@@ -566,7 +762,22 @@ export class AuthService {
       throw new ConflictException('Email already registered');
     }
 
-    await this.sendVerificationLink(user.id, newEmail, 'change');
+    const delivery = await this.sendVerificationLink(
+      user.id,
+      newEmail,
+      'change',
+      user,
+    );
+    if (delivery === 'skipped') {
+      throw new ConflictException(
+        'Your email change request was updated. Open Account Settings to try again.',
+      );
+    }
+    if (delivery === 'failed') {
+      throw new ServiceUnavailableException(
+        'The email change link could not be sent. Try again later.',
+      );
+    }
     try {
       await this.mailService.sendEmailChangeNotice(user.email, newEmail);
     } catch (mailErr) {
@@ -576,7 +787,7 @@ export class AuthService {
       );
     }
     return {
-      message: `We sent a confirmation link to ${newEmail}. Your sign-in email changes once you open it.`,
+      message: `We sent a confirmation link to ${newEmail}. Open it and confirm the change to use that address to sign in.`,
       pendingEmail: newEmail,
     };
   }

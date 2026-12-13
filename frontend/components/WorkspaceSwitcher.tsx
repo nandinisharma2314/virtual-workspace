@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { toast, confirmDialog } from "@/lib/toast";
+import { workspaceLogoSrc } from "@/lib/emailFlow";
 
 export default function WorkspaceSwitcher() {
   const {
@@ -106,9 +107,18 @@ export default function WorkspaceSwitcher() {
         onClick={() => setIsOpen(!isOpen)}
         className="flex max-w-full items-center gap-2 rounded-xl border border-gray-200/90 bg-white px-2 sm:px-2.5 py-1.5 text-xs font-semibold text-gray-800 hover:bg-gray-50 shadow-2xs hover:border-gray-300 transition-all cursor-pointer group"
       >
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-tr from-indigo-600 to-violet-600 text-[10px] font-black text-white shadow-xs">
-          {currentWorkspace?.name ? currentWorkspace.name[0].toUpperCase() : "W"}
-        </span>
+        {currentWorkspace && workspaceLogoSrc(currentWorkspace) ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img
+            src={workspaceLogoSrc(currentWorkspace) ?? undefined}
+            alt=""
+            className="h-5 w-5 shrink-0 rounded-lg object-cover shadow-xs"
+          />
+        ) : (
+          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-lg bg-gradient-to-tr from-indigo-600 to-violet-600 text-[10px] font-black text-white shadow-xs">
+            {currentWorkspace?.name ? currentWorkspace.name[0].toUpperCase() : "W"}
+          </span>
+        )}
         <span className="min-w-0 max-w-[130px] truncate text-gray-900 font-bold">
           {currentWorkspace?.name || "Select Workspace"}
         </span>
@@ -164,15 +174,24 @@ export default function WorkspaceSwitcher() {
                   }`}
                 >
                   <div className="flex items-center gap-2.5 truncate">
-                    <span
-                      className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-black ${
-                        isSelected
-                          ? "bg-indigo-600 text-white"
-                          : "bg-gray-100 text-gray-700 border border-gray-200"
-                      }`}
-                    >
-                      {ws.name[0].toUpperCase()}
-                    </span>
+                    {workspaceLogoSrc(ws) ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={workspaceLogoSrc(ws) ?? undefined}
+                        alt=""
+                        className="h-6 w-6 shrink-0 rounded-lg object-cover"
+                      />
+                    ) : (
+                      <span
+                        className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-lg text-xs font-black ${
+                          isSelected
+                            ? "bg-indigo-600 text-white"
+                            : "bg-gray-100 text-gray-700 border border-gray-200"
+                        }`}
+                      >
+                        {ws.name[0].toUpperCase()}
+                      </span>
+                    )}
                     <div className="truncate">
                       <div className="truncate font-semibold text-gray-900">{ws.name}</div>
                       <div className="text-[10px] text-gray-400 font-medium">{wsRole}</div>

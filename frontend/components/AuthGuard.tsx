@@ -2,33 +2,11 @@
 
 import { useEffect, useSyncExternalStore } from "react";
 import { useRouter, usePathname } from "next/navigation";
-import { clearSession, decodeToken, getAuthToken, hasValidSession, SESSION_CHANGED_EVENT } from "@/lib/apis";
+import { clearSession, getAuthToken, hasValidSession, subscribeToSession } from "@/lib/apis";
 
 const AUTH_PAGES = ["/login", "/register", "/forgot-password", "/get-started", "/signin"];
 // Pages that work both signed in and signed out.
-const OPEN_PAGES = ["/reset-password", "/invite", "/verify-email"];
-
-const subscribeToSession = (onChange: () => void) => {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const check = () => {
-    clearTimeout(timer);
-    const expires = decodeToken(getAuthToken())?.exp;
-    const remaining = typeof expires === "number" ? expires * 1000 - Date.now() : 0;
-    if (Number.isFinite(remaining) && remaining > 0) {
-      timer = setTimeout(check, Math.min(remaining + 1, 2_147_483_647));
-    }
-    onChange();
-  };
-  const events = ["storage", "focus", "pageshow", SESSION_CHANGED_EVENT];
-  events.forEach((event) => window.addEventListener(event, check));
-  document.addEventListener("visibilitychange", check);
-  check();
-  return () => {
-    clearTimeout(timer);
-    events.forEach((event) => window.removeEventListener(event, check));
-    document.removeEventListener("visibilitychange", check);
-  };
-};
+const OPEN_PAGES = ["/reset-password", "/invite", "/verify-email", "/join", "/privacy", "/terms"];
 
 /**
  * Client-side routing guard. Sessions are only ever created by the login and registration
@@ -49,7 +27,18 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
     if (!signedIn && getAuthToken()) clearSession();
     if (!signedIn && !isAuthPage) {
       const next = window.location.pathname + window.location.search;
-      router.replace(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`);
+      let lastSlug = "";
+      try {
+        lastSlug = localStorage.getItem("nannex:last-workspace-slug") ?? "";
+      } catch {
+        lastSlug = "";
+      }
+      const workspaceParam = lastSlug ? `&workspace=${encodeURIComponent(lastSlug)}` : "";
+      router.replace(
+        next === "/"
+          ? `/login${workspaceParam ? `?${workspaceParam.slice(1)}` : ""}`
+          : `/login?next=${encodeURIComponent(next)}${workspaceParam}`,
+      );
     } else if (signedIn && isAuthPage) {
       router.replace("/");
     }

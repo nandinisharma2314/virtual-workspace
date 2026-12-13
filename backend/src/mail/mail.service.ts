@@ -249,9 +249,9 @@ ${details}
             heading: 'Confirm your new email address',
             paragraphs: [
               `Someone asked to use <strong>${safeEmail}</strong> as the sign-in email for a nannex account.`,
-              'Click the button below to confirm. The link expires in <strong>48 hours</strong>.',
+              'Open the link below to review and confirm the change. The link expires in <strong>48 hours</strong>.',
             ],
-            buttonText: 'Confirm Email Address',
+            buttonText: 'Review Email Change',
             link,
             note: "If you didn't ask for this, ignore this email and nothing will change.",
           })

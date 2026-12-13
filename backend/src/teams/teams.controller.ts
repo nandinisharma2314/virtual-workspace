@@ -20,7 +20,10 @@ import { WorkspaceGuard } from '../workspaces/guards/workspace.guard.js';
 import { RequirePermission } from '../workspaces/decorators/require-permission.decorator.js';
 import { RequireWorkspace } from '../workspaces/decorators/require-workspace.decorator.js';
 import { CurrentWorkspace } from '../workspaces/decorators/current-workspace.decorator.js';
-import type { WorkspaceAccess } from '../workspaces/workspace-access.js';
+import {
+  hasPermission,
+  type WorkspaceAccess,
+} from '../workspaces/workspace-access.js';
 
 @Controller('teams')
 @UseGuards(AuthGuard, WorkspaceGuard)
@@ -28,7 +31,7 @@ export class TeamsController {
   constructor(private readonly teamsService: TeamsService) {}
 
   private isAdminOrOwner(access: WorkspaceAccess) {
-    return access.isOwner || access.role.toLowerCase() === 'admin';
+    return hasPermission(access, 'workspace:manage');
   }
 
   private assertCanManageTeam(
@@ -39,7 +42,7 @@ export class TeamsController {
     if (this.isAdminOrOwner(access)) return;
     if (managerId !== userId) {
       throw new ForbiddenException(
-        'Only workspace admins or the reporting manager of this team can manage it',
+        'Only the workspace owner, users with the teams:manage permission, or the reporting manager of this team can manage it',
       );
     }
   }
@@ -95,7 +98,7 @@ export class TeamsController {
       dto.managerId !== req.user.sub
     ) {
       throw new ForbiddenException(
-        'Only workspace admins can reassign a team to another manager',
+        'Only the workspace owner or users with the teams:manage permission can reassign a team to another manager',
       );
     }
     return this.teamsService.update(id, access.id, dto);

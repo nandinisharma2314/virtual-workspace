@@ -12,6 +12,7 @@ import Link from "next/link";
 type InvitePreview = {
   email: string;
   status: string;
+  expiresAt?: string;
   workspaceId: number;
   workspaceName: string;
   roleName?: string | null;
@@ -28,6 +29,7 @@ type InviteSummary = {
   email: string;
   invitedEmail: string;
   status: string;
+  expiresAt?: string;
 };
 
 type Loaded<T> = { data: T } | { error: string };
@@ -209,6 +211,18 @@ function Invitation({ token, authenticated: isAuthenticated }: { token: string; 
             <AlertCircle size={16} className="shrink-0 text-rose-500" />
             <span>{errorMessage}</span>
           </div>
+        )}
+
+        {details && pending && details.expiresAt && (
+          <p className="mt-3 text-[11px] font-medium text-slate-400">
+            This invitation expires on{" "}
+            {new Date(details.expiresAt).toLocaleDateString(undefined, {
+              day: "numeric",
+              month: "long",
+              year: "numeric",
+            })}
+            .
+          </p>
         )}
 
         {details && !pending && !result && (

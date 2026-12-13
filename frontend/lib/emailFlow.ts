@@ -1,4 +1,4 @@
-import { API_URL, readApiError } from "./apis";
+import { API_URL, readApiError, resolveAssetUrl } from "./apis";
 
 /** One workspace an email address belongs to (Slack's pre-sign-in directory). */
 export type DirectoryWorkspace = {
@@ -7,6 +7,9 @@ export type DirectoryWorkspace = {
   slug: string;
   description?: string | null;
   logo?: string | null;
+  logoFileId?: number | null;
+  username?: string | null;
+  memberCount?: number;
   isOwner?: boolean;
   roleName?: string;
 };
@@ -35,12 +38,54 @@ export type WorkspaceSummary = {
   slug: string;
   description?: string | null;
   logo?: string | null;
+  logoFileId?: number | null;
 };
+
+/**
+ * Displayable logo URL for a workspace: the uploaded logo file (served publicly
+ * by slug) wins, then an https/data-URL logo, then a relative asset path.
+ */
+export function workspaceLogoSrc(ws: {
+  slug?: string;
+  logo?: string | null;
+  logoFileId?: number | null;
+}): string | null {
+  if (ws.logoFileId && ws.slug) {
+    return `${API_URL}/workspaces/public/${encodeURIComponent(ws.slug)}/logo`;
+  }
+  if (!ws.logo) return null;
+  return resolveAssetUrl(ws.logo);
+}
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@.]{2,}$/;
 
 export function isValidEmail(email: string): boolean {
   return EMAIL_PATTERN.test(email.trim());
+}
+
+const DOMAIN_FIXES: Record<string, string> = {
+  "gmial.com": "gmail.com",
+  "gamil.com": "gmail.com",
+  "gmail.co": "gmail.com",
+  "gmail.con": "gmail.com",
+  "gmal.com": "gmail.com",
+  "yahooo.com": "yahoo.com",
+  "yaho.com": "yahoo.com",
+  "hotmial.com": "hotmail.com",
+  "hotmal.com": "hotmail.com",
+  "outlok.com": "outlook.com",
+  "outlook.con": "outlook.com",
+  "icloud.co": "icloud.com",
+  "iccloud.com": "icloud.com",
+};
+
+/** "you@gmial.com" -> "you@gmail.com" for common domain typos, else null. */
+export function suggestEmailCorrection(email: string): string | null {
+  const trimmed = email.trim().toLowerCase();
+  const at = trimmed.lastIndexOf("@");
+  if (at <= 0) return null;
+  const fixed = DOMAIN_FIXES[trimmed.slice(at + 1)];
+  return fixed ? `${trimmed.slice(0, at)}@${fixed}` : null;
 }
 
 async function postJson<T>(path: string, body: unknown, fallback: string): Promise<T> {
@@ -64,10 +109,13 @@ export function lookupEmail(email: string): Promise<EmailDirectory> {
 }
 
 /** Emails a 6-digit pre-signup code (plus a magic continue-link) to this address. */
-export function sendSignupCode(email: string): Promise<{ message: string }> {
-  return postJson<{ message: string }>(
+export function sendSignupCode(
+  email: string,
+  purpose?: "signup" | "login",
+): Promise<{ message: string; expiresInMinutes?: number }> {
+  return postJson<{ message: string; expiresInMinutes?: number }>(
     "/auth/signup-code",
-    { email: email.trim() },
+    { email: email.trim(), ...(purpose ? { purpose } : {}) },
     "We couldn't send that code. Please try again.",
   );
 }
@@ -79,6 +127,76 @@ export function verifySignupCode(email: string, code: string): Promise<EmailDire
     { email: email.trim(), code },
     "That code didn't work. Please try again.",
   );
+}
+
+export type AuthSession = {
+  access_token: string;
+  activeWorkspaceId: number | null;
+  user?: { id: number; email: string; name: string };
+  workspaces?: {
+    id: number;
+    name: string;
+    slug: string;
+    logo?: string | null;
+    logoFileId?: number | null;
+    username?: string | null;
+  }[];
+};
+
+/** Passwordless sign-in: the emailed 6-digit code is the credential. */
+export function loginWithCode(
+  email: string,
+  code: string,
+  workspaceSlug?: string,
+): Promise<AuthSession> {
+  return postJson<AuthSession>(
+    "/auth/login/code",
+    { email: email.trim(), code, ...(workspaceSlug ? { workspaceSlug } : {}) },
+    "That code didn't work. Please try again.",
+  );
+}
+
+/** Whether a workspace URL slug can still be claimed. */
+export async function checkSlugAvailable(
+  slug: string,
+): Promise<{ slug: string; available: boolean }> {
+  const res = await fetch(
+    `${API_URL}/workspaces/public/${encodeURIComponent(slug)}/check`,
+    { signal: AbortSignal.timeout(8_000) },
+  );
+  if (!res.ok) throw new Error(await readApiError(res, "Slug check failed."));
+  return (await res.json()) as { slug: string; available: boolean };
+}
+
+/** Slack-style join request for the workspace at this slug. */
+export function requestJoinWorkspace(
+  slug: string,
+  email: string,
+  name?: string,
+  message?: string,
+): Promise<{
+  status: string;
+  alreadyRequested: boolean;
+  workspace: WorkspaceSummary;
+}> {
+  return postJson(
+    `/workspaces/public/${encodeURIComponent(slug)}/join-requests`,
+    {
+      email: email.trim(),
+      ...(name?.trim() ? { name: name.trim() } : {}),
+      ...(message?.trim() ? { message: message.trim() } : {}),
+    },
+    "Your request couldn't be sent. Please try again.",
+  );
+}
+
+/** "Acme HQ" -> "acme-hq" (URL-slug form of a workspace name). */
+export function slugify(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 64);
 }
 
 /** Public identity of a workspace by its URL slug, for pre-sign-in pages. */

@@ -67,14 +67,55 @@ describe('Multi-tenant isolation (e2e)', () => {
     };
   }
 
+  // Workspaces no longer seed built-in roles; tests create the roles they need on demand.
+  const roleFixtures: Record<string, string[]> = {
+    Manager: [
+      'members:invite', 'members:assign_role', 'projects:create', 'projects:read_all',
+      'projects:edit', 'projects:assign', 'boards:create', 'boards:read_all',
+      'boards:edit', 'boards:delete', 'tasks:create', 'tasks:read_all',
+      'tasks:edit_all', 'tasks:assign', 'sprints:manage', 'teams:manage',
+      'channels:create', 'files:manage', 'files:delete_any', 'documents:manage',
+      'documents:delete_any', 'meetings:create', 'meetings:manage', 'reports:view',
+    ],
+    'Team Lead': [
+      'projects:read_all', 'projects:assign', 'boards:create', 'boards:read_all',
+      'boards:edit', 'tasks:create', 'tasks:read_all', 'tasks:edit_all',
+      'tasks:assign', 'sprints:manage', 'channels:create', 'files:manage',
+      'documents:manage', 'meetings:create', 'meetings:manage', 'reports:view',
+    ],
+    'Normal Employee': [
+      'projects:read_assigned', 'boards:read_all', 'tasks:create',
+      'tasks:read_assigned', 'tasks:edit_assigned', 'files:manage',
+      'documents:manage', 'meetings:create',
+    ],
+  };
+  const roleCreations = new Map<string, Promise<number>>();
   async function roleId(owner: TestUser, name: string) {
-    const res = await api()
-      .get(`/workspaces/${owner.workspaceId}/roles`)
-      .set(auth(owner))
-      .expect(200);
-    return responseId(
-      responseObjects(res.body).find((role) => role.name === name)?.id,
-    );
+    const key = `${owner.workspaceId}:${name}`;
+    const cached = roleCreations.get(key);
+    if (cached) return cached;
+    const pending = (async () => {
+      const res = await api()
+        .get(`/workspaces/${owner.workspaceId}/roles`)
+        .set(auth(owner))
+        .expect(200);
+      const existing = responseObjects(res.body).find((role) => role.name === name)?.id;
+      if (existing !== undefined) return responseId(existing);
+      const permissions =
+        name === 'Admin'
+          ? responseObjects(
+              (await api().get('/workspaces/permissions').set(auth(owner)).expect(200)).body,
+            ).map((p) => responseText(p.key))
+          : (roleFixtures[name] ?? []);
+      const created = await api()
+        .post(`/workspaces/${owner.workspaceId}/roles`)
+        .set(auth(owner))
+        .send({ name, permissions })
+        .expect(201);
+      return responseId(responseObject(created.body).id);
+    })();
+    roleCreations.set(key, pending);
+    return pending;
   }
 
   function connect(user: TestUser): Promise<Socket> {

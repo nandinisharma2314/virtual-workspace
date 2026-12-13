@@ -47,8 +47,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
   const workspaceId = currentWorkspace?.id;
   const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
   const isAdminOrOwner =
-    Boolean(currentWorkspace?.isOwner) ||
-    currentWorkspace?.currentMember?.roleName === "Admin";
+    Boolean(currentWorkspace?.isOwner) || can("teams:manage");
   const canManageTeams = can("teams:manage");
   const canManageTeamRecord = (team: Team) =>
     canManageTeams && (isAdminOrOwner || (currentUserId !== null && team.managerId === currentUserId));
@@ -289,16 +288,11 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
   const fieldClass =
     "w-full rounded-xl border border-gray-200 bg-gray-50 px-4 py-2.5 text-sm focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100";
   const roleLabel = (m?: WorkspaceMember) => (m?.roleName ? ` (${m.roleName})` : "");
-  const isEmployeeRole = (roleName?: string | null) =>
-    !roleName ||
-    (roleName !== "Admin" && roleName !== "Manager" && roleName !== "Team Lead");
-  const managerCandidates = members.filter(
-    (m) => m.roleName === "Manager" || (managerId !== "" && m.userId === managerId),
-  );
-  const leadCandidates = members.filter(
-    (m) => m.roleName === "Team Lead" || (leadId !== "" && m.userId === leadId),
-  );
-  const employeeMembers = members.filter((m) => isEmployeeRole(m.roleName));
+  // Team designations (reporting manager / lead / member) are assignments within
+  // the team, independent of workspace roles — any member can fill any of them.
+  const managerCandidates = members;
+  const leadCandidates = members;
+  const employeeMembers = members;
   const nonMembers = editingTeam
     ? employeeMembers.filter((m) => !editingTeam.members.some((tm) => tm.userId === m.userId))
     : employeeMembers.filter((m) => !selectedEmployeeIds.includes(m.userId));
@@ -426,14 +420,14 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                     <option value="">Unassigned</option>
                     {managerCandidates.map((m) => (
                       <option key={m.userId} value={m.userId}>
-                        {m.name} — {m.roleName || "Manager"}
+                        {m.name} — {m.roleName || "Member"}
                       </option>
                     ))}
                   </select>
                   {!isAdminOrOwner ? (
                     <p className="mt-1 text-[11px] text-gray-400">Assigned to you as the Reporting Manager.</p>
                   ) : managerCandidates.length === 0 ? (
-                    <p className="mt-1 text-[11px] text-amber-600">No members with the Manager role yet.</p>
+                    <p className="mt-1 text-[11px] text-amber-600">No workspace members yet.</p>
                   ) : null}
                 </div>
                 <div>
@@ -442,12 +436,12 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                     <option value="">Unassigned</option>
                     {leadCandidates.map((m) => (
                       <option key={m.userId} value={m.userId}>
-                        {m.name} — {m.roleName || "Team Lead"}
+                        {m.name} — {m.roleName || "Member"}
                       </option>
                     ))}
                   </select>
                   {leadCandidates.length === 0 ? (
-                    <p className="mt-1 text-[11px] text-amber-600">No members with the Team Lead role yet.</p>
+                    <p className="mt-1 text-[11px] text-amber-600">No workspace members yet.</p>
                   ) : (
                     <p className="mt-1 text-[11px] text-gray-400">Works under the Reporting Manager and leads the employees below.</p>
                   )}
@@ -491,7 +485,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                           <option value="">Select an employee…</option>
                           {nonMembers.map((m) => (
                             <option key={m.userId} value={m.userId}>
-                              {m.name} — {m.roleName || "Normal Employee"}
+                              {m.name} — {m.roleName || "Member"}
                             </option>
                           ))}
                         </select>
@@ -548,7 +542,7 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
                       </option>
                       {nonMembers.map((m) => (
                         <option key={m.userId} value={m.userId}>
-                          {m.name} — {m.roleName || "Normal Employee"}
+                          {m.name} — {m.roleName || "Member"}
                         </option>
                       ))}
                     </select>

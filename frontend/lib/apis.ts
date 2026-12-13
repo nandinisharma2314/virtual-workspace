@@ -10,6 +10,30 @@ export const API_URL: string = process.env.NEXT_PUBLIC_API_URL || "http://localh
 export const SERVER_API_URL: string = process.env.INTERNAL_API_URL || API_URL;
 
 export const SESSION_CHANGED_EVENT = "workspace:session-changed";
+const PROFILE_UPDATED_EVENT = "profile-updated";
+
+export function announceProfileChange({ crossTab = false } = {}) {
+  if (crossTab) {
+    try {
+      localStorage.setItem(PROFILE_UPDATED_EVENT, `${Date.now()}-${Math.random()}`);
+    } catch {
+      // The current tab can still refresh its profile when storage is unavailable.
+    }
+  }
+  window.dispatchEvent(new Event(PROFILE_UPDATED_EVENT));
+}
+
+export function subscribeToProfileChanges(onChange: () => void) {
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === PROFILE_UPDATED_EVENT) onChange();
+  };
+  window.addEventListener(PROFILE_UPDATED_EVENT, onChange);
+  window.addEventListener("storage", onStorage);
+  return () => {
+    window.removeEventListener(PROFILE_UPDATED_EVENT, onChange);
+    window.removeEventListener("storage", onStorage);
+  };
+}
 
 function announceSessionChange() {
   // Also signal changes to session-only cookies, which do not have storage events.
@@ -144,6 +168,28 @@ export function hasValidSession(): boolean {
   const claims = decodeToken(getAuthToken());
   return typeof claims?.exp === "number" && claims.exp * 1000 > Date.now();
 }
+
+export const subscribeToSession = (onChange: () => void) => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const check = () => {
+    clearTimeout(timer);
+    const expires = decodeToken(getAuthToken())?.exp;
+    const remaining = typeof expires === "number" ? expires * 1000 - Date.now() : 0;
+    if (Number.isFinite(remaining) && remaining > 0) {
+      timer = setTimeout(check, Math.min(remaining + 1, 2_147_483_647));
+    }
+    onChange();
+  };
+  const events = ["storage", "focus", "pageshow", SESSION_CHANGED_EVENT];
+  events.forEach((event) => window.addEventListener(event, check));
+  document.addEventListener("visibilitychange", check);
+  check();
+  return () => {
+    clearTimeout(timer);
+    events.forEach((event) => window.removeEventListener(event, check));
+    document.removeEventListener("visibilitychange", check);
+  };
+};
 
 export const PASSWORD_CHANGE_TIMEOUT_MS = 20_000;
 const PASSWORD_CHANGE_KEY = "workspace:password-change";

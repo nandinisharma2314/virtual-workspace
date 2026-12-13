@@ -1,7 +1,7 @@
 -- Baseline migration (squashed).
--- Generated 2026-12-13 from a fresh database migrated through 0015_signup_email_verifications
--- (pg_dump --schema-only), boilerplate stripped. Previous migrations 0000-0015 were
--- squashed into this single file before the first production deployment; existing
+-- Generated 2026-12-13 from a fresh database migrated through
+-- 0001_drop_role_is_system (pg_dump --schema-only), boilerplate stripped.
+-- All pre-deployment migrations were squashed into this single file; existing
 -- databases created from the old history must be recreated from this baseline.
 
 --
@@ -1139,6 +1139,44 @@ ALTER SEQUENCE public.workspace_invites_id_seq OWNED BY public.workspace_invites
 
 
 --
+-- Name: workspace_join_requests; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.workspace_join_requests (
+    id integer NOT NULL,
+    workspace_id integer NOT NULL,
+    email character varying(255) NOT NULL,
+    name character varying(255),
+    status character varying(50) DEFAULT 'pending'::character varying NOT NULL,
+    decided_by_id integer,
+    decided_at timestamp with time zone,
+    created_at timestamp with time zone DEFAULT now() NOT NULL,
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    message character varying(500)
+);
+
+
+--
+-- Name: workspace_join_requests_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.workspace_join_requests_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: workspace_join_requests_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.workspace_join_requests_id_seq OWNED BY public.workspace_join_requests.id;
+
+
+--
 -- Name: workspace_members; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1149,7 +1187,8 @@ CREATE TABLE public.workspace_members (
     role_id integer,
     custom_role_label character varying(100),
     status character varying(50) DEFAULT 'active'::character varying NOT NULL,
-    joined_at timestamp with time zone DEFAULT now() NOT NULL
+    joined_at timestamp with time zone DEFAULT now() NOT NULL,
+    username character varying(64)
 );
 
 
@@ -1182,7 +1221,6 @@ CREATE TABLE public.workspace_roles (
     workspace_id integer,
     name character varying(100) NOT NULL,
     description text,
-    is_system boolean DEFAULT false NOT NULL,
     permissions jsonb NOT NULL,
     created_at timestamp with time zone DEFAULT now() NOT NULL
 );
@@ -1220,7 +1258,8 @@ CREATE TABLE public.workspaces (
     logo text,
     owner_id integer,
     created_at timestamp with time zone DEFAULT now() NOT NULL,
-    updated_at timestamp with time zone DEFAULT now() NOT NULL
+    updated_at timestamp with time zone DEFAULT now() NOT NULL,
+    logo_file_id integer
 );
 
 
@@ -1431,6 +1470,13 @@ ALTER TABLE ONLY public.users ALTER COLUMN id SET DEFAULT nextval('public.users_
 --
 
 ALTER TABLE ONLY public.workspace_invites ALTER COLUMN id SET DEFAULT nextval('public.workspace_invites_id_seq'::regclass);
+
+
+--
+-- Name: workspace_join_requests id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_join_requests ALTER COLUMN id SET DEFAULT nextval('public.workspace_join_requests_id_seq'::regclass);
 
 
 --
@@ -1740,6 +1786,14 @@ ALTER TABLE ONLY public.workspace_invites
 
 ALTER TABLE ONLY public.workspace_invites
     ADD CONSTRAINT workspace_invites_token_unique UNIQUE (token);
+
+
+--
+-- Name: workspace_join_requests workspace_join_requests_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_join_requests
+    ADD CONSTRAINT workspace_join_requests_pkey PRIMARY KEY (id);
 
 
 --
@@ -2251,6 +2305,27 @@ CREATE INDEX workspace_invites_workspace_id_idx ON public.workspace_invites USIN
 
 
 --
+-- Name: workspace_join_requests_email_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_join_requests_email_idx ON public.workspace_join_requests USING btree (email);
+
+
+--
+-- Name: workspace_join_requests_pending_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX workspace_join_requests_pending_idx ON public.workspace_join_requests USING btree (workspace_id, email) WHERE ((status)::text = 'pending'::text);
+
+
+--
+-- Name: workspace_join_requests_workspace_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX workspace_join_requests_workspace_idx ON public.workspace_join_requests USING btree (workspace_id, status);
+
+
+--
 -- Name: workspace_members_role_id_idx; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -2269,6 +2344,13 @@ CREATE INDEX workspace_members_user_id_idx ON public.workspace_members USING btr
 --
 
 CREATE UNIQUE INDEX workspace_members_ws_user_idx ON public.workspace_members USING btree (workspace_id, user_id);
+
+
+--
+-- Name: workspace_members_ws_username_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX workspace_members_ws_username_idx ON public.workspace_members USING btree (workspace_id, lower((username)::text)) WHERE (username IS NOT NULL);
 
 
 --
@@ -2945,6 +3027,22 @@ ALTER TABLE ONLY public.workspace_invites
 
 
 --
+-- Name: workspace_join_requests workspace_join_requests_decided_by_id_users_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_join_requests
+    ADD CONSTRAINT workspace_join_requests_decided_by_id_users_id_fk FOREIGN KEY (decided_by_id) REFERENCES public.users(id);
+
+
+--
+-- Name: workspace_join_requests workspace_join_requests_workspace_id_workspaces_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspace_join_requests
+    ADD CONSTRAINT workspace_join_requests_workspace_id_workspaces_id_fk FOREIGN KEY (workspace_id) REFERENCES public.workspaces(id);
+
+
+--
 -- Name: workspace_members workspace_members_role_id_workspace_roles_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -2974,6 +3072,14 @@ ALTER TABLE ONLY public.workspace_members
 
 ALTER TABLE ONLY public.workspace_roles
     ADD CONSTRAINT workspace_roles_workspace_id_workspaces_id_fk FOREIGN KEY (workspace_id) REFERENCES public.workspaces(id);
+
+
+--
+-- Name: workspaces workspaces_logo_file_id_files_id_fk; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.workspaces
+    ADD CONSTRAINT workspaces_logo_file_id_files_id_fk FOREIGN KEY (logo_file_id) REFERENCES public.files(id) ON DELETE SET NULL;
 
 
 --

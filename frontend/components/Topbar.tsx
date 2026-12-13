@@ -10,7 +10,7 @@ import Avatar from "./Avatar";
 import { useRouter } from "next/navigation";
 import { publishWorkspaceTaskChange } from "@/lib/workspaceTaskChanges";
 import { openSocket } from "@/lib/socket";
-import { API_URL, getAuthHeaders, logout } from "@/lib/apis";
+import { API_URL, getAuthHeaders, getAuthToken, logout, subscribeToProfileChanges } from "@/lib/apis";
 import { toggleMobileSidebar } from "./Sidebar";
 import { toast } from "@/lib/toast";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
@@ -68,17 +68,30 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
 
   // Load the profile when the page didn't provide it, and again whenever Settings changes it.
   useEffect(() => {
+    let pending: AbortController | undefined;
     const loadProfile = () => {
-      fetch(`${API_URL}/auth/me`, { headers: getAuthHeaders() })
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      const token = getAuthToken();
+      if (!token) return;
+      fetch(`${API_URL}/auth/me`, {
+        headers: getAuthHeaders(),
+        cache: "no-store",
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
+      })
         .then(res => (res.ok ? res.json() : null))
         .then(data => {
-          if (data) setCurrentUser(data);
+          if (data && !request.signal.aborted && getAuthToken() === token) setCurrentUser(data);
         })
         .catch(() => {});
     };
     if (!user) loadProfile();
-    window.addEventListener("profile-updated", loadProfile);
-    return () => window.removeEventListener("profile-updated", loadProfile);
+    const unsubscribe = subscribeToProfileChanges(loadProfile);
+    return () => {
+      unsubscribe();
+      pending?.abort();
+    };
   }, [user]);
 
   useEffect(() => {
@@ -87,7 +100,6 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
   const showUnreadBadge = currentUser?.inAppNotifications !== false;
 
   // Workspace owners hold every permission, so can() covers them too.
-  const isSuperAdminOrOwner = Boolean(currentWorkspace?.isOwner);
 
   // Pages the user can open (the same rules as the sidebar).
   const visiblePages = [
@@ -108,9 +120,9 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
   ];
 
   const visibleQuickActions = [
-    ...(isSuperAdminOrOwner || can("tasks:create") ? [{ name: "Create New Task", icon: CheckCircle2, path: "/boards" }] : []),
-    ...(isSuperAdminOrOwner || can("channels:create") ? [{ name: "Create New Channel", icon: Hash, isChannel: true, path: "/chat?create=true" }] : []),
-    ...(isSuperAdminOrOwner || can("members:invite") ? [{ name: "Add Team Member", icon: Plus, path: "/teams" }] : []),
+    ...(can("tasks:create") ? [{ name: "Create New Task", icon: CheckCircle2, path: "/boards" }] : []),
+    ...(can("channels:create") ? [{ name: "Create New Channel", icon: Hash, isChannel: true, path: "/chat?create=true" }] : []),
+    ...(can("members:invite") ? [{ name: "Add Team Member", icon: Plus, path: "/teams" }] : []),
   ];
 
   const visibleSearchResults = [
@@ -119,7 +131,6 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
   ];
 
   const visibleCreateMenuItems = createMenuItems.filter((item) => {
-    if (isSuperAdminOrOwner) return true;
     if (item.name === "New Task") return can("tasks:create");
     if (item.name === "New Project") return can("projects:create");
     if (item.name === "New Channel") return can("channels:create");

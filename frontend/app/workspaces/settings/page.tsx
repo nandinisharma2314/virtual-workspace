@@ -37,7 +37,6 @@ interface WorkspaceRole {
   workspaceId: number;
   name: string;
   description: string | null;
-  isSystem: boolean;
   permissions: string[];
 }
 
@@ -51,6 +50,7 @@ interface WorkspaceMember {
   status: string;
   joinedAt: string;
   customRoleLabel?: string | null;
+  username?: string | null;
   roleId?: number | null;
   roleName?: string | null;
   roleIsSystem?: boolean;
@@ -96,8 +96,12 @@ export default function WorkspaceSettingsPage() {
   const { currentWorkspace, can, refreshWorkspaces, leaveWorkspace, isLoading: wsLoading } = useWorkspace();
 
   const isOwner = Boolean(currentWorkspace?.isOwner);
-  const canManageAdminRole =
-    isOwner || currentWorkspace?.currentMember?.roleName === "Admin";
+  // Non-owners may only assign roles whose permissions they hold themselves.
+  const canGrantRole = (role: { permissions?: string[] }) =>
+    isOwner ||
+    (role.permissions || []).every((p) =>
+      (currentWorkspace?.currentMember?.permissions ?? []).includes(p),
+    );
   const canManageRoles = isOwner || can("roles:manage");
   const canAssignRoles = isOwner || can("members:assign_role");
   const canRemoveMembers = isOwner || can("members:remove");
@@ -325,63 +329,7 @@ export default function WorkspaceSettingsPage() {
       setSelectedPermissions(permissionsList.map((p) => p.key));
     } else if (templateName === "clear") {
       setSelectedPermissions([]);
-    } else if (templateName === "team_lead") {
-      setSelectedPermissions([
-        "projects:read_all",
-        "projects:assign",
-        "boards:create",
-        "boards:read_all",
-        "boards:edit",
-        "tasks:create",
-        "tasks:read_all",
-        "tasks:edit_all",
-        "tasks:assign",
-        "sprints:manage",
-        "channels:create",
-        "files:manage",
-        "documents:manage",
-        "meetings:create",
-        "meetings:manage",
-        "reports:view",
-      ]);
-    } else if (templateName === "manager") {
-      setSelectedPermissions([
-        "members:invite",
-        "projects:create",
-        "projects:read_all",
-        "projects:edit",
-        "projects:assign",
-        "boards:create",
-        "boards:read_all",
-        "boards:edit",
-        "boards:delete",
-        "tasks:create",
-        "tasks:read_all",
-        "tasks:edit_all",
-        "tasks:assign",
-        "sprints:manage",
-        "teams:manage",
-        "channels:create",
-        "files:manage",
-        "files:delete_any",
-        "documents:manage",
-        "documents:delete_any",
-        "meetings:create",
-        "meetings:manage",
-        "reports:view",
-      ]);
-    } else if (templateName === "employee") {
-      setSelectedPermissions([
-        "projects:read_assigned",
-        "boards:read_all",
-        "tasks:create",
-        "tasks:read_assigned",
-        "tasks:edit_assigned",
-        "files:manage",
-        "documents:manage",
-        "meetings:create",
-      ]);
-    }
+}
   };
 
   // Open Create/Edit Role modal
@@ -404,7 +352,7 @@ export default function WorkspaceSettingsPage() {
   // Save Role
   const handleSaveRole = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!workspaceId || !roleName.trim() || editingRole?.isSystem) return;
+    if (!workspaceId || !roleName.trim()) return;
 
     setIsSubmittingRole(true);
     try {
@@ -444,14 +392,10 @@ export default function WorkspaceSettingsPage() {
   // Delete Role
   const handleDeleteRole = async (role: WorkspaceRole) => {
     if (!workspaceId) return;
-    if (role.isSystem) {
-      toast.error("System built-in roles cannot be deleted");
-      return;
-    }
 
     if (
       !confirm(
-        `Are you sure you want to delete role "${role.name}"? Members assigned to this role will automatically revert to Normal Employee.`
+        `Are you sure you want to delete role "${role.name}"? Members assigned to this role will lose it (no role assigned).`
       )
     ) {
       return;
@@ -478,7 +422,7 @@ export default function WorkspaceSettingsPage() {
   // Update Member Role
   const handleSaveMemberRole = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!workspaceId || !editingMember || !editingMemberRoleId) return;
+    if (!workspaceId || !editingMember) return;
     setIsUpdatingMemberRole(true);
     try {
       const res = await fetch(`${API_URL}/workspaces/${workspaceId}/members/${editingMember.userId}`, {
@@ -487,7 +431,9 @@ export default function WorkspaceSettingsPage() {
           "Content-Type": "application/json",
           ...getAuthHeaders(),
         },
-        body: JSON.stringify({ roleId: Number(editingMemberRoleId) }),
+        body: JSON.stringify({
+          roleId: editingMemberRoleId ? Number(editingMemberRoleId) : null,
+        }),
       });
 
       if (res.ok) {
@@ -561,9 +507,8 @@ export default function WorkspaceSettingsPage() {
   // Open Invite Modal
   const handleOpenInviteModal = () => {
     setInviteEmail("");
-    // Default to 'Normal Employee' role
-    const defaultEmp = workspaceRoles.find((r) => r.name === "Normal Employee");
-    setInviteRoleId(defaultEmp ? defaultEmp.id : workspaceRoles[0]?.id || "");
+    // No role preselected: the inviter picks one (or none) per invitation.
+    setInviteRoleId("");
     setInviteCustomLabel("");
     setIsInviteModalOpen(true);
   };
@@ -571,7 +516,7 @@ export default function WorkspaceSettingsPage() {
   // Submit Invite
   const handleSendInvite = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!workspaceId || !inviteEmail.trim() || !inviteRoleId) return;
+    if (!workspaceId || !inviteEmail.trim()) return;
 
     setIsSubmittingInvite(true);
     try {
@@ -583,7 +528,7 @@ export default function WorkspaceSettingsPage() {
         },
         body: JSON.stringify({
           email: inviteEmail.trim(),
-          roleId: Number(inviteRoleId),
+          ...(inviteRoleId ? { roleId: Number(inviteRoleId) } : {}),
           customRoleLabel: inviteCustomLabel.trim() || undefined,
         }),
       });
@@ -743,11 +688,9 @@ export default function WorkspaceSettingsPage() {
   // Filtered and hierarchy-sorted members
   const filteredMembers = useMemo(() => {
     const getRoleRank = (m: WorkspaceMember) => {
-      if (m.userId === currentWorkspace?.ownerId || m.roleName === "Admin") return 0;
-      if (m.roleName === "Manager") return 1;
-      if (m.roleName === "Team Lead") return 2;
-      if (m.roleName === "Normal Employee") return 4;
-      return 3;
+      // Owner first; everyone else alphabetical (custom roles have no inherent rank).
+      if (m.userId === currentWorkspace?.ownerId) return 0;
+      return 1;
     };
 
     return workspaceMembers
@@ -779,18 +722,7 @@ export default function WorkspaceSettingsPage() {
   }, [workspaceMembers]);
 
   const orderedFilterRoles = useMemo(() => {
-    const order = new Map<string, number>([
-      ["Admin", 0],
-      ["Manager", 1],
-      ["Team Lead", 2],
-      ["Normal Employee", 4],
-    ]);
-    return [...workspaceRoles].sort((a, b) => {
-      const rankA = order.get(a.name) ?? 3;
-      const rankB = order.get(b.name) ?? 3;
-      if (rankA !== rankB) return rankA - rankB;
-      return a.name.localeCompare(b.name);
-    });
+    return [...workspaceRoles].sort((a, b) => a.name.localeCompare(b.name));
   }, [workspaceRoles]);
 
   // Dynamic Available Tabs based on permissions
@@ -985,15 +917,21 @@ export default function WorkspaceSettingsPage() {
               </div>
 
               {/* Roles Cards Grid */}
+              {workspaceRoles.length === 0 && (
+                <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-6 text-center">
+                  <p className="text-sm font-bold text-gray-800">No roles yet</p>
+                  <p className="mt-1 text-xs font-medium text-gray-500">
+                    The workspace owner has full access. Create roles (Manager, Lead, or any
+                    designation you need) and assign them to members to control what each
+                    role can do — members without a role have access to chat and their
+                    assigned work only.
+                  </p>
+                </div>
+              )}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                 {workspaceRoles.map((role) => {
                   const permCount = role.permissions?.length || 0;
-                  const isOwnerAdmin = role.name === "Admin";
-                  const badgeColor = isOwnerAdmin
-                    ? "bg-purple-50 text-purple-700 border-purple-200"
-                    : role.isSystem
-                    ? "bg-blue-50 text-blue-700 border-blue-200"
-                    : "bg-emerald-50 text-emerald-700 border-emerald-200";
+                  const badgeColor = "bg-emerald-50 text-emerald-700 border-emerald-200";
 
                   return (
                     <div
@@ -1005,7 +943,7 @@ export default function WorkspaceSettingsPage() {
                           <span
                             className={`inline-flex items-center rounded-lg border px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${badgeColor}`}
                           >
-                            {role.isSystem ? "Built-in System Role" : "Custom Role"}
+                            {"Custom Role"}
                           </span>
                           <span className="text-[11px] font-bold text-gray-400">
                             {permCount} {permCount === 1 ? "Permission" : "Permissions"}
@@ -1050,10 +988,10 @@ export default function WorkspaceSettingsPage() {
                           className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
                         >
                           <Edit3 size={13} />
-                          <span>{canManageRoles ? (role.isSystem ? "View Matrix" : "Edit Role") : "View Matrix"}</span>
+                          <span>{canManageRoles ? "Edit Role" : "View Matrix"}</span>
                         </button>
 
-                        {canManageRoles && !role.isSystem && (
+                        {canManageRoles && (
                           <button
                             onClick={() => handleDeleteRole(role)}
                             className="flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 transition-colors cursor-pointer p-1 rounded-lg hover:bg-rose-50"
@@ -1206,21 +1144,16 @@ export default function WorkspaceSettingsPage() {
                     </thead>
                     <tbody className="divide-y divide-gray-100 text-xs">
                       {filteredMembers.map((m) => {
-                        // Owner, self, and higher/equal-tier roles cannot be modified by non-admins.
+                        // The owner row and your own row can't be managed here; the
+                        // server additionally enforces permission-subset rules.
                         const isOwnerRow = m.userId === currentWorkspace.ownerId;
                         const isMe = m.userId === currentUserId;
-                        const targetIsAdmin = isOwnerRow || m.roleName === "Admin";
-                        const targetIsManager = m.roleName === "Manager";
-                        const targetIsTeamLead = m.roleName === "Team Lead";
-                        const targetIsEmployee = m.roleName === "Normal Employee";
                         const canManageThisMember =
-                          !isOwnerRow &&
-                          !isMe &&
-                          (canManageAdminRole || (!targetIsAdmin && !targetIsManager));
+                          !isOwnerRow && !isMe && (isOwner || canAssignRoles || canRemoveMembers);
                         const canChangeRole = canAssignRoles && canManageThisMember;
                         const canRemoveThisMember = canManageThisMember && canRemoveMembers;
 
-                        const displayRole = targetIsAdmin ? "Admin" : m.roleName || "Member";
+                        const displayRole = isOwnerRow ? "Owner" : m.roleName || "Member";
                         const initials = (m.name || m.email || "U")
                           .trim()
                           .split(/\s+/)
@@ -1228,25 +1161,13 @@ export default function WorkspaceSettingsPage() {
                           .map((part) => part[0]?.toUpperCase() || "")
                           .join("");
 
-                        const avatarGradient = targetIsAdmin
+                        const avatarGradient = isOwnerRow
                           ? "from-indigo-600 to-violet-600"
-                          : targetIsManager
-                            ? "from-violet-500 to-fuchsia-600"
-                            : targetIsTeamLead
-                              ? "from-amber-500 to-orange-500"
-                              : targetIsEmployee
-                                ? "from-sky-500 to-blue-600"
-                                : "from-teal-500 to-emerald-600";
+                          : "from-teal-500 to-emerald-600";
 
-                        const roleBadgeStyle = targetIsAdmin
+                        const roleBadgeStyle = isOwnerRow
                           ? "bg-indigo-50 text-indigo-700 border-indigo-200/80"
-                          : targetIsManager
-                            ? "bg-violet-50 text-violet-700 border-violet-200/80"
-                            : targetIsTeamLead
-                              ? "bg-amber-50 text-amber-800 border-amber-200/80"
-                              : targetIsEmployee
-                                ? "bg-slate-100/90 text-slate-700 border-slate-200"
-                                : "bg-teal-50 text-teal-700 border-teal-200/80";
+                          : "bg-teal-50 text-teal-700 border-teal-200/80";
 
                         return (
                           <tr key={m.memberId} className="group hover:bg-indigo-50/25 transition-colors">
@@ -1270,7 +1191,10 @@ export default function WorkspaceSettingsPage() {
                                       </span>
                                     )}
                                   </div>
-                                  <div className="text-[11px] text-gray-400 font-medium truncate">{m.email}</div>
+                                  <div className="text-[11px] text-gray-400 font-medium truncate">
+                                    {m.email}
+                                    {m.username ? <span className="text-gray-500"> · @{m.username}</span> : null}
+                                  </div>
                                 </div>
                               </div>
                             </td>
@@ -1278,7 +1202,7 @@ export default function WorkspaceSettingsPage() {
                             {/* Assigned Role Badge */}
                             <td className="py-3.5 px-5">
                               <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${roleBadgeStyle}`}>
-                                {targetIsAdmin ? (
+                                {isOwnerRow ? (
                                   <Shield size={12} className="text-indigo-600 shrink-0" />
                                 ) : !canChangeRole ? (
                                   <Lock size={11} className="opacity-60 shrink-0" />
@@ -1623,13 +1547,13 @@ export default function WorkspaceSettingsPage() {
                 <div>
                   <h3 id="workspace-role-dialog-title" className="text-lg font-black text-gray-900 tracking-tight">
                     {editingRole
-                      ? canManageRoles && !editingRole.isSystem
+                      ? canManageRoles
                         ? `Edit Role: ${editingRole.name}`
                         : `View Role Matrix: ${editingRole.name}`
                       : "Create Custom Role"}
                   </h3>
                   <p className="text-xs text-gray-500 font-medium">
-                    {canManageRoles && !editingRole?.isSystem
+                    {canManageRoles
                       ? "Configure granular capabilities and assign permission checkboxes."
                       : "View capabilities and permissions assigned to this role."}
                   </p>
@@ -1655,7 +1579,7 @@ export default function WorkspaceSettingsPage() {
                     type="text"
                     id="workspace-role-name"
                     required
-                    disabled={!canManageRoles || editingRole?.isSystem}
+                    disabled={!canManageRoles}
                     placeholder="e.g. Tech Lead, QA Lead"
                     value={roleName}
                     onChange={(e) => setRoleName(e.target.value)}
@@ -1670,7 +1594,7 @@ export default function WorkspaceSettingsPage() {
                   <input
                     type="text"
                     id="workspace-role-description"
-                    disabled={!canManageRoles || editingRole?.isSystem}
+                    disabled={!canManageRoles}
                     placeholder="Brief summary of duties..."
                     value={roleDesc}
                     onChange={(e) => setRoleDesc(e.target.value)}
@@ -1680,7 +1604,7 @@ export default function WorkspaceSettingsPage() {
               </div>
 
               {/* Template Presets */}
-              {canManageRoles && !editingRole?.isSystem && (
+              {canManageRoles && (
                 <div className="rounded-2xl bg-indigo-50/50 border border-indigo-100/70 p-3.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
                     <Layers size={14} className="text-indigo-600" />
@@ -1693,27 +1617,6 @@ export default function WorkspaceSettingsPage() {
                       className="rounded-lg bg-white border border-indigo-200/80 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-600 hover:text-white transition-all cursor-pointer shadow-2xs"
                     >
                       Select All
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyTemplate("manager")}
-                      className="rounded-lg bg-white border border-indigo-200/80 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-600 hover:text-white transition-all cursor-pointer shadow-2xs"
-                    >
-                      Manager Template
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyTemplate("team_lead")}
-                      className="rounded-lg bg-white border border-indigo-200/80 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-600 hover:text-white transition-all cursor-pointer shadow-2xs"
-                    >
-                      Team Lead Template
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleApplyTemplate("employee")}
-                      className="rounded-lg bg-white border border-indigo-200/80 px-2.5 py-1 text-[11px] font-bold text-indigo-700 hover:bg-indigo-600 hover:text-white transition-all cursor-pointer shadow-2xs"
-                    >
-                      Normal Employee Template
                     </button>
                     <button
                       type="button"
@@ -1777,9 +1680,9 @@ export default function WorkspaceSettingsPage() {
                               <input
                                 type="checkbox"
                                 checked={isChecked}
-                                disabled={!canManageRoles || editingRole?.isSystem}
+                                disabled={!canManageRoles}
                                 onChange={(e) => {
-                                  if (!canManageRoles || editingRole?.isSystem) return;
+                                  if (!canManageRoles) return;
                                   if (e.target.checked) {
                                     setSelectedPermissions([...selectedPermissions, p.key]);
                                   } else {
@@ -1817,9 +1720,9 @@ export default function WorkspaceSettingsPage() {
                     onClick={() => setIsRoleModalOpen(false)}
                     className="rounded-xl px-4 py-2 text-xs font-bold text-gray-600 hover:bg-gray-100 transition-colors cursor-pointer"
                   >
-                    {canManageRoles && !editingRole?.isSystem ? "Cancel" : "Close"}
+                    {canManageRoles ? "Cancel" : "Close"}
                   </button>
-                  {canManageRoles && !editingRole?.isSystem && (
+                  {canManageRoles && (
                     <button
                       type="submit"
                       disabled={isSubmittingRole || !roleName.trim()}
@@ -1892,14 +1795,10 @@ export default function WorkspaceSettingsPage() {
                   onChange={(e) => setEditingMemberRoleId(e.target.value ? Number(e.target.value) : "")}
                   className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-xs font-bold text-gray-800 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
                 >
-                  {!editingMemberRoleId && (
-                    <option value="" disabled>
-                      Select a role
-                    </option>
-                  )}
+                  <option value="">No role</option>
                   {(() => {
-                    const assignableRoles = workspaceRoles.filter(
-                      (role) => role.name !== "Admin" && (canManageAdminRole || role.name !== "Manager"),
+                    const assignableRoles = workspaceRoles.filter((role) =>
+                      canGrantRole(role),
                     );
                     return (
                       <>
@@ -1991,29 +1890,23 @@ export default function WorkspaceSettingsPage() {
 
               <div>
                 <label htmlFor="workspace-invite-role" className="block text-xs font-bold text-gray-700 mb-1.5">
-                  Assigned Workspace Role <span className="text-rose-500">*</span>
+                  Assigned Workspace Role{" "}
+                  <span className="text-gray-400 font-normal">(optional — choose before sending)</span>
                 </label>
                 <select
-                  required
                   id="workspace-invite-role"
                   value={inviteRoleId}
-                  onChange={(e) => setInviteRoleId(Number(e.target.value))}
+                  onChange={(e) =>
+                    setInviteRoleId(e.target.value ? Number(e.target.value) : "")
+                  }
                   className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-xs font-bold text-gray-800 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 transition-all cursor-pointer"
                 >
-                  <option value="" disabled>
-                    Select a role
-                  </option>
-                  {workspaceRoles
-                    .filter(
-                      (role) =>
-                        role.name !== "Admin" &&
-                        (canManageAdminRole || role.name !== "Manager"),
-                    )
-                    .map((r) => (
+                  <option value="">No role yet — assign one later</option>
+                  {workspaceRoles.filter(canGrantRole).map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.name} {r.isSystem ? "(Built-in)" : "(Custom)"}
+                      {r.name}
                     </option>
-                    ))}
+                  ))}
                 </select>
               </div>
 
@@ -2042,7 +1935,7 @@ export default function WorkspaceSettingsPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isSubmittingInvite || !inviteEmail.trim() || !inviteRoleId}
+                  disabled={isSubmittingInvite || !inviteEmail.trim()}
                   className="rounded-xl bg-indigo-600 px-5 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   {isSubmittingInvite ? "Sending..." : "Send Invitation"}

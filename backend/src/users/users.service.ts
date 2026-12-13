@@ -6,8 +6,8 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
-import { createHash } from 'crypto';
-import { and, eq, gt, or, sql } from 'drizzle-orm';
+import { createHash, randomBytes } from 'crypto';
+import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 
 import { DatabaseService } from '../database/database.service.js';
 import {
@@ -104,8 +104,13 @@ export class UsersService {
       throw new ConflictException('Email already registered');
     }
 
-    // Hash password before storing it
-    const hashedPassword = await bcrypt.hash(password, 10);
+    // Hash password before storing it. Code-verified sign-ups may omit the
+    // password (the emailed code is their credential); give them an unguessable
+    // placeholder that no submitted password can match.
+    const hashedPassword = await bcrypt.hash(
+      password || randomBytes(32).toString('hex'),
+      10,
+    );
 
     try {
       return await this.database.db.transaction(async (tx) => {
@@ -272,22 +277,33 @@ export class UsersService {
       .where(eq(users.id, userId));
   }
 
-  /** Stores a verification link token, for the current address or for `pendingEmail`. */
-  async saveEmailVerification(
+  /** Replaces the expected link without overwriting a concurrent verification or email change. */
+  async replaceEmailVerification(
     userId: number,
-    token: string,
-    expires: Date,
-    pendingEmail: string | null,
+    expectedToken: string | null,
+    verification: Pick<
+      typeof users.$inferSelect,
+      'emailVerificationToken' | 'emailVerificationExpires' | 'pendingEmail'
+    >,
+    requireUnverified = false,
   ) {
-    await this.database.db
+    const [saved] = await this.database.db
       .update(users)
       .set({
-        emailVerificationToken: token,
-        emailVerificationExpires: expires,
-        pendingEmail,
+        ...verification,
         updatedAt: new Date(),
       })
-      .where(eq(users.id, userId));
+      .where(
+        and(
+          eq(users.id, userId),
+          sql`${users.emailVerificationToken} is not distinct from ${expectedToken}`,
+          requireUnverified
+            ? and(isNull(users.emailVerifiedAt), isNull(users.pendingEmail))
+            : undefined,
+        ),
+      )
+      .returning({ id: users.id });
+    return Boolean(saved);
   }
 
   async findByVerificationToken(token: string) {
@@ -428,6 +444,18 @@ export class UsersService {
       )
       .returning({ id: signupEmailVerifications.id });
     return Boolean(row);
+  }
+
+  /** Clears a code after it was used to sign in (passwordless login consumes the code). */
+  async clearSignupCode(email: string) {
+    await this.database.db
+      .update(signupEmailVerifications)
+      .set({
+        codeHash: null,
+        attempts: 0,
+        updatedAt: sql`now()`,
+      })
+      .where(eq(signupEmailVerifications.email, normalizeEmail(email)));
   }
 
   /** Consumes a verification token exactly once; returns false when missing or expired. */

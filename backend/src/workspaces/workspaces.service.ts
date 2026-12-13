@@ -18,6 +18,7 @@ import {
   workspaceRoles,
   workspaceMembers,
   workspaceInvites,
+  workspaceJoinRequests,
   users,
   projects,
   tasks,
@@ -49,12 +50,12 @@ import {
   UpdateMemberDto,
 } from './dto/member-management.dto.js';
 import {
-  DEFAULT_ROLE_PERMISSIONS,
   PERMISSION_DEFINITIONS,
   PermissionDefinition,
   WorkspacePermission,
 } from './workspace-permissions.js';
 import { WorkspaceAccess, hasPermission } from './workspace-access.js';
+import { postgresCode } from '../common/database-exception.filter.js';
 
 const KNOWN_PERMISSIONS = new Set<string>(
   PERMISSION_DEFINITIONS.map((p) => p.key),
@@ -126,50 +127,65 @@ export class WorkspacesService {
     return `${slugBase}-${randomBytes(3).toString('hex')}`;
   }
 
-  /** Creates the four built-in roles and returns the Admin role. */
-  private async createDefaultRoles(db: DbExecutor, workspaceId: number) {
-    const roles = await db
-      .insert(workspaceRoles)
-      .values([
-        {
-          workspaceId,
-          name: 'Admin',
-          description:
-            'Full administrative access to workspace settings, roles, and members',
-          isSystem: true,
-          permissions: DEFAULT_ROLE_PERMISSIONS.Admin,
-        },
-        {
-          workspaceId,
-          name: 'Manager',
-          description:
-            'Can manage projects, assign tasks, oversee teams and invite members',
-          isSystem: true,
-          permissions: DEFAULT_ROLE_PERMISSIONS.Manager,
-        },
-        {
-          workspaceId,
-          name: 'Team Lead',
-          description:
-            'Works under a manager; can lead assigned team members, oversee tasks, projects, and sprints',
-          isSystem: true,
-          permissions: DEFAULT_ROLE_PERMISSIONS['Team Lead'],
-        },
-        {
-          workspaceId,
-          name: 'Normal Employee',
-          description:
-            'Can view and update assigned projects, tasks, and log time',
-          isSystem: true,
-          permissions: DEFAULT_ROLE_PERMISSIONS['Normal Employee'],
-        },
-      ])
-      .returning();
-
-    return roles.find((r) => r.name === 'Admin')!;
+  /** Derives a username base from a display name (first word) or the email local part. */
+  private usernameBase(name: string | null | undefined, email: string) {
+    const clean = (value: string) =>
+      value
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '')
+        .replace(/^[^a-z0-9]+/, '')
+        .slice(0, 40);
+    const fromName = clean((name || '').trim().split(/\s+/)[0] || '');
+    if (fromName) return fromName;
+    const fromEmail = clean(email.split('@')[0] || '');
+    return fromEmail || 'user';
   }
 
-  /** Creates a workspace owned by `userId` with default roles, owner membership and #general. */
+  /** Finds an unused @handle in this workspace, suffixing collisions (-2, -3, …). */
+  private async generateUsername(
+    db: DbExecutor,
+    workspaceId: number,
+    name: string | null | undefined,
+    email: string,
+  ) {
+    const base = this.usernameBase(name, email);
+    let candidate = base;
+    for (let n = 2; n <= 999; n++) {
+      const [taken] = await db
+        .select({ id: workspaceMembers.id })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            sql`lower(${workspaceMembers.username}) = ${candidate}`,
+          ),
+        )
+        .limit(1);
+      if (!taken) return candidate;
+      candidate = `${base.slice(0, 57)}-${n}`;
+    }
+    return `${base.slice(0, 55)}-${randomBytes(4).toString('hex')}`;
+  }
+
+  private async usernameForNewMember(
+    db: DbExecutor,
+    workspaceId: number,
+    userId: number,
+  ) {
+    const [user] = await db
+      .select({ name: users.name, email: users.email })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    return this.generateUsername(
+      db,
+      workspaceId,
+      user?.name,
+      user?.email ?? '',
+    );
+  }
+
+  /** Creates a workspace owned by `userId` with owner membership and #general (no seeded roles: the owner creates roles as needed). */
   private async createWorkspaceRecords(
     db: DbExecutor,
     userId: number,
@@ -178,20 +194,25 @@ export class WorkspacesService {
       slug: string;
       description: string | null;
       logo: string | null;
+      ownerUsername?: string | null;
     },
   ) {
-    const [newWorkspace] = await db
+    const inserted = await db
       .insert(workspaces)
       .values({ ...values, ownerId: userId })
       .returning();
+    const newWorkspace = inserted[0];
 
-    const adminRole = await this.createDefaultRoles(db, newWorkspace.id);
-
+    // No seeded roles: the owner has full access by ownership and creates
+    // whatever custom roles/designations the workspace needs.
     await db.insert(workspaceMembers).values({
       workspaceId: newWorkspace.id,
       userId,
-      roleId: adminRole.id,
+      roleId: null,
       customRoleLabel: 'Workspace Owner',
+      username:
+        values.ownerUsername ??
+        (await this.usernameForNewMember(db, newWorkspace.id, userId)),
       status: 'active',
     });
 
@@ -211,16 +232,57 @@ export class WorkspacesService {
       throw new BadRequestException('Workspace name is required');
     }
 
-    const workspace = await this.dbService.db.transaction((tx) =>
-      this.createWorkspaceRecords(tx, userId, {
-        name,
-        slug: this.buildSlug(name),
-        description: dto.description?.trim() || null,
-        logo: dto.logo || null,
-      }),
-    );
+    const chosenSlug = dto.slug?.trim().toLowerCase() || null;
+    const ownerUsername = dto.ownerUsername?.trim().toLowerCase() || null;
+    if (ownerUsername && !/^[a-z0-9][a-z0-9._-]*$/.test(ownerUsername)) {
+      throw new BadRequestException(
+        'Usernames start with a letter or number and may contain letters, numbers, periods, underscores, and hyphens.',
+      );
+    }
+    if (chosenSlug && !(await this.isSlugAvailable(chosenSlug))) {
+      throw new ConflictException(
+        'That workspace URL is already taken. Choose a different one.',
+      );
+    }
+
+    let workspace: typeof workspaces.$inferSelect;
+    try {
+      workspace = await this.dbService.db.transaction((tx) =>
+        this.createWorkspaceRecords(tx, userId, {
+          name,
+          slug: chosenSlug ?? this.buildSlug(name),
+          description: dto.description?.trim() || null,
+          logo: dto.logo || null,
+          ownerUsername,
+        }),
+      );
+    } catch (err) {
+      // 23505 = unique_violation: a chosen slug was taken between check and insert.
+      if (postgresCode(err) === '23505') {
+        throw new ConflictException(
+          'That workspace URL is already taken. Choose a different one.',
+        );
+      }
+      throw err;
+    }
 
     return this.getWorkspaceById(workspace.id, userId);
+  }
+
+  /** Whether a workspace URL slug can still be claimed. */
+  async isSlugAvailable(rawSlug: string) {
+    const slug = rawSlug.trim().toLowerCase();
+    if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length > 64) {
+      throw new BadRequestException(
+        'Workspace URLs may only contain letters, numbers, and hyphens.',
+      );
+    }
+    const [existing] = await this.dbService.db
+      .select({ id: workspaces.id })
+      .from(workspaces)
+      .where(sql`lower(${workspaces.slug}) = ${slug}`)
+      .limit(1);
+    return !existing;
   }
 
   async getUserWorkspaces(userId: number) {
@@ -241,6 +303,8 @@ export class WorkspacesService {
         workspaceSlug: workspaces.slug,
         workspaceDescription: workspaces.description,
         workspaceLogo: workspaces.logo,
+        workspaceLogoFileId: workspaces.logoFileId,
+        memberUsername: workspaceMembers.username,
         ownerId: workspaces.ownerId,
         createdAt: workspaces.createdAt,
       })
@@ -263,12 +327,14 @@ export class WorkspacesService {
         slug: r.workspaceSlug,
         description: r.workspaceDescription,
         logo: r.workspaceLogo,
+        logoFileId: r.workspaceLogoFileId,
         ownerId: r.ownerId,
         isOwner,
         createdAt: r.createdAt,
         currentMember: {
           roleId: r.roleId,
-          roleName: isOwner ? 'Admin' : r.roleName || 'Member',
+          username: r.memberUsername,
+          roleName: isOwner ? 'Owner' : r.roleName || 'Member',
           customRoleLabel: r.customRoleLabel || r.roleName || 'Member',
           permissions: isOwner
             ? PERMISSION_DEFINITIONS.map((p) => p.key)
@@ -278,7 +344,21 @@ export class WorkspacesService {
     });
   }
 
-  async getWorkspaceById(workspaceId: number, userId: number) {
+  async getWorkspaceById(
+    workspaceId: number,
+    userId: number,
+  ): Promise<
+    typeof workspaces.$inferSelect & {
+      isOwner: boolean;
+      currentMember: {
+        roleId: number | null;
+        username: string | null;
+        roleName: string;
+        customRoleLabel: string;
+        permissions: string[];
+      };
+    }
+  > {
     const access = await this.requireAccess(userId, workspaceId);
 
     const [ws] = await this.dbService.db
@@ -287,7 +367,10 @@ export class WorkspacesService {
       .where(eq(workspaces.id, workspaceId));
 
     const [member] = await this.dbService.db
-      .select({ roleId: workspaceMembers.roleId })
+      .select({
+        roleId: workspaceMembers.roleId,
+        username: workspaceMembers.username,
+      })
       .from(workspaceMembers)
       .where(
         and(
@@ -301,6 +384,7 @@ export class WorkspacesService {
       isOwner: access.isOwner,
       currentMember: {
         roleId: member?.roleId ?? null,
+        username: member?.username ?? null,
         roleName: access.role,
         customRoleLabel: access.customRoleLabel,
         permissions: access.permissions,
@@ -321,6 +405,7 @@ export class WorkspacesService {
         slug: workspaces.slug,
         description: workspaces.description,
         logo: workspaces.logo,
+        logoFileId: workspaces.logoFileId,
       })
       .from(workspaces)
       .where(sql`lower(${workspaces.slug}) = ${normalized}`)
@@ -331,6 +416,35 @@ export class WorkspacesService {
       );
     }
     return ws;
+  }
+
+  /**
+   * Resolves where a workspace's public logo lives: a redirect to the uploaded
+   * file's download URL, or to an https logo URL. Logos are public by design —
+   * they are shown on pre-sign-in pages (join/find-workspaces).
+   */
+  async getWorkspaceLogoTarget(slug: string) {
+    const workspace = await this.getWorkspaceBySlug(slug);
+    if (workspace.logoFileId) {
+      const [file] = await this.dbService.db
+        .select({ storageKey: files.storageKey, name: files.name })
+        .from(files)
+        .where(eq(files.id, workspace.logoFileId))
+        .limit(1);
+      if (!file?.storageKey) {
+        throw new NotFoundException('Workspace logo not found');
+      }
+      return {
+        redirectUrl: await this.storage.createDownloadUrl(
+          file.storageKey,
+          file.name || 'logo',
+        ),
+      };
+    }
+    if (workspace.logo && /^https?:\/\//i.test(workspace.logo)) {
+      return { redirectUrl: workspace.logo };
+    }
+    throw new NotFoundException('This workspace has no logo');
   }
 
   /**
@@ -355,6 +469,8 @@ export class WorkspacesService {
             slug: workspaces.slug,
             description: workspaces.description,
             logo: workspaces.logo,
+            logoFileId: workspaces.logoFileId,
+            username: workspaceMembers.username,
             customRoleLabel: workspaceMembers.customRoleLabel,
             roleName: workspaceRoles.name,
             ownerId: workspaces.ownerId,
@@ -409,6 +525,7 @@ export class WorkspacesService {
                 slug: workspaces.slug,
                 description: workspaces.description,
                 logo: workspaces.logo,
+                logoFileId: workspaces.logoFileId,
               })
               .from(workspaces)
               .innerJoin(users, eq(workspaces.ownerId, users.id))
@@ -416,6 +533,29 @@ export class WorkspacesService {
               .limit(10)
           ).filter((w) => !memberWorkspaceIds.has(w.id))
         : [];
+
+    // Active member counts, so similarly-named workspaces are distinguishable.
+    const countIds = [
+      ...workspacesOfUser.map((w) => w.id),
+      ...suggestedWorkspaces.map((w) => w.id),
+    ];
+    const memberCounts = new Map<number, number>();
+    if (countIds.length > 0) {
+      const countRows = await this.dbService.db
+        .select({
+          workspaceId: workspaceMembers.workspaceId,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(workspaceMembers)
+        .where(
+          and(
+            inArray(workspaceMembers.workspaceId, countIds),
+            eq(workspaceMembers.status, 'active'),
+          ),
+        )
+        .groupBy(workspaceMembers.workspaceId);
+      for (const row of countRows) memberCounts.set(row.workspaceId, row.count);
+    }
 
     return {
       accountExists: Boolean(user),
@@ -425,12 +565,265 @@ export class WorkspacesService {
         slug: w.slug,
         description: w.description,
         logo: w.logo,
+        logoFileId: w.logoFileId,
+        username: w.username,
+        memberCount: memberCounts.get(w.id) ?? 0,
         isOwner: w.ownerId === user?.id,
         roleName: w.customRoleLabel || w.roleName || 'Member',
       })),
       pendingInvites,
-      suggestedWorkspaces,
+      suggestedWorkspaces: suggestedWorkspaces.map((w) => ({
+        ...w,
+        memberCount: memberCounts.get(w.id) ?? 0,
+      })),
     };
+  }
+
+  /**
+   * Records a join request for a workspace addressed by slug (Slack's domain join).
+   * Idempotent while pending; already-members are told to sign in instead.
+   */
+  async requestJoinWorkspace(
+    slug: string,
+    rawEmail: string,
+    rawName?: string,
+    rawMessage?: string,
+  ) {
+    const workspace = await this.getWorkspaceBySlug(slug);
+    const email = normalizeEmail(rawEmail);
+    const summary = {
+      id: workspace.id,
+      name: workspace.name,
+      slug: workspace.slug,
+    };
+
+    const [existingUser] = await this.dbService.db
+      .select({ id: users.id })
+      .from(users)
+      .where(sql`lower(${users.email}) = ${email}`)
+      .limit(1);
+    if (existingUser) {
+      const [member] = await this.dbService.db
+        .select({ id: workspaceMembers.id })
+        .from(workspaceMembers)
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspace.id),
+            eq(workspaceMembers.userId, existingUser.id),
+            eq(workspaceMembers.status, 'active'),
+          ),
+        )
+        .limit(1);
+      if (member) {
+        throw new ConflictException(
+          'That email already belongs to this workspace. Sign in instead.',
+        );
+      }
+    }
+
+    const [pending] = await this.dbService.db
+      .select({ id: workspaceJoinRequests.id })
+      .from(workspaceJoinRequests)
+      .where(
+        and(
+          eq(workspaceJoinRequests.workspaceId, workspace.id),
+          eq(workspaceJoinRequests.email, email),
+          eq(workspaceJoinRequests.status, 'pending'),
+        ),
+      )
+      .limit(1);
+    if (pending) {
+      return { status: 'pending', alreadyRequested: true, workspace: summary };
+    }
+
+    try {
+      await this.dbService.db.insert(workspaceJoinRequests).values({
+        workspaceId: workspace.id,
+        email,
+        name: rawName?.trim() || null,
+        message: rawMessage?.trim() || null,
+      });
+    } catch (err) {
+      if (postgresCode(err) === '23505') {
+        return {
+          status: 'pending',
+          alreadyRequested: true,
+          workspace: summary,
+        };
+      }
+      throw err;
+    }
+    return { status: 'pending', alreadyRequested: false, workspace: summary };
+  }
+
+  /** Pending join requests for a workspace, for members who can invite. */
+  async getWorkspaceJoinRequests(workspaceId: number, userId: number) {
+    await this.requireAccess(userId, workspaceId, 'members:invite');
+    const rows = await this.dbService.db
+      .select({
+        id: workspaceJoinRequests.id,
+        workspaceId: workspaceJoinRequests.workspaceId,
+        email: workspaceJoinRequests.email,
+        name: workspaceJoinRequests.name,
+        message: workspaceJoinRequests.message,
+        createdAt: workspaceJoinRequests.createdAt,
+      })
+      .from(workspaceJoinRequests)
+      .where(
+        and(
+          eq(workspaceJoinRequests.workspaceId, workspaceId),
+          eq(workspaceJoinRequests.status, 'pending'),
+        ),
+      )
+      .orderBy(desc(workspaceJoinRequests.createdAt));
+    return rows;
+  }
+
+  /**
+   * Accepts (sends the usual emailed invitation, with the role chosen by the
+   * approving admin) or declines a join request. Accepting reuses inviteMember,
+   * including its daily invite limit. When the workspace defines roles, a role
+   * must be chosen before approving; with no roles defined, approving invites
+   * the requester role-less.
+   */
+  async decideJoinRequest(
+    workspaceId: number,
+    requestId: number,
+    userId: number,
+    accept: boolean,
+    roleId?: number,
+  ) {
+    await this.requireAccess(userId, workspaceId, 'members:invite');
+    const [request] = await this.dbService.db
+      .select()
+      .from(workspaceJoinRequests)
+      .where(
+        and(
+          eq(workspaceJoinRequests.id, requestId),
+          eq(workspaceJoinRequests.workspaceId, workspaceId),
+        ),
+      )
+      .limit(1);
+    if (!request || request.status !== 'pending') {
+      throw new NotFoundException(
+        'Join request not found or no longer pending',
+      );
+    }
+
+    if (accept) {
+      if (!roleId) {
+        const [anyRole] = await this.dbService.db
+          .select({ id: workspaceRoles.id })
+          .from(workspaceRoles)
+          .where(eq(workspaceRoles.workspaceId, workspaceId))
+          .limit(1);
+        if (anyRole) {
+          throw new BadRequestException(
+            'Choose a role before approving this join request.',
+          );
+        }
+      }
+      try {
+        await this.inviteMember(workspaceId, userId, {
+          email: request.email,
+          ...(roleId ? { roleId } : {}),
+        });
+      } catch (err) {
+        // Already a member: the request is effectively fulfilled.
+        if (!(err instanceof ConflictException)) throw err;
+      }
+    }
+
+    const [decided] = await this.dbService.db
+      .update(workspaceJoinRequests)
+      .set({
+        status: accept ? 'accepted' : 'declined',
+        decidedById: userId,
+        decidedAt: new Date(),
+        updatedAt: sql`now()`,
+      })
+      .where(
+        and(
+          eq(workspaceJoinRequests.id, requestId),
+          eq(workspaceJoinRequests.status, 'pending'),
+        ),
+      )
+      .returning({ id: workspaceJoinRequests.id });
+    if (!decided) {
+      throw new BadRequestException('This join request is no longer pending');
+    }
+    return { success: true, status: accept ? 'accepted' : 'declined' };
+  }
+
+  /**
+   * Join requests relevant to the signed-in user: incoming ones for workspaces they
+   * can invite to, and their own outgoing pending requests (by verified account email).
+   */
+  async getMyJoinRequests(userId: number) {
+    const myWorkspaces = await this.getUserWorkspaces(userId);
+    const adminIds = myWorkspaces
+      .filter(
+        (w) =>
+          w.isOwner || w.currentMember.permissions.includes('members:invite'),
+      )
+      .map((w) => w.id);
+
+    const incoming =
+      adminIds.length > 0
+        ? await this.dbService.db
+            .select({
+              id: workspaceJoinRequests.id,
+              workspaceId: workspaceJoinRequests.workspaceId,
+              workspaceName: workspaces.name,
+              workspaceSlug: workspaces.slug,
+              email: workspaceJoinRequests.email,
+              name: workspaceJoinRequests.name,
+              message: workspaceJoinRequests.message,
+              createdAt: workspaceJoinRequests.createdAt,
+            })
+            .from(workspaceJoinRequests)
+            .innerJoin(
+              workspaces,
+              eq(workspaceJoinRequests.workspaceId, workspaces.id),
+            )
+            .where(
+              and(
+                inArray(workspaceJoinRequests.workspaceId, adminIds),
+                eq(workspaceJoinRequests.status, 'pending'),
+              ),
+            )
+            .orderBy(desc(workspaceJoinRequests.createdAt))
+        : [];
+
+    const [user] = await this.dbService.db
+      .select({ email: users.email, emailVerifiedAt: users.emailVerifiedAt })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const outgoing = user?.emailVerifiedAt
+      ? await this.dbService.db
+          .select({
+            id: workspaceJoinRequests.id,
+            workspaceName: workspaces.name,
+            workspaceSlug: workspaces.slug,
+            status: workspaceJoinRequests.status,
+            createdAt: workspaceJoinRequests.createdAt,
+          })
+          .from(workspaceJoinRequests)
+          .innerJoin(
+            workspaces,
+            eq(workspaceJoinRequests.workspaceId, workspaces.id),
+          )
+          .where(
+            and(
+              eq(workspaceJoinRequests.email, normalizeEmail(user.email)),
+              eq(workspaceJoinRequests.status, 'pending'),
+            ),
+          )
+          .orderBy(desc(workspaceJoinRequests.createdAt))
+      : [];
+
+    return { incoming, outgoing };
   }
 
   async updateWorkspace(
@@ -445,6 +838,22 @@ export class WorkspacesService {
       throw new BadRequestException('Workspace name cannot be empty');
     }
 
+    if (dto.logoFileId !== undefined && dto.logoFileId !== null) {
+      const [file] = await this.dbService.db
+        .select({ id: files.id, type: files.type })
+        .from(files)
+        .where(
+          and(eq(files.id, dto.logoFileId), eq(files.workspaceId, workspaceId)),
+        )
+        .limit(1);
+      if (!file) {
+        throw new BadRequestException('Logo file not found in this workspace');
+      }
+      if (file.type && !file.type.startsWith('image/')) {
+        throw new BadRequestException('Workspace logo must be an image');
+      }
+    }
+
     const [updated] = await this.dbService.db
       .update(workspaces)
       .set({
@@ -453,6 +862,13 @@ export class WorkspacesService {
           ? { description: dto.description.trim() || null }
           : {}),
         ...(dto.logo !== undefined ? { logo: dto.logo || null } : {}),
+        ...(dto.logoFileId !== undefined
+          ? {
+              logoFileId: dto.logoFileId,
+              // The uploaded file takes precedence over any free-form logo value.
+              ...(dto.logoFileId ? { logo: null } : {}),
+            }
+          : {}),
         updatedAt: new Date(),
       })
       .where(eq(workspaces.id, workspaceId))
@@ -481,25 +897,6 @@ export class WorkspacesService {
     if (missing.length > 0) {
       throw new ForbiddenException(
         `You cannot grant or manage permissions you do not have: ${missing.join(', ')}`,
-      );
-    }
-  }
-
-  /** Only workspace owners and existing workspace Admins may grant/manage Admin or Manager roles. */
-  private assertCanManageAdminRole(
-    access: WorkspaceAccess,
-    roleName: string | null | undefined,
-  ) {
-    const normalized = roleName?.toLowerCase();
-    if (
-      (normalized === 'admin' || normalized === 'manager') &&
-      !access.isOwner &&
-      access.role.toLowerCase() !== 'admin'
-    ) {
-      throw new ForbiddenException(
-        normalized === 'admin'
-          ? 'Only workspace admins can assign or manage the Admin role'
-          : 'Only workspace admins can assign or manage the Manager role',
       );
     }
   }
@@ -554,7 +951,6 @@ export class WorkspacesService {
         workspaceId,
         name,
         description: dto.description?.trim() || null,
-        isSystem: false,
         permissions,
       })
       .returning();
@@ -595,9 +991,6 @@ export class WorkspacesService {
     if (dto.name !== undefined && !name) {
       throw new BadRequestException('Role name cannot be empty');
     }
-    if (existing.isSystem && name && name !== existing.name) {
-      throw new BadRequestException('Built-in roles cannot be renamed');
-    }
     if (name && name.toLowerCase() !== existing.name.toLowerCase()) {
       await this.assertRoleNameAvailable(workspaceId, name, roleId);
     }
@@ -605,15 +998,6 @@ export class WorkspacesService {
     let permissions: string[] | undefined;
     if (dto.permissions) {
       permissions = this.validatePermissionKeys(dto.permissions);
-      if (
-        existing.isSystem &&
-        existing.name === 'Admin' &&
-        !permissions.includes('roles:manage')
-      ) {
-        throw new BadRequestException(
-          'Admin role must retain roles:manage permission',
-        );
-      }
       this.assertCanGrant(access, permissions);
     }
 
@@ -680,26 +1064,11 @@ export class WorkspacesService {
       throw new NotFoundException('Role not found');
     }
 
-    if (existing.isSystem) {
-      throw new BadRequestException('System built-in roles cannot be deleted');
-    }
-
     this.assertCanGrant(access, existing.permissions);
 
-    // Built-in roles can't be renamed, so the default employee role is found by name.
-    const [employeeRole] = await this.dbService.db
-      .select()
-      .from(workspaceRoles)
-      .where(
-        and(
-          eq(workspaceRoles.workspaceId, workspaceId),
-          eq(workspaceRoles.isSystem, true),
-          eq(workspaceRoles.name, 'Normal Employee'),
-        ),
-      );
-
     await this.dbService.db.transaction(async (tx) => {
-      const fallbackRoleId = employeeRole?.id ?? null;
+      // Displaced members/invites simply lose their role (no built-in fallback).
+      const fallbackRoleId = null;
       await tx
         .update(workspaceMembers)
         .set({ roleId: fallbackRoleId })
@@ -740,10 +1109,10 @@ export class WorkspacesService {
         presence: users.presence,
         status: workspaceMembers.status,
         joinedAt: workspaceMembers.joinedAt,
+        username: workspaceMembers.username,
         customRoleLabel: workspaceMembers.customRoleLabel,
         roleId: workspaceRoles.id,
         roleName: workspaceRoles.name,
-        roleIsSystem: workspaceRoles.isSystem,
         permissions: workspaceRoles.permissions,
       })
       .from(workspaceMembers)
@@ -751,6 +1120,58 @@ export class WorkspacesService {
       .leftJoin(workspaceRoles, eq(workspaceMembers.roleId, workspaceRoles.id))
       .where(eq(workspaceMembers.workspaceId, workspaceId))
       .orderBy(users.name);
+  }
+
+  /** Changes the caller's own @handle in this workspace (unique per workspace). */
+  async updateMyUsername(
+    workspaceId: number,
+    userId: number,
+    rawUsername: string,
+  ) {
+    await this.requireAccess(userId, workspaceId);
+    const username = rawUsername.trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]*$/.test(username) || username.length > 64) {
+      throw new BadRequestException(
+        'Usernames start with a letter or number and may contain letters, numbers, periods, underscores, and hyphens (max 64 characters).',
+      );
+    }
+
+    const [taken] = await this.dbService.db
+      .select({ id: workspaceMembers.id })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          ne(workspaceMembers.userId, userId),
+          sql`lower(${workspaceMembers.username}) = ${username}`,
+        ),
+      )
+      .limit(1);
+    if (taken) {
+      throw new ConflictException(
+        'That username is already taken in this workspace.',
+      );
+    }
+
+    try {
+      await this.dbService.db
+        .update(workspaceMembers)
+        .set({ username })
+        .where(
+          and(
+            eq(workspaceMembers.workspaceId, workspaceId),
+            eq(workspaceMembers.userId, userId),
+          ),
+        );
+    } catch (err) {
+      if (postgresCode(err) === '23505') {
+        throw new ConflictException(
+          'That username is already taken in this workspace.',
+        );
+      }
+      throw err;
+    }
+    return { username };
   }
 
   /** Loads a member row together with the permissions of its current role. */
@@ -813,20 +1234,15 @@ export class WorkspacesService {
       throw new ForbiddenException('You cannot change your own role or status');
     }
 
-    if (changesAccess) {
-      this.assertCanManageAdminRole(access, target.roleName);
-    }
-
     // Only manage members whose current role is within the caller's own permissions.
     this.assertCanGrant(access, target.rolePermissions);
 
-    if (dto.roleId !== undefined) {
+    if (dto.roleId) {
       const role = await this.getRoleInWorkspace(
         this.dbService.db,
         workspaceId,
         dto.roleId,
       );
-      this.assertCanManageAdminRole(access, role.name);
       this.assertCanGrant(access, role.permissions);
     }
 
@@ -879,7 +1295,6 @@ export class WorkspacesService {
     if (!target) {
       throw new NotFoundException('Member not found in this workspace');
     }
-    this.assertCanManageAdminRole(access, target.roleName);
     this.assertCanGrant(access, target.rolePermissions);
 
     await this.dbService.db.transaction((tx) =>
@@ -933,17 +1348,6 @@ export class WorkspacesService {
         'The new owner must be an active member of this workspace',
       );
     }
-    const [adminRole] = await this.dbService.db
-      .select({ id: workspaceRoles.id })
-      .from(workspaceRoles)
-      .where(
-        and(
-          eq(workspaceRoles.workspaceId, workspaceId),
-          eq(workspaceRoles.isSystem, true),
-          eq(workspaceRoles.name, 'Admin'),
-        ),
-      );
-
     await this.dbService.db.transaction(async (tx) => {
       await tx
         .update(workspaces)
@@ -951,12 +1355,9 @@ export class WorkspacesService {
         .where(eq(workspaces.id, workspaceId));
       await tx
         .update(workspaceMembers)
-        .set({
-          ...(adminRole ? { roleId: adminRole.id } : {}),
-          customRoleLabel: 'Workspace Owner',
-        })
+        .set({ roleId: null, customRoleLabel: 'Workspace Owner' })
         .where(eq(workspaceMembers.id, target.id));
-      // The previous owner keeps admin access as a regular member.
+      // The previous owner stays on as a regular member (no role unless one is assigned).
       const [previous] = await tx
         .select({ id: workspaceMembers.id })
         .from(workspaceMembers)
@@ -969,17 +1370,18 @@ export class WorkspacesService {
       if (previous) {
         await tx
           .update(workspaceMembers)
-          .set({
-            ...(adminRole ? { roleId: adminRole.id } : {}),
-            customRoleLabel: null,
-            status: 'active',
-          })
+          .set({ roleId: null, customRoleLabel: null, status: 'active' })
           .where(eq(workspaceMembers.id, previous.id));
       } else {
         await tx.insert(workspaceMembers).values({
           workspaceId,
           userId: currentUserId,
-          roleId: adminRole?.id ?? null,
+          roleId: null,
+          username: await this.usernameForNewMember(
+            tx,
+            workspaceId,
+            currentUserId,
+          ),
           status: 'active',
         });
       }
@@ -1193,6 +1595,7 @@ export class WorkspacesService {
         userId,
         roleId,
         customRoleLabel,
+        username: await this.usernameForNewMember(db, workspaceId, userId),
         status: 'active',
       });
     }
@@ -1220,13 +1623,14 @@ export class WorkspacesService {
       'members:invite',
     );
     const email = normalizeEmail(dto.email);
-    const role = await this.getRoleInWorkspace(
-      this.dbService.db,
-      workspaceId,
-      dto.roleId,
-    );
-    this.assertCanManageAdminRole(access, role.name);
-    this.assertCanGrant(access, role.permissions);
+    const role = dto.roleId
+      ? await this.getRoleInWorkspace(
+          this.dbService.db,
+          workspaceId,
+          dto.roleId,
+        )
+      : null;
+    if (role) this.assertCanGrant(access, role.permissions);
     const customRoleLabel = dto.customRoleLabel?.trim() || null;
 
     const [existingUser] = await this.dbService.db
@@ -1295,7 +1699,7 @@ export class WorkspacesService {
         const [refreshed] = await tx
           .update(workspaceInvites)
           .set({
-            roleId: role.id,
+            roleId: role?.id ?? null,
             customRoleLabel,
             invitedById: currentUserId,
             expiresAt,
@@ -1311,7 +1715,7 @@ export class WorkspacesService {
           workspaceId,
           email,
           token: randomBytes(24).toString('hex'),
-          roleId: role.id,
+          roleId: role?.id ?? null,
           customRoleLabel,
           invitedById: currentUserId,
           status: 'pending',
@@ -1329,9 +1733,11 @@ export class WorkspacesService {
       .select({ name: workspaces.name })
       .from(workspaces)
       .where(eq(workspaces.id, workspaceId));
-    const roleName = customRoleLabel
-      ? `${role.name} (${customRoleLabel})`
-      : role.name;
+    const roleName = role
+      ? customRoleLabel
+        ? `${role.name} (${customRoleLabel})`
+        : role.name
+      : customRoleLabel || 'Member';
 
     const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:3000';
     const inviteUrl = `${frontendUrl}/invite/${invite.token}`;
@@ -1425,6 +1831,9 @@ export class WorkspacesService {
         createdAt: workspaceInvites.createdAt,
         workspaceId: workspaceInvites.workspaceId,
         workspaceName: workspaces.name,
+        workspaceSlug: workspaces.slug,
+        workspaceLogo: workspaces.logo,
+        workspaceLogoFileId: workspaces.logoFileId,
         roleName: workspaceRoles.name,
         customRoleLabel: workspaceInvites.customRoleLabel,
         inviterName: users.name,
@@ -1454,7 +1863,11 @@ export class WorkspacesService {
       throw new NotFoundException('Invitation not found or invalid');
     }
     return {
+      workspaceId: invite.workspaceId,
       workspaceName: invite.workspaceName,
+      slug: invite.workspaceSlug,
+      logo: invite.workspaceLogo,
+      logoFileId: invite.workspaceLogoFileId,
       inviterName: invite.inviterName ?? 'A teammate',
       roleName: invite.customRoleLabel || invite.roleName || 'Member',
       email: maskEmail(invite.email),
@@ -1747,7 +2160,7 @@ export class WorkspacesService {
 
     return {
       isOwner,
-      role: isOwner ? 'Admin' : member?.roleName || 'Member',
+      role: isOwner ? 'Owner' : member?.roleName || 'Member',
       customRoleLabel:
         member?.customRoleLabel ||
         (isOwner ? 'Workspace Owner' : member?.roleName || 'Member'),
@@ -1902,26 +2315,6 @@ export class WorkspacesService {
       workspaceId,
       ws.ownerId,
     );
-  }
-
-  /** The built-in "Normal Employee" role, used when inviting people from a channel. */
-  async getDefaultMemberRoleId(workspaceId: number) {
-    const [role] = await this.dbService.db
-      .select({ id: workspaceRoles.id })
-      .from(workspaceRoles)
-      .where(
-        and(
-          eq(workspaceRoles.workspaceId, workspaceId),
-          eq(workspaceRoles.isSystem, true),
-          eq(workspaceRoles.name, 'Normal Employee'),
-        ),
-      );
-    if (!role) {
-      throw new BadRequestException(
-        'This workspace has no default member role',
-      );
-    }
-    return role.id;
   }
 
   /** Workspace ids where the user is the owner or an active member. */

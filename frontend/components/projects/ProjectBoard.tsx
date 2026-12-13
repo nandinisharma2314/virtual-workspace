@@ -19,10 +19,7 @@ import { Plus, Calendar, CheckCircle2, X, CheckSquare } from "lucide-react";
 
 export default function ProjectBoard({ projectId }: { projectId?: string }) {
   const { can, currentWorkspace } = useWorkspace();
-  const roleName = currentWorkspace?.currentMember?.roleName?.toLowerCase() ?? "";
-  const isManagerOrAdmin = Boolean(
-    currentWorkspace?.isOwner || roleName === "admin" || roleName === "manager"
-  );
+  const isManagerOrAdmin = can("teams:manage");
   const canCreateTask = can("tasks:create");
   const canMoveTasks = can("tasks:edit_all") || can("tasks:edit_assigned");
   const { tasks, setTasks, loading, error, reload } = useProjectTasks(projectId);

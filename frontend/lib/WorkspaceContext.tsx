@@ -7,6 +7,7 @@ import { API_URL, NETWORK_ERROR_MESSAGE, getActiveWorkspaceId, getAuthToken, rea
 
 export interface WorkspaceMemberInfo {
   roleId?: number | null;
+  username?: string | null;
   roleName: string;
   customRoleLabel: string;
   permissions: string[];
@@ -18,6 +19,7 @@ export interface Workspace {
   slug: string;
   description?: string | null;
   logo?: string | null;
+  logoFileId?: number | null;
   ownerId?: number;
   isOwner?: boolean;
   createdAt?: string;

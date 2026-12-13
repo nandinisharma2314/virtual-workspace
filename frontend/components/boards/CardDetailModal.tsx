@@ -100,11 +100,7 @@ function OpenCardDetailModal({
 }: CardDetailModalProps) {
   const { can, currentWorkspace } = useWorkspace();
   const currentUserId = decodeToken(getAuthToken())?.sub ?? null;
-  const roleName = currentWorkspace?.currentMember?.roleName?.toLowerCase() ?? "";
-  const isManagerOrAdmin = Boolean(
-    currentWorkspace?.isOwner || roleName === "admin" || roleName === "manager"
-  );
-  const isTeamLeadViewer = !isManagerOrAdmin && roleName === "team lead";
+  const isManagerOrAdmin = can("teams:manage");
   const [task, setTask] = useState<{
     title: string;
     description?: string | null;
@@ -117,6 +113,13 @@ function OpenCardDetailModal({
     isCommon?: boolean;
     creatorIsManagerOrAdmin?: boolean;
   } | null>(null);
+  // Mirrors the backend's getEditableTask rule for checklist edits.
+  const canEditTask = Boolean(
+    task &&
+      (can("tasks:edit_all") ||
+        (task.assigneeId === currentUserId && can("tasks:edit_assigned")) ||
+        (task.creatorId === currentUserId && can("tasks:create"))),
+  );
   const [loading, setLoading] = useState(true);
   const [loadedWorkspaceMembers, setLoadedWorkspaceMembers] = useState<TaskModalMember[]>([]);
   const [loadedMembersWorkspaceId, setLoadedMembersWorkspaceId] = useState<number | null>(null);
@@ -734,14 +737,16 @@ function OpenCardDetailModal({
                   <div key={cl.id} className="p-4 bg-gray-50/70 rounded-2xl border border-gray-100 space-y-3">
                     <div className="flex items-center justify-between">
                       <span className="text-sm font-bold text-gray-800">{cl.title}</span>
-                      <button
-                        type="button"
-                        aria-label={`Delete checklist ${cl.title}`}
-                        onClick={() => handleDeleteChecklist(cl.id)}
-                        className="text-gray-400 hover:text-rose-500 transition p-1"
-                      >
-                        <Trash2 size={14} />
-                      </button>
+                      {canEditTask && (
+                        <button
+                          type="button"
+                          aria-label={`Delete checklist ${cl.title}`}
+                          onClick={() => handleDeleteChecklist(cl.id)}
+                          className="text-gray-400 hover:text-rose-500 transition p-1"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
                     </div>
 
                     {/* Progress Bar */}
@@ -772,6 +777,7 @@ function OpenCardDetailModal({
                               type="checkbox"
                             aria-label={item.title}
                               checked={item.isCompleted}
+                              disabled={!canEditTask}
                               onChange={() => handleToggleItem(cl.id, item.id, item.isCompleted)}
                               className="h-4 w-4 rounded text-indigo-600 focus:ring-indigo-500 border-gray-300 cursor-pointer"
                             />
@@ -783,19 +789,22 @@ function OpenCardDetailModal({
                               {item.title}
                             </span>
                           </label>
-                          <button
-                            type="button"
-                            aria-label={`Delete checklist item ${item.title}`}
-                            onClick={() => handleDeleteItem(cl.id, item.id)}
-                            className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-rose-500 p-1 transition"
-                          >
-                            <X size={14} />
-                          </button>
+                          {canEditTask && (
+                            <button
+                              type="button"
+                              aria-label={`Delete checklist item ${item.title}`}
+                              onClick={() => handleDeleteItem(cl.id, item.id)}
+                              className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-rose-500 p-1 transition"
+                            >
+                              <X size={14} />
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>
 
                     {/* Add Item Input */}
+                    {canEditTask && (
                     <div className="flex gap-2 pt-1">
                       <input
                         type="text"
@@ -819,6 +828,7 @@ function OpenCardDetailModal({
                         Add
                       </button>
                     </div>
+                    )}
                   </div>
                 );
               })}
@@ -1044,6 +1054,8 @@ function OpenCardDetailModal({
                 expectedTeamsKey && loadedTeamsKey === expectedTeamsKey
                   ? ledTeamMemberIds
                   : [];
+              const isTeamLeadViewer =
+                !isManagerOrAdmin && effectiveLedTeamMemberIds.length > 0;
               const allowedIds = new Set<number>(effectiveLedTeamMemberIds);
               if (currentUserId) allowedIds.add(currentUserId);
               if (assigneeId) allowedIds.add(assigneeId);
@@ -1080,7 +1092,7 @@ function OpenCardDetailModal({
                     <p className="text-[11px] text-gray-500">
                       {canAssignAnyMember
                         ? "Common manager task: you can assign this to any workspace member."
-                        : "As a Team Lead, you can assign this task only to yourself or members of teams you lead."}
+                        : "You lead a team, so you can assign this task only to yourself or members of teams you lead."}
                     </p>
                   )}
                   {isManagerOrAdmin ? (
@@ -1097,13 +1109,13 @@ function OpenCardDetailModal({
                         className="mt-0.5 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
                       />
                       <span className="text-[11px] font-medium text-gray-600">
-                        Common task (Team Leads can assign to any member)
+                        Common task (team leads can assign to any member)
                       </span>
                     </label>
                   ) : (
                     isCommon && (
                       <p className="text-[11px] font-medium text-indigo-600">
-                        Common task from Manager/Admin
+                        Common task
                       </p>
                     )
                   )}

@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import { User, Settings, Shield, Bell, Upload, Save, CheckCircle2 } from "lucide-react";
 import Avatar from "./Avatar";
-import { API_URL, beginPasswordChange, clearSession, getAuthHeaders, getAuthToken, navigateAfterSessionChange, PASSWORD_CHANGE_TIMEOUT_MS, readApiError, setSession } from "@/lib/apis";
+import { API_URL, announceProfileChange, beginPasswordChange, clearSession, getAuthHeaders, getAuthToken, navigateAfterSessionChange, PASSWORD_CHANGE_TIMEOUT_MS, readApiError, setSession, subscribeToProfileChanges } from "@/lib/apis";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { toast, confirmDialog } from "@/lib/toast";
 
@@ -68,21 +68,38 @@ function resizeAvatar(file: File): Promise<string> {
 const inputClass =
   "w-full rounded-xl border border-gray-200/80 bg-gray-50/50 px-4 py-2.5 text-[13px] font-semibold text-gray-900 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-4 focus:ring-indigo-500/10 transition-all";
 
-/** Tells the top bar (and anything else showing the user) to reload the profile. */
-const announceProfileChange = () => window.dispatchEvent(new CustomEvent("profile-updated"));
-
 export default function SettingsView({ user }: { user?: Profile | null }) {
   const [profile, setProfile] = useState<Profile | null>(user ?? null);
   const [loadFailed, setLoadFailed] = useState(false);
 
-  // Server rendering may not have the profile (e.g. the API is only reachable from the browser).
   useEffect(() => {
-    if (profile) return;
-    fetch(`${API_URL}/auth/me`, { headers: getAuthHeaders() })
-      .then((res) => (res.ok ? res.json() : Promise.reject(res)))
-      .then((data: Profile) => setProfile(data))
-      .catch(() => setLoadFailed(true));
-  }, [profile]);
+    let pending: AbortController | undefined;
+    const loadProfile = () => {
+      pending?.abort();
+      const request = new AbortController();
+      pending = request;
+      const token = getAuthToken();
+      const current = () => !request.signal.aborted && getAuthToken() === token;
+      fetch(`${API_URL}/auth/me`, {
+        headers: getAuthHeaders(),
+        cache: "no-store",
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(8000)]),
+      })
+        .then((res) => (res.ok ? res.json() : Promise.reject(res)))
+        .then((data: Profile) => {
+          if (current()) setProfile(data);
+        })
+        .catch(() => {
+          if (current()) setLoadFailed(true);
+        });
+    };
+    if (!user) loadProfile();
+    const unsubscribe = subscribeToProfileChanges(loadProfile);
+    return () => {
+      unsubscribe();
+      pending?.abort();
+    };
+  }, [user]);
 
   if (!profile) {
     return (
@@ -99,7 +116,7 @@ export default function SettingsView({ user }: { user?: Profile | null }) {
 function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfileChange: (p: Profile) => void }) {
   const searchParams = useSearchParams();
   const router = useRouter();
-  const { currentWorkspace, currentMember } = useWorkspace();
+  const { currentWorkspace, currentMember, refreshWorkspaces } = useWorkspace();
   const requestedTab = searchParams.get("tab");
   const activeTab = TABS.some((t) => t.id === requestedTab) ? requestedTab! : "profile";
   const [savedTab, setSavedTab] = useState<string | null>(null);
@@ -109,9 +126,23 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
   const [name, setName] = useState(profile.name || "");
   const [bio, setBio] = useState(profile.bio || "");
   const [avatar, setAvatar] = useState<string>(profile.avatar || "");
+  const [username, setUsername] = useState("");
+  const [usernameSyncedWorkspaceId, setUsernameSyncedWorkspaceId] = useState<number | null>(null);
+  // The workspace member (with @username) loads asynchronously and changes per workspace:
+  // sync the field once when a workspace's username first becomes available.
+  if (
+    currentWorkspace &&
+    usernameSyncedWorkspaceId !== currentWorkspace.id &&
+    currentMember?.username
+  ) {
+    setUsernameSyncedWorkspaceId(currentWorkspace.id);
+    setUsername(currentMember.username);
+  }
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const [newEmail, setNewEmail] = useState(profile.email || "");
+  const [emailDraft, setEmailDraft] = useState({ value: "", originalEmail: "" });
+  const newEmail = emailDraft.originalEmail === profile.email ? emailDraft.value : profile.email;
+  const setNewEmail = (value: string) => setEmailDraft({ value, originalEmail: profile.email });
   const [emailPassword, setEmailPassword] = useState("");
 
   const emailRequest = useRef<AbortController | null>(null);
@@ -232,11 +263,41 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
     }
   };
 
-  const handleSaveProfile = () => {
+  const handleSaveProfile = async () => {
     const trimmed = name.trim();
     if (!trimmed) {
       setFormError("Your name can't be empty.");
       return;
+    }
+    // Save the per-workspace @username first when it changed in this workspace.
+    const wantedUsername = username.trim().toLowerCase().replace(/^@/, "");
+    if (
+      currentWorkspace &&
+      wantedUsername &&
+      wantedUsername !== (currentMember?.username ?? "")
+    ) {
+      try {
+        const res = await fetch(
+          `${API_URL}/workspaces/${currentWorkspace.id}/members/me/username`,
+          {
+            method: "PUT",
+            headers: getAuthHeaders({ "Content-Type": "application/json" }),
+            body: JSON.stringify({ username: wantedUsername }),
+            signal: AbortSignal.timeout(20_000),
+          },
+        );
+        if (!res.ok) {
+          setFormError(
+            await readApiError(res, "That username couldn't be saved."),
+          );
+          return;
+        }
+        setUsername(wantedUsername);
+        await refreshWorkspaces();
+      } catch {
+        setFormError("That username couldn't be saved. Check your connection and try again.");
+        return;
+      }
     }
     return saveProfileFields({ name: trimmed, bio: bio.trim(), avatar }, "profile");
   };
@@ -274,7 +335,7 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
       }
       const data = await res.json();
       if (!current()) return;
-      // The address only changes once the confirmation link in the email is opened.
+      // The address changes after the recipient confirms it.
       onProfileChange({ ...profile, pendingEmail: data.pendingEmail ?? email });
       setEmailPassword("");
       markSaved("account");
@@ -488,6 +549,27 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
                         {currentWorkspace?.isOwner ? "Owner" : currentMember?.customRoleLabel || currentMember?.roleName || "Member"}
                       </p>
                     </div>
+                    <div className="space-y-1.5">
+                      <label htmlFor="settings-username" className="text-[13px] font-bold text-gray-700">
+                        Username in {currentWorkspace?.name || "this workspace"}
+                      </label>
+                      <div className="relative">
+                        <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-gray-400">@</span>
+                        <input
+                          id="settings-username"
+                          type="text"
+                          maxLength={64}
+                          value={username}
+                          readOnly={isSaving}
+                          onChange={(e) => setUsername(e.target.value)}
+                          placeholder="alex"
+                          className={`${inputClass} pl-7`}
+                        />
+                      </div>
+                      <p className="text-[11px] font-medium text-gray-400">
+                        Unique in this workspace. Letters, numbers, . _ -
+                      </p>
+                    </div>
                     <div className="space-y-1.5 sm:col-span-2">
                       <label htmlFor="settings-bio" className="text-[13px] font-bold text-gray-700">Bio</label>
                       <textarea id="settings-bio" rows={3} maxLength={2000} value={bio} readOnly={isSaving} onChange={(e) => setBio(e.target.value)} className={`${inputClass} resize-none py-3`} />
@@ -529,7 +611,7 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
                     </div>
                     {profile.pendingEmail && (
                       <p role="status" className="rounded-xl border border-indigo-100 bg-indigo-50/60 px-4 py-3 text-[12px] font-medium text-indigo-800">
-                        Waiting for confirmation: open the link we sent to <span className="font-bold break-all">{profile.pendingEmail}</span> to switch to that address.
+                        Waiting for confirmation. Open the link we sent to <span className="font-bold break-all">{profile.pendingEmail}</span> and confirm the change to switch to that address.
                       </p>
                     )}
                     <div className="space-y-1.5">

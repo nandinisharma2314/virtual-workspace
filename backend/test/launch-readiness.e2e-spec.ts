@@ -92,14 +92,52 @@ describe('Launch readiness (e2e)', () => {
     };
   }
 
+  // Workspaces no longer seed built-in roles; tests create the roles they need on demand.
+  const roleFixtures: Record<string, string[]> = {
+    Manager: [
+      'members:invite', 'members:assign_role', 'projects:create', 'projects:read_all',
+      'projects:edit', 'projects:assign', 'boards:create', 'boards:read_all',
+      'boards:edit', 'boards:delete', 'tasks:create', 'tasks:read_all',
+      'tasks:edit_all', 'tasks:assign', 'sprints:manage', 'teams:manage',
+      'channels:create', 'files:manage', 'files:delete_any', 'documents:manage',
+      'documents:delete_any', 'meetings:create', 'meetings:manage', 'reports:view',
+    ],
+    'Team Lead': [
+      'projects:read_all', 'projects:assign', 'boards:create', 'boards:read_all',
+      'boards:edit', 'tasks:create', 'tasks:read_all', 'tasks:edit_all',
+      'tasks:assign', 'sprints:manage', 'channels:create', 'files:manage',
+      'documents:manage', 'meetings:create', 'meetings:manage', 'reports:view',
+    ],
+    'Normal Employee': [
+      'projects:read_assigned', 'boards:read_all', 'tasks:create',
+      'tasks:read_assigned', 'tasks:edit_assigned', 'files:manage',
+      'documents:manage', 'meetings:create',
+    ],
+  };
+  const roleCreations = new Map<string, Promise<number>>();
   async function roleId(owner: TestUser, name: string, ws = owner.workspaceId) {
-    const res = await api()
-      .get(`/workspaces/${ws}/roles`)
-      .set(auth(owner))
-      .expect(200);
-    return responseId(
-      responseObjects(res.body).find((role) => role.name === name)?.id,
-    );
+    const key = `${ws}:${name}`;
+    const cached = roleCreations.get(key);
+    if (cached) return cached;
+    const pending = (async () => {
+      const res = await api().get(`/workspaces/${ws}/roles`).set(auth(owner)).expect(200);
+      const existing = responseObjects(res.body).find((role) => role.name === name)?.id;
+      if (existing !== undefined) return responseId(existing);
+      const permissions =
+        name === 'Admin'
+          ? responseObjects(
+              (await api().get('/workspaces/permissions').set(auth(owner)).expect(200)).body,
+            ).map((p) => responseText(p.key))
+          : (roleFixtures[name] ?? []);
+      const created = await api()
+        .post(`/workspaces/${ws}/roles`)
+        .set(auth(owner))
+        .send({ name, permissions })
+        .expect(201);
+      return responseId(responseObject(created.body).id);
+    })();
+    roleCreations.set(key, pending);
+    return pending;
   }
 
   /** Invites `member` and accepts with the emailed token. */
@@ -746,7 +784,7 @@ describe('Launch readiness (e2e)', () => {
       }
     });
 
-    it('keeps built-in workspace Admin assignment above delegated Manager permissions', async () => {
+    it('bounds delegated managers by the permissions they hold, not by role names', async () => {
       const owner = await register('adminboundaryowner');
       const manager = await register('adminboundarymanager');
       const target = await register('adminboundarytarget');
@@ -760,8 +798,9 @@ describe('Launch readiness (e2e)', () => {
         .from(schema.workspaceRoles)
         .where(eq(schema.workspaceRoles.id, adminRoleId));
 
-      // A delegated manager may hold a broad capability set, but that alone must
-      // not authorize assigning the built-in workspace Admin role.
+      // There are no built-in roles: once the delegated Manager role is given the
+      // full permission set, the manager may assign that same full-permission
+      // role — authority is the permission subset, not the role's name.
       await db
         .update(schema.workspaceRoles)
         .set({ permissions: adminRole.permissions })
@@ -771,7 +810,7 @@ describe('Launch readiness (e2e)', () => {
         .patch(`/workspaces/${owner.workspaceId}/members/${target.id}`)
         .set(auth(manager))
         .send({ roleId: adminRoleId })
-        .expect(403);
+        .expect(200);
 
       await api()
         .post(`/workspaces/${owner.workspaceId}/invites`)
@@ -780,7 +819,7 @@ describe('Launch readiness (e2e)', () => {
           email: `adminboundaryinvite_${run}@e2e.test`,
           roleId: adminRoleId,
         })
-        .expect(403);
+        .expect(201);
 
       await api()
         .patch(`/admin/users/${target.id}`)
@@ -1491,12 +1530,89 @@ describe('Launch readiness (e2e)', () => {
         .select({ token: schema.users.emailVerificationToken })
         .from(schema.users)
         .where(eq(schema.users.id, u.id));
-      await api()
+      const preview = await api()
         .post('/auth/verify-email')
         .send({ token: row.token })
         .expect(200);
+      expect(responseObject(preview.body)).toMatchObject({
+        state: 'confirm-change',
+        email: newEmail,
+      });
+      me = await api().get('/auth/me').set(auth(u)).expect(200);
+      expect(responseObject(me.body).email).toBe(u.email);
+      const confirmed = await api()
+        .post('/auth/verify-email')
+        .send({ token: row.token, confirmChange: true })
+        .expect(200);
+      expect(responseObject(confirmed.body)).toMatchObject({
+        state: 'changed',
+        email: newEmail,
+      });
       me = await api().get('/auth/me').set(auth(u)).expect(200);
       expect(responseObject(me.body).email).toBe(newEmail);
+    });
+
+    it('distinguishes expired links and recovers ordinary verification through resend', async () => {
+      const u = await register('expiredverification');
+      const expireLink = async () => {
+        const [row] = await db
+          .update(schema.users)
+          .set({ emailVerificationExpires: new Date(0) })
+          .where(eq(schema.users.id, u.id))
+          .returning({ token: schema.users.emailVerificationToken });
+        return row.token;
+      };
+      const expiredToken = await expireLink();
+      const expired = await api()
+        .post('/auth/verify-email')
+        .send({ token: expiredToken })
+        .expect(400);
+      expect(responseObject(expired.body).code).toBe(
+        'EXPIRED_VERIFICATION_LINK',
+      );
+      await api().post('/auth/resend-verification').expect(401);
+      const failedDelivery = jest
+        .spyOn(app.get(MailService), 'sendEmailVerification')
+        .mockRejectedValue(new Error('mail delivery failed'));
+      try {
+        await api().post('/auth/resend-verification').set(auth(u)).expect(503);
+      } finally {
+        failedDelivery.mockRestore();
+      }
+      await api().post('/auth/resend-verification').set(auth(u)).expect(200);
+      const [row] = await db
+        .select({ token: schema.users.emailVerificationToken })
+        .from(schema.users)
+        .where(eq(schema.users.id, u.id));
+      expect(row.token).not.toBe(expiredToken);
+      const verified = await api()
+        .post('/auth/verify-email')
+        .send({ token: row.token })
+        .expect(200);
+      expect(responseObject(verified.body)).toMatchObject({
+        state: 'verified',
+        email: u.email,
+      });
+
+      const pendingEmail = `pending_${run}@e2e.test`;
+      await api()
+        .put('/auth/email')
+        .set(auth(u))
+        .send({ email: pendingEmail, currentPassword: password })
+        .expect(200);
+      const expiredChange = await api()
+        .post('/auth/verify-email')
+        .send({ token: await expireLink(), confirmChange: true })
+        .expect(400);
+      expect(responseObject(expiredChange.body).code).toBe(
+        'EXPIRED_EMAIL_CHANGE_LINK',
+      );
+      await api().post('/auth/resend-verification').set(auth(u)).expect(409);
+      const profile = await api().get('/auth/me').set(auth(u)).expect(200);
+      expect(responseObject(profile.body)).toMatchObject({
+        email: u.email,
+        pendingEmail,
+      });
     });
 
     it('lets an owner transfer the workspace and a member leave', async () => {

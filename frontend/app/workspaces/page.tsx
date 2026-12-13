@@ -562,21 +562,23 @@ export default function WorkspacesPage() {
                             <Layout size={14} className="text-gray-400" />
                             <span>Boards</span>
                           </button>
-                          <button
-                            onClick={() => setIsCreateBoardModalOpen(true)}
-                            className="p-1 hover:bg-indigo-50 text-gray-400 hover:text-indigo-600 rounded-md transition-colors opacity-0 group-hover:opacity-100 cursor-pointer"
-                            title="Create board"
-                          >
-                            <Plus size={13} strokeWidth={2.5} />
-                          </button>
+                          {can("boards:create") && (
+                            <button
+                              onClick={() => setIsCreateBoardModalOpen(true)}
+                              className="p-1 hover:bg-indigo-50 text-gray-400 hover:text-indigo-600 rounded-md transition-colors opacity-0 group-hover:opacity-100 cursor-pointer"
+                              title="Create board"
+                            >
+                              <Plus size={13} strokeWidth={2.5} />
+                            </button>
+                          )}
                         </div>
 
                         <button
                           onClick={() => {
-                            if (currentUser?.role === "Admin" || currentWorkspace?.isOwner || can("members:invite")) {
+                            if (currentWorkspace?.isOwner || can("members:invite")) {
                               setIsInviteModalOpen(true);
                             } else {
-                              toast.info("Members can view their assigned channels. Contact a Workspace Admin or Manager to invite teammates.");
+                              toast.info("Members can view their assigned channels. Contact the workspace owner or someone with the invite permission to invite teammates.");
                             }
                           }}
                           className="w-full px-2.5 py-1.5 hover:bg-gray-50 hover:text-gray-900 rounded-lg cursor-pointer transition-colors flex items-center justify-between font-medium group"
@@ -682,7 +684,7 @@ export default function WorkspacesPage() {
                   <p className="text-xs text-gray-500 max-w-sm mx-auto leading-relaxed">
                     You are all caught up on your channel activity and due dates.
                   </p>
-                  {(currentUser?.role === "Admin" || currentWorkspace?.isOwner || can("channels:create")) && (
+                  {(currentWorkspace?.isOwner || can("channels:create")) && (
                     <button
                       onClick={() => setIsCreateModalOpen(true)}
                       className="mt-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs px-4 py-2 rounded-xl transition-all shadow-xs inline-flex items-center gap-2 cursor-pointer"
@@ -1010,7 +1012,7 @@ export default function WorkspacesPage() {
                 <span>Create new board</span>
               </button>
 
-              {(currentUser?.role === "Admin" || currentWorkspace?.isOwner || can("channels:create")) && (
+              {(currentWorkspace?.isOwner || can("channels:create")) && (
                 <button
                   onClick={() => setIsCreateModalOpen(true)}
                   className="w-full p-3 bg-gray-50 hover:bg-purple-50/60 text-gray-700 hover:text-purple-700 rounded-xl border border-gray-200 hover:border-purple-200 flex items-center gap-3 text-xs font-bold transition-all shadow-2xs cursor-pointer group"

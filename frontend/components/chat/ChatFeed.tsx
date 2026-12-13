@@ -1162,15 +1162,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   </h2>
                   {isDirectMessage && dmRole && (
                     <span
-                      className={`shrink-0 rounded-md border px-2 py-0.5 text-[10.5px] font-bold ${
-                        dmRole === "Admin"
-                          ? "bg-indigo-50 text-indigo-700 border-indigo-200/80"
-                          : dmRole === "Manager"
-                            ? "bg-violet-50 text-violet-700 border-violet-200/80"
-                            : dmRole === "Team Lead"
-                              ? "bg-amber-50 text-amber-800 border-amber-200/80"
-                              : "bg-slate-100 text-slate-700 border-slate-200"
-                      }`}
+                      className="shrink-0 rounded-md border bg-slate-100 text-slate-700 border-slate-200 px-2 py-0.5 text-[10.5px] font-bold"
                     >
                       {dmRole}
                     </span>

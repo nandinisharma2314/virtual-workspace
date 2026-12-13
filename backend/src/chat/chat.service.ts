@@ -196,13 +196,11 @@ export class ChatService {
 
     const map = new Map<number, string>();
     if (ws?.ownerId) {
-      map.set(ws.ownerId, 'Admin');
+      map.set(ws.ownerId, 'Owner');
     }
     for (const row of rows) {
       const label =
-        row.userId === ws?.ownerId || row.roleName === 'Admin'
-          ? 'Admin'
-          : row.roleName || 'Member';
+        row.userId === ws?.ownerId ? 'Owner' : row.roleName || 'Member';
       map.set(row.userId, label);
     }
     return map;
@@ -1254,12 +1252,8 @@ export class ChatService {
           'This person is not a member of the workspace. Ask a workspace admin to invite them first.',
         );
       }
-      const roleId = await this.workspacesService.getDefaultMemberRoleId(
-        access.workspaceId,
-      );
       await this.workspacesService.inviteMember(access.workspaceId, inviterId, {
         email: cleanEmail,
-        roleId,
       });
       if (
         !user ||

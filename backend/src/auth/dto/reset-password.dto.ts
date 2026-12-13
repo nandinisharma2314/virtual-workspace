@@ -1,4 +1,11 @@
-import { IsNotEmpty, IsString, MinLength, IsEmail } from 'class-validator';
+import {
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+  IsEmail,
+} from 'class-validator';
 import { MaxBytes, PASSWORD_MAX_BYTES, Trim } from '../../common/validation.js';
 
 export const PASSWORD_MIN_LENGTH = 8;
@@ -21,4 +28,11 @@ export class ForgotPasswordDto {
   @IsEmail()
   @IsNotEmpty()
   email: string;
+
+  /** Workspace the user started from; echoed into the reset link so the
+   *  post-reset sign-in can land back in that workspace. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  workspaceSlug?: string;
 }

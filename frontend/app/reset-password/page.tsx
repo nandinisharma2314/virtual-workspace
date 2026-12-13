@@ -4,16 +4,31 @@ import { useState, Suspense, FormEvent, useEffect, useRef } from "react";
 import Link from "next/link";
 import Image from "next/image";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Lock, Eye, EyeOff, Shield, CheckCircle2, AlertCircle } from "lucide-react";
+import { Lock, Eye, EyeOff, CheckCircle2, AlertCircle, Check } from "lucide-react";
 import { API_URL, readApiError } from "@/lib/apis";
 
 function ResetPasswordForm() {
   const searchParams = useSearchParams();
   const token = searchParams.get("token") || "";
-  return <ResetPasswordAttempt key={token} token={token} />;
+  return (
+    <ResetPasswordAttempt
+      key={token}
+      token={token}
+      emailParam={searchParams.get("email") ?? ""}
+      workspaceSlug={searchParams.get("workspace") ?? ""}
+    />
+  );
 }
 
-function ResetPasswordAttempt({ token }: { token: string }) {
+function ResetPasswordAttempt({
+  token,
+  emailParam,
+  workspaceSlug,
+}: {
+  token: string;
+  emailParam: string;
+  workspaceSlug: string;
+}) {
   const router = useRouter();
 
   const [showPassword, setShowPassword] = useState(false);
@@ -21,50 +36,80 @@ function ResetPasswordAttempt({ token }: { token: string }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [error, setError] = useState("");
+  const [fieldErrors, setFieldErrors] = useState<{ password?: string; confirmPassword?: string }>({});
+  const [capsLock, setCapsLock] = useState(false);
+  const [tokenDead, setTokenDead] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
   const pending = useRef(false);
   const confirmationHeading = useRef<HTMLHeadingElement>(null);
+  const passwordField = useRef<HTMLInputElement>(null);
+  const confirmField = useRef<HTMLInputElement>(null);
+
+  const linkDead = !token || tokenDead;
+  const loginHref = (() => {
+    const params = new URLSearchParams();
+    if (workspaceSlug) params.set("workspace", workspaceSlug);
+    if (emailParam) params.set("email", emailParam);
+    const qs = params.toString();
+    return qs ? `/login?${qs}` : "/login";
+  })();
+  const requestHref = emailParam
+    ? `/forgot-password?email=${encodeURIComponent(emailParam)}${workspaceSlug ? `&workspace=${encodeURIComponent(workspaceSlug)}` : ""}`
+    : "/forgot-password";
 
   useEffect(() => {
     if (!isSuccess) return;
     confirmationHeading.current?.focus();
-    const timer = setTimeout(() => router.replace("/login"), 3_000);
+    const timer = setTimeout(() => router.replace(loginHref), 3_000);
     return () => clearTimeout(timer);
-  }, [isSuccess, router]);
+  }, [isSuccess, router, loginHref]);
 
-  // Strength score based on requirements
-  const meetsMinimumLength = Array.from(password).length >= 8;
-  const reqs = [
-    meetsMinimumLength,
-    /[A-Z]/.test(password),
-    /[0-9]/.test(password),
-    /[^A-Za-z0-9]/.test(password),
-  ];
-  const score = reqs.filter(Boolean).length;
+  useEffect(() => {
+    if (linkDead) confirmationHeading.current?.focus();
+  }, [linkDead]);
+
+  // Same strength rule as registration: length plus character classes.
+  const reqs = {
+    length: Array.from(password).length >= 8,
+    uppercase: /[A-Z]/.test(password),
+    number: /[0-9]/.test(password),
+    special: /[^A-Za-z0-9]/.test(password),
+  };
+  const meetsMinimumLength = reqs.length;
+  const score = [reqs.length, reqs.uppercase, reqs.number, reqs.special].filter(Boolean).length;
+  const strengthMeta = !password
+    ? { label: "", color: "bg-slate-200", text: "text-slate-400" }
+    : score <= 1
+      ? { label: "Weak", color: "bg-rose-500", text: "text-rose-500" }
+      : score === 2
+        ? { label: "Fair", color: "bg-amber-500", text: "text-amber-500" }
+        : score === 3
+          ? { label: "Good", color: "bg-purple-500", text: "text-purple-600" }
+          : { label: "Strong & Secure", color: "bg-emerald-500", text: "text-emerald-600" };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (pending.current) return;
+    if (pending.current || linkDead) return;
     setError("");
 
-    if (!token) {
-      setError("No reset token found in URL. Please request a new link.");
+    const errs: { password?: string; confirmPassword?: string } = {};
+    if (!password) errs.password = "Please create a password.";
+    else if (!meetsMinimumLength) errs.password = "Use at least 8 characters.";
+    else if (new TextEncoder().encode(password).length > 72)
+      errs.password = "Use at most 72 bytes. Some characters use more than one byte.";
+    else if (score < 2) errs.password = "Please create a stronger password.";
+
+    if (!confirmPassword) errs.confirmPassword = "Please confirm your password.";
+    else if (password !== confirmPassword) errs.confirmPassword = "Passwords do not match.";
+
+    setFieldErrors(errs);
+    if (errs.password) {
+      passwordField.current?.focus();
       return;
     }
-
-    if (!meetsMinimumLength) {
-      setError("Password must be at least 8 characters long.");
-      return;
-    }
-
-    if (new TextEncoder().encode(password).length > 72) {
-      setError("Password must be at most 72 bytes. Some characters use more than one byte.");
-      return;
-    }
-
-    if (password !== confirmPassword) {
-      setError("Passwords do not match.");
+    if (errs.confirmPassword) {
+      confirmField.current?.focus();
       return;
     }
 
@@ -81,7 +126,9 @@ function ResetPasswordAttempt({ token }: { token: string }) {
 
       if (res.ok) {
         setIsSuccess(true);
-
+      } else if (res.status === 401) {
+        // Invalid/expired token: retries with the same link can never succeed.
+        setTokenDead(true);
       } else {
         setError(await readApiError(res, "Failed to reset password. The link may have expired."));
       }
@@ -153,7 +200,7 @@ function ResetPasswordAttempt({ token }: { token: string }) {
           </div>
 
           {/* CENTER COLUMN: 3D Shield Illustration */}
-          <div className="lg:col-span-4 flex items-center justify-center py-2 sm:py-4">
+          <div className="hidden lg:col-span-4 lg:flex items-center justify-center py-2 sm:py-4">
             <div className="relative w-full max-w-[280px] sm:max-w-[340px] aspect-square flex items-center justify-center animate-float-hero">
               <Image
                 src="/shield-illustration.png"
@@ -185,10 +232,40 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                   </div>
                   <div className="pt-2">
                     <Link
-                      href="/login"
+                      href={loginHref}
                       className="inline-flex items-center justify-center w-full py-3 px-6 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-xs sm:text-sm shadow-md shadow-purple-600/20 transition-all"
                     >
                       Sign in now
+                    </Link>
+                  </div>
+                </div>
+              ) : linkDead ? (
+                <div role="status" className="text-center py-6 space-y-4 animate-in fade-in duration-500">
+                  <div className="w-14 h-14 rounded-2xl bg-amber-50 border border-amber-200/80 text-amber-600 flex items-center justify-center mx-auto shadow-md shadow-amber-500/10">
+                    <AlertCircle className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1.5">
+                    <h2 ref={confirmationHeading} tabIndex={-1} className="text-xl font-bold text-slate-900 tracking-tight">
+                      {!token ? "No reset link" : "This link is invalid or has expired"}
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-500">
+                      {!token
+                        ? "Open the link from your reset email to choose a new password."
+                        : "Reset links last 1 hour and can be used once. Request a new one to continue."}
+                    </p>
+                  </div>
+                  <div className="pt-2 space-y-3">
+                    <Link
+                      href={requestHref}
+                      className="inline-flex items-center justify-center w-full py-3 px-6 rounded-xl bg-[#7C3AED] hover:bg-[#6D28D9] text-white font-semibold text-xs sm:text-sm shadow-md shadow-purple-600/20 transition-all"
+                    >
+                      Request a new link
+                    </Link>
+                    <Link
+                      href={loginHref}
+                      className="inline-flex items-center justify-center text-xs font-semibold text-purple-600 hover:text-purple-700 transition-colors"
+                    >
+                      Back to sign in
                     </Link>
                   </div>
                 </div>
@@ -213,10 +290,13 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                         <Lock className="w-4 h-4" />
                       </div>
                       <input
+                        ref={passwordField}
                         id="new-password"
                         name="new-password"
                         autoComplete="new-password"
-                        aria-describedby={error ? "reset-error" : undefined}
+                        autoFocus
+                        aria-invalid={Boolean(fieldErrors.password)}
+                        aria-describedby={fieldErrors.password ? "reset-password-error" : undefined}
                         type={showPassword ? "text" : "password"}
                         required
                         readOnly={isLoading}
@@ -224,9 +304,16 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                         onChange={(e) => {
                           setPassword(e.target.value);
                           if (error) setError("");
+                          if (fieldErrors.password)
+                            setFieldErrors((prev) => ({ ...prev, password: undefined }));
                         }}
+                        onKeyDown={(e) =>
+                          setCapsLock(e.getModifierState?.("CapsLock") ?? false)
+                        }
                         placeholder="Enter new password"
-                        className="w-full pl-10 pr-10 py-2.5 bg-white border border-slate-200/90 rounded-xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all shadow-sm"
+                        className={`w-full pl-10 pr-10 py-2.5 bg-white border ${
+                          fieldErrors.password ? "border-rose-400" : "border-slate-200/90"
+                        } rounded-xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all shadow-sm`}
                       />
                       <button
                         type="button"
@@ -238,27 +325,54 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                       </button>
                     </div>
 
-                    {/* 3-Tier Password Strength Bars Matching Mockup */}
-                    <div className="grid grid-cols-3 gap-2 pt-1.5">
-                      {/* Bar 1: Red */}
-                      <div
-                        className={`h-1.5 rounded-full transition-all duration-300 ${
-                          score >= 1 ? "bg-[#EF4444]" : "bg-slate-200"
-                        }`}
-                      />
-                      {/* Bar 2: Orange/Amber */}
-                      <div
-                        className={`h-1.5 rounded-full transition-all duration-300 ${
-                          score >= 2 ? "bg-[#F59E0B]" : "bg-slate-200"
-                        }`}
-                      />
-                      {/* Bar 3: Green */}
-                      <div
-                        className={`h-1.5 rounded-full transition-all duration-300 ${
-                          score >= 3 ? "bg-[#10B981]" : "bg-slate-200"
-                        }`}
-                      />
-                    </div>
+                    {fieldErrors.password && (
+                      <p id="reset-password-error" role="alert" className="text-[11px] text-rose-500 pl-1 font-medium">
+                        {fieldErrors.password}
+                      </p>
+                    )}
+                    {capsLock && (
+                      <p role="status" className="text-[11px] font-semibold text-amber-600">
+                        Caps Lock is on.
+                      </p>
+                    )}
+
+                    {/* Password strength — same meter as registration */}
+                    {password && (
+                      <div className="space-y-1.5 pt-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-slate-400 font-medium">Strength:</span>
+                          <span className={`font-semibold ${strengthMeta.text}`}>{strengthMeta.label}</span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5">
+                          {[1, 2, 3, 4].map((step) => (
+                            <div
+                              key={step}
+                              className={`h-1.5 rounded-full transition-all duration-300 ${
+                                score >= step ? strengthMeta.color : "bg-slate-100"
+                              }`}
+                            />
+                          ))}
+                        </div>
+                        <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-1 text-[10px] text-slate-500 font-medium">
+                          <div className="flex items-center gap-1">
+                            <Check className={`w-3 h-3 ${reqs.length ? "text-emerald-500" : "text-slate-300"}`} />
+                            <span>8+ characters</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Check className={`w-3 h-3 ${reqs.uppercase ? "text-emerald-500" : "text-slate-300"}`} />
+                            <span>1 uppercase letter</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Check className={`w-3 h-3 ${reqs.number ? "text-emerald-500" : "text-slate-300"}`} />
+                            <span>1 number</span>
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Check className={`w-3 h-3 ${reqs.special ? "text-emerald-500" : "text-slate-300"}`} />
+                            <span>1 special symbol</span>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   {/* Confirm New Password */}
@@ -271,10 +385,12 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                         <Lock className="w-4 h-4" />
                       </div>
                       <input
+                        ref={confirmField}
                         id="confirm-password"
                         name="confirm-password"
                         autoComplete="new-password"
-                        aria-describedby={error ? "reset-error" : undefined}
+                        aria-invalid={Boolean(fieldErrors.confirmPassword)}
+                        aria-describedby={fieldErrors.confirmPassword ? "reset-confirm-error" : undefined}
                         type={showConfirmPassword ? "text" : "password"}
                         required
                         readOnly={isLoading}
@@ -282,9 +398,16 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                         onChange={(e) => {
                           setConfirmPassword(e.target.value);
                           if (error) setError("");
+                          if (fieldErrors.confirmPassword)
+                            setFieldErrors((prev) => ({ ...prev, confirmPassword: undefined }));
                         }}
+                        onKeyDown={(e) =>
+                          setCapsLock(e.getModifierState?.("CapsLock") ?? false)
+                        }
                         placeholder="Confirm new password"
-                        className="w-full pl-10 pr-10 py-2.5 bg-white border border-slate-200/90 rounded-xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all shadow-sm"
+                        className={`w-full pl-10 pr-10 py-2.5 bg-white border ${
+                          fieldErrors.confirmPassword ? "border-rose-400" : "border-slate-200/90"
+                        } rounded-xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all shadow-sm`}
                       />
                       <button
                         type="button"
@@ -295,14 +418,22 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                         {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                       </button>
                     </div>
-                  </div>
-
-                  {/* Security Advice Callout Box Matching Mockup */}
-                  <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-100 flex items-start gap-3">
-                    <Shield className="w-4 h-4 text-purple-600 mt-0.5 shrink-0" />
-                    <p className="text-[11px] sm:text-xs text-slate-600 font-normal leading-relaxed">
-                      Use at least 8 characters; a mix of upper and lower case, numbers and symbols is stronger.
-                    </p>
+                    {fieldErrors.confirmPassword && (
+                      <p id="reset-confirm-error" role="alert" className="text-[11px] text-rose-500 pl-1 font-medium">
+                        {fieldErrors.confirmPassword}
+                      </p>
+                    )}
+                    {confirmPassword && !fieldErrors.confirmPassword && (
+                      password === confirmPassword ? (
+                        <p role="status" className="flex items-center gap-1 text-[11px] font-semibold text-emerald-600">
+                          <Check className="w-3 h-3" /> Passwords match
+                        </p>
+                      ) : (
+                        <p role="status" className="text-[11px] font-medium text-amber-600">
+                          Passwords don&apos;t match yet.
+                        </p>
+                      )
+                    )}
                   </div>
 
                   <p role="status" aria-label="Password reset progress" className="sr-only">
@@ -322,13 +453,22 @@ function ResetPasswordAttempt({ token }: { token: string }) {
                   </button>
 
                   {/* Back to sign in link Centered Below Button */}
-                  <div className="pt-2 text-center">
+                  <div className="pt-2 text-center space-y-2">
                     <Link
-                      href="/login"
+                      href={loginHref}
                       className="inline-flex items-center justify-center gap-1.5 text-xs sm:text-sm font-medium text-purple-600 hover:text-purple-700 transition-colors"
                     >
                       <span>&larr;</span> Back to sign in
                     </Link>
+                    <p className="block text-[11px] text-slate-400">
+                      <Link href="/privacy" className="hover:text-purple-600 hover:underline">
+                        Privacy Policy
+                      </Link>{" "}
+                      ·{" "}
+                      <Link href="/terms" className="hover:text-purple-600 hover:underline">
+                        Terms of Service
+                      </Link>
+                    </p>
                   </div>
 
                 </form>

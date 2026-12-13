@@ -86,4 +86,8 @@ export class VerifyEmailDto {
   @IsNotEmpty()
   @MaxLength(255)
   token: string;
+
+  @IsOptional()
+  @IsBoolean()
+  confirmChange?: boolean;
 }

@@ -19,9 +19,15 @@ type Member = {
   roleId?: number | null;
   roleName?: string | null;
   customRoleLabel?: string | null;
+  permissions?: string[];
 };
 
-type Role = { id: number; name: string; description?: string | null };
+type Role = {
+  id: number;
+  name: string;
+  description?: string | null;
+  permissions?: string[];
+};
 
 type TeamSummary = {
   id: number;
@@ -217,9 +223,10 @@ function MemberCard({
 
 export default function TeamsView() {
   const { currentWorkspace, can } = useWorkspace();
-  const canManageAdminRole =
+  const myPermissions = currentWorkspace?.currentMember?.permissions ?? [];
+  const canGrantPermissions = (permissions?: string[] | null) =>
     Boolean(currentWorkspace?.isOwner) ||
-    currentWorkspace?.currentMember?.roleName === "Admin";
+    (permissions ?? []).every((p) => myPermissions.includes(p));
   const workspaceId = currentWorkspace?.id ?? null;
   const [currentUserId] = useState<number | null>(() => decodeToken(getAuthToken())?.sub ?? null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -297,6 +304,9 @@ export default function TeamsView() {
           roleId: typeof user.roleId === "number" ? user.roleId : null,
           roleName: typeof user.roleName === "string" ? user.roleName : null,
           customRoleLabel: typeof user.customRoleLabel === "string" ? user.customRoleLabel : null,
+          permissions: Array.isArray(user.permissions)
+            ? (user.permissions as string[])
+            : [],
         } satisfies Member;
       });
       setMembers(nextMembers);
@@ -361,10 +371,11 @@ export default function TeamsView() {
 
   const rawMembers = membersWorkspaceId === workspaceId ? members : [];
   const workspaceTeams = teamsWorkspaceId === workspaceId ? teams : [];
-  const viewerRole = currentWorkspace?.currentMember?.roleName;
+  const viewerPermissions = currentWorkspace?.currentMember?.permissions ?? [];
   const isTeamScopedRole =
     !currentWorkspace?.isOwner &&
-    (viewerRole === "Team Lead" || viewerRole === "Normal Employee");
+    !viewerPermissions.includes("teams:manage") &&
+    !viewerPermissions.includes("members:invite");
   const myTeams =
     currentUserId !== null
       ? workspaceTeams.filter(
@@ -396,12 +407,10 @@ export default function TeamsView() {
   const myTeamMembers = hasMyTeams ? rawMembers.filter((m) => myTeamMemberIds.has(m.id)) : [];
   const visibleMembers = activeScope === "my_team" ? myTeamMembers : rawMembers;
   const visibleRoles = rolesWorkspaceId === workspaceId ? roles : [];
-  const assignableRoles = visibleRoles.filter(
-    (role) =>
-      role.name !== "Admin" && (canManageAdminRole || role.name !== "Manager"),
+  const assignableRoles = visibleRoles.filter((role) =>
+    canGrantPermissions(role.permissions),
   );
-  const defaultRoleId =
-    assignableRoles.find((r) => /employee|member/i.test(r.name))?.id ?? assignableRoles[assignableRoles.length - 1]?.id ?? 0;
+  const defaultRoleId = assignableRoles[0]?.id ?? 0;
 
   const departments = [ALL, ...Array.from(new Set(visibleMembers.map(departmentOf))).sort()];
   const q = search.toLowerCase();
@@ -460,7 +469,9 @@ export default function TeamsView() {
         headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           email: addForm.email.trim(),
-          roleId: addForm.roleId || defaultRoleId,
+          ...((addForm.roleId === 0 ? defaultRoleId : addForm.roleId) > 0
+            ? { roleId: addForm.roleId === 0 ? defaultRoleId : addForm.roleId }
+            : {}),
           customRoleLabel: addForm.customRoleLabel.trim() || undefined,
         }),
       });
@@ -629,8 +640,7 @@ export default function TeamsView() {
               const manageable =
                 !isOwner(member) &&
                 member.id !== currentUserId &&
-                (canManageAdminRole ||
-                  (member.roleName !== "Admin" && member.roleName !== "Manager"));
+                canGrantPermissions(member.permissions);
               const ledTeam = teams.find((t) => t.leadId === member.id);
               const memberTeam = teams.find((t) => t.members.some((tm) => tm.userId === member.id));
               const teamLeadName = memberTeam?.leadId
@@ -818,6 +828,7 @@ export default function TeamsView() {
                   onChange={(e) => setAddForm({ ...addForm, roleId: Number(e.target.value) })}
                   className={fieldClass}
                 >
+                  <option value={-1}>No role yet — assign one later</option>
                   {assignableRoles.map((r) => (
                     <option key={r.id} value={r.id}>
                       {r.name}{r.description ? ` — ${r.description}` : ""}

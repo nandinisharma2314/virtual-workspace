@@ -4,12 +4,15 @@ import {
   Get,
   Post,
   Patch,
+  Put,
   Delete,
   Body,
   Param,
   UseGuards,
   Req,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { Throttle, ThrottlerGuard } from '@nestjs/throttler';
 import { WorkspacesService } from './workspaces.service.js';
 import { AuthGuard } from '../auth/auth.guard.js';
@@ -22,9 +25,12 @@ import {
 import { CreateRoleDto, UpdateRoleDto } from './dto/create-role.dto.js';
 import {
   AcceptInviteDto,
+  DecideJoinRequestDto,
   InviteMemberDto,
+  RequestJoinDto,
   TransferOwnershipDto,
   UpdateMemberDto,
+  UpdateUsernameDto,
 } from './dto/member-management.dto.js';
 
 /** Invitation details for the signed-out invite page; the token in the link is the secret. */
@@ -47,9 +53,41 @@ export class PublicWorkspacesController {
 
   @UseGuards(ThrottlerGuard)
   @Throttle({ default: { limit: 30, ttl: 60_000 } })
+  @Get(':slug/check')
+  checkSlug(@Param('slug') slug: string) {
+    return this.workspacesService
+      .isSlugAvailable(slug)
+      .then((available) => ({ slug: slug.trim().toLowerCase(), available }));
+  }
+
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 30, ttl: 60_000 } })
   @Get(':slug')
   getWorkspaceBySlug(@Param('slug') slug: string) {
     return this.workspacesService.getWorkspaceBySlug(slug);
+  }
+
+  /** Public logo image for a workspace (shown on pre-sign-in pages). */
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 60, ttl: 60_000 } })
+  @Get(':slug/logo')
+  async getWorkspaceLogo(@Param('slug') slug: string, @Res() res: Response) {
+    const { redirectUrl } =
+      await this.workspacesService.getWorkspaceLogoTarget(slug);
+    res.redirect(302, redirectUrl);
+  }
+
+  /** Signed-out join request for the workspace at this slug (Slack's domain join). */
+  @UseGuards(ThrottlerGuard)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
+  @Post(':slug/join-requests')
+  requestJoin(@Param('slug') slug: string, @Body() dto: RequestJoinDto) {
+    return this.workspacesService.requestJoinWorkspace(
+      slug,
+      dto.email,
+      dto.name,
+      dto.message,
+    );
   }
 }
 
@@ -104,6 +142,50 @@ export class WorkspacesController {
   @Get('invites/mine')
   getMyInvites(@Req() req: AuthenticatedRequest) {
     return this.workspacesService.getMyInvites(req.user.sub);
+  }
+
+  /** Join requests: incoming (for workspaces the caller can invite to) + own outgoing. */
+  @Get('join-requests/mine')
+  getMyJoinRequests(@Req() req: AuthenticatedRequest) {
+    return this.workspacesService.getMyJoinRequests(req.user.sub);
+  }
+
+  @Get(':id/join-requests')
+  getWorkspaceJoinRequests(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+  ) {
+    return this.workspacesService.getWorkspaceJoinRequests(id, req.user.sub);
+  }
+
+  @Post(':id/join-requests/:requestId/accept')
+  acceptJoinRequest(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('requestId', ParseIdPipe) requestId: number,
+    @Body() dto: DecideJoinRequestDto,
+  ) {
+    return this.workspacesService.decideJoinRequest(
+      id,
+      requestId,
+      req.user.sub,
+      true,
+      dto?.roleId,
+    );
+  }
+
+  @Post(':id/join-requests/:requestId/decline')
+  declineJoinRequest(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Param('requestId', ParseIdPipe) requestId: number,
+  ) {
+    return this.workspacesService.decideJoinRequest(
+      id,
+      requestId,
+      req.user.sub,
+      false,
+    );
   }
 
   @Get(':id')
@@ -204,6 +286,20 @@ export class WorkspacesController {
     @Param('id', ParseIdPipe) id: number,
   ) {
     return this.workspacesService.getMembers(id, req.user.sub);
+  }
+
+  /** The caller's own @handle in this workspace. */
+  @Put(':id/members/me/username')
+  updateMyUsername(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIdPipe) id: number,
+    @Body() dto: UpdateUsernameDto,
+  ) {
+    return this.workspacesService.updateMyUsername(
+      id,
+      req.user.sub,
+      dto.username,
+    );
   }
 
   @Patch(':id/members/:userId')

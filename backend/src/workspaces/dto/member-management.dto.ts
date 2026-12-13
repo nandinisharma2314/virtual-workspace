@@ -5,6 +5,7 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   Max,
   MaxLength,
   Min,
@@ -19,8 +20,11 @@ export class InviteMemberDto {
   @IsNotEmpty()
   email: string;
 
+  /** Optional: invitees can join without a role; the owner assigns custom roles later. */
+  @IsOptional()
   @IsInt()
-  roleId: number;
+  @Min(1)
+  roleId?: number;
 
   @IsString()
   @IsOptional()
@@ -31,7 +35,7 @@ export class InviteMemberDto {
 export class UpdateMemberDto {
   @IsInt()
   @IsOptional()
-  roleId?: number;
+  roleId?: number | null;
 
   @IsString()
   @IsOptional()
@@ -41,6 +45,48 @@ export class UpdateMemberDto {
   @IsIn(MEMBER_STATUSES)
   @IsOptional()
   status?: (typeof MEMBER_STATUSES)[number];
+}
+
+/** A signed-out visitor asks to join a workspace by its URL slug. */
+export class RequestJoinDto {
+  @Trim()
+  @IsEmail()
+  @IsNotEmpty()
+  @MaxLength(255)
+  email: string;
+
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(255)
+  name?: string;
+
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(500)
+  message?: string;
+}
+
+/** The caller's own per-workspace handle (@name). */
+export class UpdateUsernameDto {
+  @Trim()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(64)
+  @Matches(/^[a-z0-9][a-z0-9._-]*$/i, {
+    message:
+      'usernames start with a letter or number and may contain letters, numbers, periods, underscores, and hyphens',
+  })
+  username: string;
+}
+
+/** Approving a join request optionally carries the role to invite them with. */
+export class DecideJoinRequestDto {
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  roleId?: number;
 }
 
 export class AcceptInviteDto {

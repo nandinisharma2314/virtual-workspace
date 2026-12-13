@@ -4,8 +4,10 @@ import {
   IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
   MinLength,
+  ValidateIf,
 } from 'class-validator';
 import { PASSWORD_MIN_LENGTH } from '../../auth/dto/reset-password.dto.js';
 import { MaxBytes, PASSWORD_MAX_BYTES, Trim } from '../../common/validation.js';
@@ -26,13 +28,21 @@ export class CreateUserDto {
   @MaxLength(255)
   email: string;
 
-  @IsNotEmpty()
+  /**
+   * Required for password sign-up. Optional only for code sign-up
+   * (emailVerificationToken present): the service rejects a passwordless
+   * registration whose code token did not verify, so this stays safe.
+   */
+  @ValidateIf(
+    (o: CreateUserDto) =>
+      typeof o.password === 'string' && o.password.length > 0,
+  )
   @IsString()
   @MinLength(PASSWORD_MIN_LENGTH)
   @MaxBytes(PASSWORD_MAX_BYTES, {
     message: `password must be at most ${PASSWORD_MAX_BYTES} characters`,
   })
-  password: string;
+  password?: string;
 
   /** IANA time zone of the browser that signed up, e.g. "Asia/Kolkata". */
   @IsOptional()
@@ -76,6 +86,27 @@ export class CreateUserDto {
   @IsString()
   @MaxLength(2000)
   workspaceDescription?: string;
+
+  /** Chosen @handle in the workspace created by this sign-up (direct path only). */
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(64)
+  @Matches(/^[a-z0-9][a-z0-9._-]*$/i, {
+    message:
+      'workspaceUsername starts with a letter or number and may contain letters, numbers, periods, underscores, and hyphens',
+  })
+  workspaceUsername?: string;
+
+  /** Wizard-chosen workspace URL slug (must be available; see workspaces service). */
+  @IsOptional()
+  @Trim()
+  @IsString()
+  @MaxLength(64)
+  @Matches(/^[a-z0-9]+(?:-[a-z0-9]+)*$/i, {
+    message: 'workspaceSlug may only contain letters, numbers, and hyphens',
+  })
+  workspaceSlug?: string;
 }
 
 /** Platform-admin edits of another account. */

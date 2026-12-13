@@ -1,14 +1,26 @@
 "use client";
 
-import { useState, FormEvent, useEffect, useRef } from "react";
+import { useState, FormEvent, useEffect, useRef, Suspense } from "react";
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import Image from "next/image";
 import {
-  Mail, ArrowLeft, ArrowRight, CheckCircle2, AlertCircle, RefreshCw, Check, Info} from "lucide-react";
-import { API_URL, readApiError } from "@/lib/apis";
+  Mail, ArrowLeft, ArrowRight, CheckCircle2, AlertCircle, RefreshCw, Check, Info, KeyRound} from "lucide-react";
+import { API_URL, navigateAfterSessionChange, readApiError, setSession } from "@/lib/apis";
+import {
+  AuthSession,
+  isValidEmail,
+  loginWithCode,
+  lookupEmail,
+  sendSignupCode,
+  suggestEmailCorrection,
+} from "@/lib/emailFlow";
 
-export default function ForgotPasswordPage() {
-  const [email, setEmail] = useState("");
+const RESEND_COOLDOWN_MS = 30_000;
+
+function ForgotPasswordForm() {
+  const searchParams = useSearchParams();
+  const [email, setEmail] = useState(() => searchParams.get("email") ?? "");
   const [isSent, setIsSent] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [toast, setToast] = useState<{ title: string; message: string; type: 'success' | 'info' } | null>(null);
@@ -17,6 +29,34 @@ export default function ForgotPasswordPage() {
   const confirmation = useRef<HTMLHeadingElement>(null);
   const emailField = useRef<HTMLInputElement>(null);
   const restoreEmailFocus = useRef(false);
+  const paramEmail = searchParams.get("email") ?? "";
+  const workspaceSlug = searchParams.get("workspace") ?? "";
+  const [emailError, setEmailError] = useState("");
+  const [linkExpiresInMinutes, setLinkExpiresInMinutes] = useState<number | null>(null);
+  const [resendAvailableAt, setResendAvailableAt] = useState<number | null>(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  // Passwordless alternative: sign in with an emailed code instead of resetting.
+  const [showCodeForm, setShowCodeForm] = useState(false);
+  const [code, setCode] = useState("");
+  const [codeBusy, setCodeBusy] = useState(false);
+  const [codeNotice, setCodeNotice] = useState("");
+  const [codeError, setCodeError] = useState("");
+  const [codeNoAccount, setCodeNoAccount] = useState(false);
+  const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
+
+  const loginHref = (() => {
+    const params = new URLSearchParams();
+    if (workspaceSlug) params.set("workspace", workspaceSlug);
+    if (email.trim()) params.set("email", email.trim());
+    const qs = params.toString();
+    return qs ? `/login?${qs}` : "/login";
+  })();
+  const resendRemainingMs = resendAvailableAt ? Math.max(0, resendAvailableAt - nowTick) : 0;
+  const linkExpiryLabel = linkExpiresInMinutes
+    ? linkExpiresInMinutes >= 60
+      ? `${Math.round(linkExpiresInMinutes / 60)} hour${linkExpiresInMinutes >= 120 ? "s" : ""}`
+      : `${linkExpiresInMinutes} minutes`
+    : null;
 
   useEffect(() => {
     if (isSent) confirmation.current?.focus();
@@ -33,8 +73,31 @@ export default function ForgotPasswordPage() {
     }
   }, [toast]);
 
+  // Prefill with the landing-page remembered email when nothing else chose one.
+  useEffect(() => {
+    if (paramEmail) return;
+    try {
+      const remembered = localStorage.getItem("nannex:landing-email") ?? "";
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time mount prefill, no loop
+      if (remembered) setEmail((prev) => prev || remembered);
+    } catch {
+      // storage unavailable — the field is simply empty
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // 1s ticker drives the resend cooldown and the code expiry countdown.
+  useEffect(() => {
+    if (!isSent && !showCodeForm) return;
+    const timer = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isSent, showCodeForm]);
+
   const requestLink = async (resend: boolean, address = email.trim()) => {
     if (pending.current || !address) return;
+    // A fresh link replaces the previous one server-side, so rapid resends
+    // would invalidate the mail that is already on its way.
+    if (resend && resendAvailableAt && Date.now() < resendAvailableAt) return;
     pending.current = true;
     const setBusy = resend ? setIsResending : setIsLoading;
     setBusy(true);
@@ -42,7 +105,10 @@ export default function ForgotPasswordPage() {
       const response = await fetch(`${API_URL}/auth/forgot-password`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: address }),
+        body: JSON.stringify({
+          email: address,
+          ...(workspaceSlug ? { workspaceSlug } : {}),
+        }),
         signal: AbortSignal.timeout(20_000),
       });
       if (!response.ok) {
@@ -53,6 +119,13 @@ export default function ForgotPasswordPage() {
         });
         return;
       }
+      const data = (await response.json().catch(() => null)) as {
+        expiresInMinutes?: number;
+      } | null;
+      if (typeof data?.expiresInMinutes === "number") {
+        setLinkExpiresInMinutes(data.expiresInMinutes);
+      }
+      setResendAvailableAt(Date.now() + RESEND_COOLDOWN_MS);
       setEmail(address);
       setIsSent(true);
       setToast({
@@ -68,15 +141,105 @@ export default function ForgotPasswordPage() {
     }
   };
 
+  /** Shared inline check for both the reset-link and code paths. */
+  const validateEmail = (): string => {
+    const address = email.trim();
+    setEmail(address);
+    if (!address) return "Please enter your work email.";
+    if (!isValidEmail(address)) return "Please enter a valid work email.";
+    return "";
+  };
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
-    const field = emailField.current;
-    if (pending.current || !field) return;
-    const address = field.value.trim();
-    field.value = address;
-    setEmail(address);
-    if (field.reportValidity()) void requestLink(false, address);
+    if (pending.current) return;
+    const error = validateEmail();
+    setEmailError(error);
+    if (error) {
+      emailField.current?.focus();
+      return;
+    }
+    void requestLink(false, email.trim());
   };
+
+  /** Finishes code sign-in the same way Login does (remembered workspace, session, land in app). */
+  const finishCodeSignIn = (session: AuthSession) => {
+    let workspace = session.activeWorkspaceId;
+    const emailKey = email.trim().toLowerCase();
+    if (!workspaceSlug) {
+      try {
+        const remembered = localStorage.getItem(`nannex:last-workspace:${emailKey}`);
+        const match = remembered
+          ? session.workspaces?.find((w) => w.slug === remembered)
+          : undefined;
+        if (match) workspace = match.id;
+      } catch {
+        // storage unavailable — the server-chosen workspace is fine
+      }
+    }
+    setSession(session.access_token, workspace, { persistent: true });
+    try {
+      localStorage.setItem("nannex:landing-email", email.trim());
+      const slugToRemember =
+        workspaceSlug || session.workspaces?.find((w) => w.id === workspace)?.slug;
+      if (slugToRemember) {
+        localStorage.setItem(`nannex:last-workspace:${emailKey}`, slugToRemember);
+        localStorage.setItem("nannex:last-workspace-slug", slugToRemember);
+      }
+    } catch {
+      // storage unavailable — remembering is a nicety, not a requirement
+    }
+    navigateAfterSessionChange("/");
+  };
+
+  const handleSendCode = async () => {
+    if (codeBusy) return;
+    const error = validateEmail();
+    setEmailError(error);
+    setCodeError("");
+    setCodeNoAccount(false);
+    if (error) {
+      emailField.current?.focus();
+      return;
+    }
+    setCodeBusy(true);
+    try {
+      const directory = await lookupEmail(email.trim()).catch(() => null);
+      if (!directory) {
+        setCodeError("We couldn't check that email. Please try again.");
+        return;
+      }
+      if (!directory.accountExists) {
+        setCodeNoAccount(true);
+        return;
+      }
+      const result = await sendSignupCode(email.trim(), "login");
+      setCodeNotice(result.message);
+      setCodeExpiresAt(Date.now() + (result.expiresInMinutes ?? 15) * 60_000);
+      setShowCodeForm(true);
+    } catch (err) {
+      setCodeError(err instanceof Error ? err.message : "We couldn't send that code. Please try again.");
+    } finally {
+      setCodeBusy(false);
+    }
+  };
+
+  const handleVerifyCode = async (directCode?: string) => {
+    const value = (directCode ?? code).replace(/\D/g, "").slice(0, 6);
+    if (codeBusy || value.length !== 6) return;
+    setCodeBusy(true);
+    setCodeError("");
+    try {
+      const session = await loginWithCode(email.trim(), value, workspaceSlug || undefined);
+      finishCodeSignIn(session);
+    } catch (err) {
+      setCodeError(err instanceof Error ? err.message : "That code didn't work. Please try again.");
+    } finally {
+      setCodeBusy(false);
+    }
+  };
+
+  const suggestion = suggestEmailCorrection(email);
 
   return (
     <div className="min-h-screen w-full font-sans bg-[#F4F6FB] text-slate-900 flex items-center justify-center p-4 sm:p-6 md:p-8 relative selection:bg-purple-600 selection:text-white">
@@ -141,7 +304,7 @@ export default function ForgotPasswordPage() {
       <div className="w-full max-w-[1040px] bg-white rounded-[2.5rem] login-card-shadow overflow-hidden grid grid-cols-1 lg:grid-cols-12 border border-slate-200/70 relative z-10 transition-all duration-300">
 
         {/* LEFT PANEL: Visual Recovery Showcase */}
-        <div className="lg:col-span-6 bg-white p-8 sm:p-10 lg:p-12 flex flex-col justify-between relative text-slate-900 min-h-[480px] lg:min-h-[660px]">
+        <div className="hidden lg:col-span-6 lg:flex bg-white p-8 sm:p-10 lg:p-12 flex-col justify-between relative text-slate-900 min-h-[480px] lg:min-h-[660px]">
 
           {/* Top Header Text */}
           <div className="relative z-10">
@@ -200,7 +363,7 @@ export default function ForgotPasswordPage() {
           {/* Bottom Accent Footer */}
           <div className="relative z-10 hidden lg:flex items-center justify-between text-xs text-slate-500 font-medium pt-2">
             <Link
-              href="/login"
+              href={loginHref}
               className="inline-flex items-center gap-2 text-xs font-semibold text-purple-600 hover:text-purple-700 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" /> Back to sign in
@@ -240,12 +403,54 @@ export default function ForgotPasswordPage() {
                         type="email"
                         required
                         readOnly={isLoading}
+                        aria-invalid={Boolean(emailError)}
+                        aria-describedby={emailError ? "recovery-email-error" : undefined}
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => {
+                          setEmail(e.target.value);
+                          if (emailError) setEmailError("");
+                        }}
                         placeholder="alex@company.com"
-                        className="w-full pl-10 pr-4 py-2.5 bg-slate-50/60 border border-slate-200/90 rounded-2xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all shadow-sm"
+                        className={`w-full pl-10 pr-4 py-2.5 bg-slate-50/60 border ${
+                          emailError ? "border-rose-400" : "border-slate-200/90"
+                        } rounded-2xl text-xs sm:text-sm text-slate-900 placeholder:text-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-purple-500/20 focus:border-purple-600 transition-all shadow-sm`}
                       />
                     </div>
+                    {emailError && (
+                      <p id="recovery-email-error" role="alert" className="text-[11px] text-rose-500 pl-1 font-medium">
+                        {emailError}
+                      </p>
+                    )}
+                    {suggestion && suggestion !== email.trim().toLowerCase() && (
+                      <p className="text-xs text-slate-600">
+                        Did you mean{" "}
+                        <button
+                          type="button"
+                          onClick={() => setEmail(suggestion)}
+                          className="font-bold text-purple-700 hover:underline"
+                        >
+                          {suggestion}
+                        </button>
+                        ?
+                      </p>
+                    )}
+                    {paramEmail && email.trim() && (
+                      <p className="text-xs text-slate-500">
+                        Resetting the password for{" "}
+                        <span className="font-bold text-slate-700">{email.trim()}</span> —{" "}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEmail("");
+                            setEmailError("");
+                            emailField.current?.focus();
+                          }}
+                          className="font-bold text-purple-700 hover:underline"
+                        >
+                          use a different email
+                        </button>
+                      </p>
+                    )}
                   </div>
 
                   <button
@@ -261,13 +466,141 @@ export default function ForgotPasswordPage() {
                   </button>
                 </form>
 
-                <div className="text-center pt-2">
+                {/* Passwordless alternative: sign in with an emailed code instead */}
+                <div>
+                  <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                    <span className="h-px flex-1 bg-slate-200" />
+                    or
+                    <span className="h-px flex-1 bg-slate-200" />
+                  </div>
+
+                  {!showCodeForm ? (
+                    <div className="mt-4 text-center">
+                      <button
+                        type="button"
+                        onClick={() => void handleSendCode()}
+                        disabled={codeBusy}
+                        className="inline-flex items-center gap-2 rounded-full border border-purple-200 bg-white px-4 py-2.5 text-xs font-bold text-purple-700 shadow-sm transition-all hover:border-purple-400 disabled:opacity-60"
+                      >
+                        <KeyRound size={14} />
+                        {codeBusy ? "Sending code…" : "Email me a sign-in code instead"}
+                      </button>
+                      <p className="mt-2 text-[11px] text-slate-500">
+                        No password needed — we&apos;ll email a 6-digit code to your work email above.
+                      </p>
+                      {codeNoAccount && (
+                        <div role="status" className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs leading-relaxed text-amber-800">
+                          There&apos;s no nannex account for{" "}
+                          <strong>{email.trim()}</strong> yet.{" "}
+                          <Link href={`/get-started?email=${encodeURIComponent(email.trim())}`} className="font-bold underline">
+                            Create one
+                          </Link>{" "}
+                          — it takes a minute with a code.
+                        </div>
+                      )}
+                      {codeError && (
+                        <p role="alert" className="mt-3 text-[11px] font-semibold text-rose-600">
+                          {codeError}
+                        </p>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="mt-4 space-y-3">
+                      {codeNotice && (
+                        <p role="status" className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs font-medium text-emerald-800">
+                          {codeNotice} Didn&apos;t get it? Check your spam folder.
+                        </p>
+                      )}
+                      {codeError && (
+                        <p role="alert" className="text-[11px] font-semibold text-rose-600">
+                          {codeError}
+                        </p>
+                      )}
+                      <div>
+                        <label htmlFor="recovery-code" className="text-xs font-semibold text-slate-700">
+                          6-digit sign-in code
+                        </label>
+                        <input
+                          id="recovery-code"
+                          name="code"
+                          inputMode="numeric"
+                          autoComplete="one-time-code"
+                          maxLength={6}
+                          value={code}
+                          onChange={(e) => {
+                            const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
+                            setCode(digits);
+                            if (digits.length === 6) void handleVerifyCode(digits);
+                          }}
+                          placeholder="••••••"
+                          className="mt-1.5 w-full rounded-2xl border border-slate-300 bg-[#F8F9FD] px-4 py-2.5 text-center text-lg font-bold tracking-[0.5em] shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-purple-600 focus:bg-white focus:ring-4 focus:ring-purple-600/10"
+                        />
+                        {codeExpiresAt && (
+                          <p
+                            role="status"
+                            className={`mt-1.5 text-[11px] font-semibold ${
+                              codeExpiresAt - nowTick <= 60_000 ? "text-rose-600" : "text-slate-400"
+                            }`}
+                          >
+                            {codeExpiresAt - nowTick > 0
+                              ? `Code expires in ${Math.max(0, Math.floor((codeExpiresAt - nowTick) / 60_000))}:${String(
+                                  Math.floor(((codeExpiresAt - nowTick) % 60_000) / 1000),
+                                ).padStart(2, "0")}`
+                              : "This code has expired — resend for a new one."}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void handleVerifyCode()}
+                        disabled={codeBusy || code.length !== 6}
+                        className="w-full rounded-2xl bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-700 py-2.5 text-xs font-bold text-white shadow-lg shadow-purple-600/25 transition-all hover:opacity-95 disabled:opacity-60"
+                      >
+                        {codeBusy ? "Signing in…" : "Verify code & sign in"}
+                      </button>
+                      <p className="text-center text-[11px] text-slate-500">
+                        Wrong inbox?{" "}
+                        <button
+                          type="button"
+                          onClick={() => void handleSendCode()}
+                          disabled={codeBusy}
+                          className="font-bold text-purple-700 hover:underline disabled:opacity-60"
+                        >
+                          Resend code
+                        </button>{" "}
+                        ·{" "}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowCodeForm(false);
+                            setCode("");
+                            setCodeError("");
+                          }}
+                          className="font-bold text-purple-700 hover:underline"
+                        >
+                          Use password reset instead
+                        </button>
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                <div className="text-center pt-2 space-y-2">
                   <Link
-                    href="/login"
+                    href={loginHref}
                     className="inline-flex items-center gap-1.5 text-xs font-semibold text-purple-600 hover:text-purple-700 transition-colors"
                   >
                     <ArrowLeft className="w-3.5 h-3.5" /> Back to sign in
                   </Link>
+                  <p className="block text-[11px] text-slate-400">
+                    <Link href="/privacy" className="hover:text-purple-600 hover:underline">
+                      Privacy Policy
+                    </Link>{" "}
+                    ·{" "}
+                    <Link href="/terms" className="hover:text-purple-600 hover:underline">
+                      Terms of Service
+                    </Link>
+                  </p>
                 </div>
               </div>
             ) : (
@@ -288,6 +621,12 @@ export default function ForgotPasswordPage() {
                   {email}
                 </div>
 
+                {linkExpiryLabel && (
+                  <p role="status" className="text-center text-[11px] font-medium text-slate-400">
+                    This link expires in {linkExpiryLabel}.
+                  </p>
+                )}
+
                 <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200/80 flex items-start gap-3">
                   <AlertCircle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
                   <p className="text-xs text-slate-500 leading-relaxed">
@@ -298,11 +637,17 @@ export default function ForgotPasswordPage() {
                 <div className="space-y-3 pt-2">
                   <button
                     onClick={() => void requestLink(true)}
-                    disabled={isResending}
+                    disabled={isResending || resendRemainingMs > 0}
                     className="w-full py-3 px-6 rounded-2xl border border-purple-200 bg-purple-50/50 hover:bg-purple-100/60 text-purple-700 font-semibold text-xs sm:text-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-70"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isResending ? 'animate-spin' : ''}`} />
-                    <span>{isResending ? "Resending..." : "Resend email"}</span>
+                    <span>
+                      {isResending
+                        ? "Resending..."
+                        : resendRemainingMs > 0
+                          ? `Resend in ${Math.floor(resendRemainingMs / 60_000)}:${String(Math.floor((resendRemainingMs % 60_000) / 1000)).padStart(2, "0")}`
+                          : "Resend email"}
+                    </span>
                   </button>
 
                   <div className="text-center">
@@ -342,5 +687,19 @@ export default function ForgotPasswordPage() {
         </div>
       </div>
     </div>
+  );
+}
+
+export default function ForgotPasswordPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex min-h-screen items-center justify-center bg-[#F4F6FB] text-sm text-slate-500">
+          Loading…
+        </div>
+      }
+    >
+      <ForgotPasswordForm />
+    </Suspense>
   );
 }

@@ -197,13 +197,14 @@ export class TasksService {
     return result;
   }
 
-  private isTeamLeadRole(access: WorkspaceAccess) {
-    return !access.isOwner && access.role.toLowerCase() === 'team lead';
-  }
-
+  /**
+   * Elevated task assignment rights come from permission, not a built-in role
+   * name: the workspace owner, or anyone whose (owner-made) role includes
+   * teams:manage. Team leads (actual teams.leadId holders) without it are
+   * scoped to their own teams in assertTeamLeadCanAssign.
+   */
   private isManagerOrAdminRole(access: WorkspaceAccess) {
-    const role = access.role.toLowerCase();
-    return access.isOwner || role === 'admin' || role === 'manager';
+    return hasPermission(access, 'teams:manage');
   }
 
   private async isWorkspaceManagerOrAdmin(
@@ -219,7 +220,7 @@ export class TasksService {
     if (ws?.ownerId === userId) return true;
 
     const [member] = await this.dbService.db
-      .select({ roleName: schema.workspaceRoles.name })
+      .select({ permissions: schema.workspaceRoles.permissions })
       .from(schema.workspaceMembers)
       .leftJoin(
         schema.workspaceRoles,
@@ -233,8 +234,8 @@ export class TasksService {
         ),
       )
       .limit(1);
-    const role = member?.roleName?.toLowerCase();
-    return role === 'admin' || role === 'manager';
+    const permissions = (member?.permissions as string[] | undefined) ?? [];
+    return permissions.includes('teams:manage');
   }
 
   /**
@@ -251,7 +252,25 @@ export class TasksService {
       isCommon: boolean;
     },
   ) {
-    if (!this.isTeamLeadRole(access) || !assigneeId || assigneeId === actorId) {
+    if (!assigneeId || assigneeId === actorId) {
+      return;
+    }
+    if (this.isManagerOrAdminRole(access)) {
+      return;
+    }
+    // Only actual team leads are scoped (to their teams); other members are
+    // governed by the regular task permissions checked by callers.
+    const [ledTeam] = await this.dbService.db
+      .select({ id: schema.teams.id })
+      .from(schema.teams)
+      .where(
+        and(
+          eq(schema.teams.workspaceId, access.id),
+          eq(schema.teams.leadId, actorId),
+        ),
+      )
+      .limit(1);
+    if (!ledTeam) {
       return;
     }
 

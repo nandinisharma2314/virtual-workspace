@@ -222,4 +222,110 @@ describe('AuthService email-first flow', () => {
     expect(result.activeWorkspaceId).toBe(10);
     expect(result.access_token).toBe('signed-token');
   });
+
+  it('passwordless login fails helpfully for an email without an account', async () => {
+    const findSignupVerification = jest.fn();
+    const { service } = makeService({
+      users: {
+        findByEmail: jest.fn().mockResolvedValue(undefined),
+        findSignupVerification,
+      },
+    });
+
+    await expect(
+      service.loginWithCode('nobody@acme.test', '123456'),
+    ).rejects.toThrow('find an account');
+    expect(findSignupVerification).not.toHaveBeenCalled();
+  });
+
+  it('passwordless login reports remaining attempts on a wrong code', async () => {
+    const password = await bcrypt.hash('password123', 4);
+    const { service } = makeService({
+      users: {
+        findByEmail: jest.fn().mockResolvedValue({
+          id: 1,
+          email: 'alice@acme.test',
+          name: 'Alice',
+          password,
+          role: 'Member',
+          status: 'Active',
+          failedLoginCount: 0,
+          lockedUntil: null,
+        }),
+        findSignupVerification: jest.fn().mockResolvedValue({
+          codeHash: 'stored-hash',
+          attempts: 0,
+          expiresAt: future(),
+        }),
+        hashSignupCode: jest.fn().mockReturnValue('candidate-hash'),
+        recordFailedSignupCode: jest.fn().mockResolvedValue(1),
+      },
+    });
+
+    await expect(
+      service.loginWithCode('alice@acme.test', '123456'),
+    ).rejects.toThrow(/4 attempts remaining/);
+  });
+
+  it('passwordless login consumes the code and issues a session', async () => {
+    const password = await bcrypt.hash('password123', 4);
+    const userRow = {
+      id: 1,
+      email: 'alice@acme.test',
+      name: 'Alice',
+      password,
+      role: 'Member',
+      status: 'Active',
+      failedLoginCount: 0,
+      lockedUntil: null,
+    };
+    const tx = {
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: () => Promise.resolve([userRow]),
+          }),
+        }),
+      }),
+      delete: () => ({ where: () => Promise.resolve([]) }),
+      insert: () => ({ values: () => Promise.resolve([]) }),
+    };
+    const clearSignupCode = jest.fn().mockResolvedValue(undefined);
+    const { service } = makeService({
+      users: {
+        findByEmail: jest.fn().mockResolvedValue(userRow),
+        findSignupVerification: jest.fn().mockResolvedValue({
+          codeHash: 'same-hash',
+          attempts: 0,
+          expiresAt: future(),
+        }),
+        hashSignupCode: jest.fn().mockReturnValue('same-hash'),
+        clearSignupCode,
+        clearFailedLogins: jest.fn().mockResolvedValue(undefined),
+      },
+      workspaces: {
+        getUserWorkspaces: jest
+          .fn()
+          .mockResolvedValue([
+            { id: 9, name: 'Acme', slug: 'acme', logo: null },
+          ]),
+      },
+      jwt: { signAsync: jest.fn().mockResolvedValue('code-token') },
+      db: {
+        db: {
+          transaction: jest.fn((cb: (tx: unknown) => unknown) => cb(tx)),
+        },
+      } as never,
+    });
+
+    const result = await service.loginWithCode(
+      'alice@acme.test',
+      '123456',
+      'acme',
+    );
+
+    expect(clearSignupCode).toHaveBeenCalledWith('alice@acme.test');
+    expect(result.activeWorkspaceId).toBe(9);
+    expect(result.access_token).toBe('code-token');
+  });
 });

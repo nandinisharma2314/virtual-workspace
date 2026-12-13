@@ -110,11 +110,48 @@ export async function login(user, password = PASSWORD, ip = user.ip) {
   return api("POST", "/auth/login", { body: { email: user.email, password }, ip });
 }
 
+// Workspaces no longer seed built-in roles; create the named role on demand.
+const ROLE_FIXTURES = {
+  Manager: [
+    "members:invite", "members:assign_role", "projects:create", "projects:read_all",
+    "projects:edit", "projects:assign", "boards:create", "boards:read_all",
+    "boards:edit", "boards:delete", "tasks:create", "tasks:read_all",
+    "tasks:edit_all", "tasks:assign", "sprints:manage", "teams:manage",
+    "channels:create", "files:manage", "files:delete_any", "documents:manage",
+    "documents:delete_any", "meetings:create", "meetings:manage", "reports:view",
+  ],
+  "Team Lead": [
+    "projects:read_all", "projects:assign", "boards:create", "boards:read_all",
+    "boards:edit", "tasks:create", "tasks:read_all", "tasks:edit_all",
+    "tasks:assign", "sprints:manage", "channels:create", "files:manage",
+    "documents:manage", "meetings:create", "meetings:manage", "reports:view",
+  ],
+  "Normal Employee": [
+    "projects:read_assigned", "boards:read_all", "tasks:create",
+    "tasks:read_assigned", "tasks:edit_assigned", "files:manage",
+    "documents:manage", "meetings:create",
+  ],
+};
+const roleCreations = new Map();
 export async function roleIdOf(owner, roleName, ws = owner.workspaceId) {
-  const res = await api("GET", `/workspaces/${ws}/roles`, { as: owner });
-  const role = Array.isArray(res.body) ? res.body.find((r) => r.name === roleName) : null;
-  if (!role) throw new Error(`role ${roleName} not found: ${res.status} ${res.text}`);
-  return role.id;
+  const key = `${ws}:${roleName}`;
+  if (roleCreations.has(key)) return roleCreations.get(key);
+  const pending = (async () => {
+    const res = await api("GET", `/workspaces/${ws}/roles`, { as: owner });
+    const role = Array.isArray(res.body) ? res.body.find((r) => r.name === roleName) : null;
+    if (role) return role.id;
+    const permissions = roleName === "Admin"
+      ? (await api("GET", "/workspaces/permissions", { as: owner })).body.map((p) => p.key)
+      : (ROLE_FIXTURES[roleName] ?? []);
+    const created = await api("POST", `/workspaces/${ws}/roles`, {
+      as: owner,
+      body: { name: roleName, permissions },
+    });
+    if (created.status !== 201) throw new Error(`create role ${roleName}: ${created.status} ${created.text}`);
+    return created.body.id;
+  })();
+  roleCreations.set(key, pending);
+  return pending;
 }
 
 /** Invites `member` into `owner`'s workspace and accepts with the token from the invitation. */

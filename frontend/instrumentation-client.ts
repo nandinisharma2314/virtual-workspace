@@ -4,7 +4,7 @@ import { API_URL, clearSession, getActiveWorkspaceId, getAuthToken, navigateAfte
 
 // Endpoints where 401 means "wrong credentials", not "your session expired".
 const CREDENTIAL_ENDPOINTS = ["/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password", "/auth/password", "/auth/email", "/auth/signup-code"];
-const PUBLIC_PAGES = ["/login", "/register", "/forgot-password", "/reset-password", "/invite", "/verify-email", "/get-started", "/signin"];
+const PUBLIC_PAGES = ["/login", "/register", "/forgot-password", "/reset-password", "/invite", "/verify-email", "/get-started", "/signin", "/join", "/privacy", "/terms"];
 
 let redirectingToLogin = false;
 
@@ -55,7 +55,15 @@ try {
       // The session expired or was revoked (e.g. password changed, account suspended).
       redirectingToLogin = true;
       clearSession();
-      navigateAfterSessionChange(`/login?expired=1&next=${encodeURIComponent(window.location.pathname + window.location.search)}`);
+      let lastSlug = "";
+      try {
+        lastSlug = localStorage.getItem("nannex:last-workspace-slug") ?? "";
+      } catch {
+        lastSlug = "";
+      }
+      navigateAfterSessionChange(
+        `/login?expired=1&next=${encodeURIComponent(window.location.pathname + window.location.search)}${lastSlug ? `&workspace=${encodeURIComponent(lastSlug)}` : ""}`,
+      );
     }
     return response;
   };

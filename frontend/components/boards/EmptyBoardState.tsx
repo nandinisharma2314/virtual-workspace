@@ -7,27 +7,19 @@ interface EmptyBoardStateProps {
 export default function EmptyBoardState({ onCreateBoard }: EmptyBoardStateProps) {
   return (
     <div className="flex h-full w-full items-center justify-center p-6 bg-transparent">
-      {/* Outer wrapper for glowing effect */}
       <div className="relative group">
-        {/* Animated gradient blur behind the card */}
         <div className="absolute -inset-1 bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500 rounded-2xl blur-lg opacity-20 group-hover:opacity-40 transition duration-1000 group-hover:duration-200"></div>
         
-        {/* Actual Card */}
         <div className="relative max-w-[440px] text-center bg-white/95 backdrop-blur-xl rounded-2xl shadow-xl border border-white/50 overflow-hidden transform transition-all duration-300">
           
-          {/* Premium Illustration Area */}
           <div className="h-[210px] w-full relative flex items-center justify-center overflow-hidden bg-white">
-            {/* Soft gradient background */}
             <div className="absolute inset-0 bg-gradient-to-br from-indigo-50 via-fuchsia-50 to-pink-50 opacity-90"></div>
             
-            {/* Decorative background circles */}
             <div className="absolute top-0 left-0 w-32 h-32 bg-purple-300/40 rounded-full mix-blend-multiply filter blur-2xl animate-pulse" style={{ animationDuration: '4s' }}></div>
             <div className="absolute top-0 right-0 w-32 h-32 bg-amber-200/40 rounded-full mix-blend-multiply filter blur-2xl animate-pulse" style={{ animationDuration: '5s', animationDelay: '1s' }}></div>
             <div className="absolute -bottom-8 left-20 w-32 h-32 bg-pink-300/40 rounded-full mix-blend-multiply filter blur-2xl animate-pulse" style={{ animationDuration: '6s', animationDelay: '2s' }}></div>
 
-            {/* Abstract geometric illustration with glassmorphism */}
             <div className="relative w-56 h-40 z-10 transform group-hover:scale-105 transition-transform duration-700 ease-out">
-              {/* Main floating board */}
               <div className="absolute top-6 left-6 w-44 h-28 bg-white/70 backdrop-blur-lg rounded-xl shadow-[0_8px_32px_0_rgba(31,38,135,0.07)] border border-white flex flex-col p-3">
                 <div className="flex items-center gap-1.5 mb-3">
                   <div className="w-2.5 h-2.5 rounded-full bg-rose-400"></div>
@@ -42,19 +34,16 @@ export default function EmptyBoardState({ onCreateBoard }: EmptyBoardStateProps)
                 </div>
               </div>
               
-              {/* Floating element 1 */}
               <div className="absolute -right-2 bottom-6 w-14 h-14 bg-white/90 backdrop-blur-md rounded-2xl shadow-xl border border-white flex items-center justify-center rotate-12 group-hover:rotate-0 group-hover:-translate-y-2 transition-all duration-500 ease-out">
                 <Layers className="text-amber-500" size={24} />
               </div>
               
-              {/* Floating element 2 */}
               <div className="absolute -left-4 top-10 w-12 h-12 bg-white/90 backdrop-blur-md rounded-full shadow-xl border border-white flex items-center justify-center -rotate-12 group-hover:rotate-0 group-hover:-translate-y-2 transition-all duration-500 ease-out delay-75">
                 <Layout className="text-indigo-500" size={20} />
               </div>
             </div>
           </div>
 
-          {/* Content Area */}
           <div className="px-8 pb-10 pt-8 relative bg-white border-t border-white/50 shadow-[0_-10px_20px_-10px_rgba(0,0,0,0.05)]">
             <h2 className="text-[22px] font-black bg-clip-text text-transparent bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 mb-3 tracking-tight bg-[length:200%_auto] animate-pulse" style={{ animationDuration: '4s' }}>
               Organize anything beautifully

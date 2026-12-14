@@ -387,7 +387,6 @@ export default function SprintsView() {
 
   return (
     <div data-sprints-page className="w-full h-full flex flex-col bg-white overflow-hidden p-5">
-      {/* Top Header: Title, Active Sprint Selector, Tabs, Action Buttons */}
       <div className="flex flex-wrap items-center justify-between gap-4 mb-5 shrink-0 border-b border-gray-100 pb-4">
         <div className="flex items-center gap-4">
           <div className="flex items-center gap-2">
@@ -400,7 +399,6 @@ export default function SprintsView() {
             </div>
           </div>
 
-          {/* Primary View Toggle (Board vs Backlog) */}
           <div role="group" aria-label="Sprint views" className="flex items-center bg-gray-100/80 p-0.5 rounded-xl ml-4">
             <button
               type="button"
@@ -425,7 +423,6 @@ export default function SprintsView() {
           </div>
         </div>
 
-        {/* Right Controls */}
         <div className="flex items-center gap-2.5">
           {canManageSprints && activeTab === "board" && activeSprint?.status === "active" && (
             <button
@@ -456,14 +453,12 @@ export default function SprintsView() {
         </div>
       </div>
 
-      {/* View Mode 1: Active Sprint Board */}
       {loadError && (
         <ErrorState message={loadError} onRetry={loadSprintsAndTasks} className="flex-1 rounded-2xl border border-gray-200/80" />
       )}
 
       {!loadError && activeTab === "board" && (
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Sprint Summary Banner */}
           {activeSprint ? (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-indigo-50/50 border border-indigo-100/80 rounded-2xl px-4 py-2.5 mb-4 shrink-0">
               <div className="flex flex-wrap items-center gap-3">
@@ -511,7 +506,6 @@ export default function SprintsView() {
             </div>
           )}
 
-          {/* Kanban Columns */}
           <div className="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4 overflow-x-auto pb-2">
             {boardColumns.map((col) => (
               <div
@@ -528,7 +522,6 @@ export default function SprintsView() {
                 }}
                 className="bg-gray-50/80 rounded-2xl p-3 border border-gray-100 flex flex-col justify-between min-h-[200px] lg:min-h-0"
               >
-                {/* Column Header */}
                 <div className="flex items-center justify-between px-1 mb-2.5 shrink-0">
                   <div className="flex items-center gap-2">
                     <span className={`h-2.5 w-2.5 rounded-full ${col.accent}`} />
@@ -539,7 +532,6 @@ export default function SprintsView() {
                   </div>
                 </div>
 
-                {/* Cards */}
                 <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1">
                   {col.tasks.map((task) => (
                     <button
@@ -595,17 +587,14 @@ export default function SprintsView() {
         </div>
       )}
 
-      {/* View Mode 2: Jira Backlog View */}
       {!loadError && activeTab === "backlog" && (
         <div className="flex-1 min-h-0 overflow-y-auto space-y-6 pr-1">
-          {/* Sprints List (Planned & Active Sprints) */}
           {visibleSprints.map((sprint) => {
             const sprintTasks = visibleWorkspaceTasks.filter((t) => t.sprintId === sprint.id);
             const sprintPoints = sprintTasks.reduce((acc, t) => acc + points(t), 0);
 
             return (
               <div key={sprint.id} role="region" aria-label={`Sprint ${sprint.name}`} className="bg-white border border-gray-200/90 rounded-2xl p-4 shadow-2xs space-y-3">
-                {/* Sprint Header */}
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-3">
                     <h3 className="text-sm font-extrabold text-gray-900">{sprint.name}</h3>
@@ -643,7 +632,6 @@ export default function SprintsView() {
                   </div>
                 </div>
 
-                {/* Sprint Issues List */}
                 <div className="space-y-1.5 border-t border-gray-100 pt-2">
                   {sprintTasks.map((t) => (
                     <div
@@ -706,7 +694,6 @@ export default function SprintsView() {
                     </div>
                   ))}
 
-                  {/* Quick Add Issue into this Sprint */}
                   {canCreateTask && (
                     quickSprintTarget === String(sprint.id) ? (
                       <div className="flex items-center gap-2 p-2 bg-gray-50 rounded-xl border border-indigo-200">
@@ -750,7 +737,6 @@ export default function SprintsView() {
             );
           })}
 
-          {/* Backlog Container */}
           <div className="bg-white border border-gray-200/90 rounded-2xl p-4 shadow-2xs space-y-3">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-3">
@@ -798,7 +784,6 @@ export default function SprintsView() {
                   </div>
 
                   <div className="flex items-center gap-3">
-                    {/* Move to Sprint dropdown */}
                     {canManageSprints && visibleSprints.length > 0 && (
                       <select
                         disabled={pendingActions.has(`assign-task-${t.id}`)}
@@ -832,7 +817,6 @@ export default function SprintsView() {
                 </div>
               ))}
 
-              {/* Quick Add Issue into Backlog */}
               {quickSprintTarget === "backlog" ? (
                 <div className="flex items-center gap-2 p-2 bg-gray-50 rounded-xl border border-indigo-200">
                   <input
@@ -874,7 +858,6 @@ export default function SprintsView() {
         </div>
       )}
 
-      {/* Modal: Create Sprint */}
       {isCreateSprintModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
           <form
@@ -944,7 +927,6 @@ export default function SprintsView() {
         </div>
       )}
 
-      {/* Modal: Start Sprint */}
       {isStartSprintModalOpen && sprintToStart && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
           <form
@@ -1025,7 +1007,6 @@ export default function SprintsView() {
         </div>
       )}
 
-      {/* Modal: Complete Sprint */}
       {isCompleteSprintModalOpen && activeSprint && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
           <form
@@ -1097,7 +1078,6 @@ export default function SprintsView() {
         </div>
       )}
 
-      {/* Card Detail Modal */}
       <CardDetailModal
         taskId={selectedTaskId}
         isOpen={isCardModalOpen}

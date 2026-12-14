@@ -44,3 +44,15 @@ body {
  */
 @source inline("{from,via,to}-{slate,gray,zinc,neutral,stone,red,orange,amber,yellow,lime,green,emerald,teal,cyan,sky,blue,indigo,violet,purple,fuchsia,pink,rose}-{50,{100..900..100},950}");
 @source inline("bg-gradient-to-{t,tr,r,br,b,bl,l,tl}");
+
+@keyframes landing-enter {
+  from {
+    opacity: 0.75;
+    transform: translateY(0.5rem);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

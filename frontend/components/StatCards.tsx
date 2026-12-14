@@ -15,7 +15,6 @@ export default function StatCards({ stats, onSelect }: { stats: DashboardData["s
           <span className="mt-1 text-xl font-bold tracking-tight text-gray-900 leading-none">
             {s.value}
           </span>
-          {/* Context for the number: green when all is well, red when something needs attention. */}
           {s.delta && (
             <span
               className={`mt-1 truncate text-[10px] font-semibold ${s.up ? "text-emerald-600" : "text-rose-600"}`}

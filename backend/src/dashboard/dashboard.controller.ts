@@ -1,5 +1,5 @@
 import type { AuthenticatedRequest } from '../auth/authenticated-request.js';
-import { Controller, Get, Req, UseGuards, Query } from '@nestjs/common';
+import { Controller, Get, Param, Req, UseGuards, Query } from '@nestjs/common';
 import { DashboardService } from './dashboard.service.js';
 import { Throttle } from '@nestjs/throttler';
 import { UserThrottlerGuard } from '../common/user-throttler.guard.js';
@@ -59,6 +59,26 @@ export class DashboardController {
     );
   }
 
+  @Get('sections/:section')
+  @UseGuards(UserThrottlerGuard)
+  @Throttle({ default: { limit: 180, ttl: 60_000 } })
+  @RequireWorkspace()
+  getSection(
+    @Req() req: AuthenticatedRequest,
+    @CurrentWorkspace() workspace: WorkspaceAccess,
+    @Param('section') section: string,
+    @Query('tzOffset') offset?: string,
+    @Query('scope') scope?: string,
+  ) {
+    return this.dashboardService.getSection(
+      req.user.sub,
+      workspace,
+      section,
+      Number(offset) || 0,
+      scope,
+    );
+  }
+
   @Get('tasks')
   @RequireWorkspace()
   getMatchingTasks(
@@ -80,21 +100,23 @@ export class DashboardController {
   }
   @Get('calendar')
   @RequireWorkspace()
-  getCalendarDay(
+  getCalendarEvents(
     @Req() req: AuthenticatedRequest,
     @CurrentWorkspace() workspace: WorkspaceAccess,
-    @Query('day') day: string,
+    @Query('day') day?: string,
     @Query('tzOffset') tzOffset?: string,
     @Query('endOffset') endOffset?: string,
     @Query('cursor') cursor?: string,
+    @Query('scope') scope?: string,
   ) {
-    return this.dashboardService.getCalendarDay(
+    return this.dashboardService.getCalendarEvents(
       req.user.sub,
       workspace,
       day,
       Number(tzOffset ?? 0),
       Number(endOffset ?? tzOffset ?? 0),
       cursor,
+      scope,
     );
   }
 }

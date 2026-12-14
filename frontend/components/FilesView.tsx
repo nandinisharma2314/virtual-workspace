@@ -352,7 +352,6 @@ function WorkspaceFilesView() {
   return (
     <div className="flex w-full h-full min-h-0 flex-col bg-[#FAFAFA] overflow-y-auto">
       <div className="p-4 sm:p-8 max-w-[1400px] w-full">
-        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
           <div>
             <div className="flex flex-wrap items-baseline gap-3">
@@ -364,7 +363,6 @@ function WorkspaceFilesView() {
             <p className="text-[12.5px] text-gray-500 mt-1">Workspace files. Files shared in chats stay with their conversation.</p>
           </div>
 
-          {/* Upload Button */}
           {canManageFiles && (
             <div className="flex items-center gap-3">
               <input
@@ -394,16 +392,13 @@ function WorkspaceFilesView() {
           )}
         </div>
 
-        {/* Section Title */}
         <div className="flex items-baseline gap-3 mb-6">
           <h2 className="text-[18px] font-extrabold text-gray-900">Files</h2>
           <span className="text-[12px] text-gray-600 font-semibold">{filteredAndSortedFiles.length} items</span>
         </div>
 
-        {/* Toolbar */}
         <div className="flex flex-wrap items-center justify-between mb-8 gap-4">
           <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0 relative z-20">
-            {/* Search */}
             <div className="relative group">
               <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-purple-500 transition-colors" />
               <input
@@ -416,7 +411,6 @@ function WorkspaceFilesView() {
               />
             </div>
 
-            {/* Filters */}
             <Dropdown
               label="Type"
               options={typeOptions}
@@ -460,8 +454,6 @@ function WorkspaceFilesView() {
           </div>
         </div>
 
-        {/* File Grid */}
-        {/* File Grid / List */}
         <motion.div
           layout
           className={`mb-12 ${viewMode === "grid" ? "grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 xl:grid-cols-5 gap-6" : "flex flex-col gap-3"}`}
@@ -478,7 +470,6 @@ function WorkspaceFilesView() {
                 onClick={() => handleFileClick(file)}
                 className={`bg-white rounded-[18px] border border-gray-200/80 overflow-hidden shadow-sm hover:shadow-md transition-shadow group cursor-pointer ${viewMode === "list" ? "flex items-center h-20" : ""}`}
               >
-                {/* Top half / Left side: Colored background with preview */}
                 <div className={`${viewMode === "grid" ? "relative h-44 w-full" : "h-full w-24 shrink-0"} flex items-center justify-center ${file.thumbnail}`}>
                   {viewMode === "grid" && (
                     <>
@@ -497,7 +488,6 @@ function WorkspaceFilesView() {
                   {file.icon}
                 </div>
 
-                {/* Bottom half / Right side: File info */}
                 <div className={`${viewMode === "grid" ? "p-4" : "p-4 flex-1 flex items-center justify-between"}`}>
                   <div className={viewMode === "list" ? "flex items-center gap-12 flex-1" : ""}>
                     <div className={viewMode === "list" ? "w-1/3 min-w-[200px]" : ""}>
@@ -588,7 +578,6 @@ function WorkspaceFilesView() {
           </AnimatePresence>
         </motion.div>
 
-        {/* Recent Activity & Storage */}
         <div className="flex flex-col xl:flex-row gap-8 relative z-10">
           <div className="flex-1">
             <h3 className="text-[11px] font-bold text-gray-600 tracking-[0.1em] uppercase mb-4">Recent Activity</h3>

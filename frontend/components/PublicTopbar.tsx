@@ -1,9 +1,9 @@
 import BrandLogo from "@/components/BrandLogo";
 import Link from "next/link";
 
-/** Header for the pre-sign-in pages (landing, get-started, find-workspace). */
+/** Header for the pre-sign-in pages (landing, get-started, join). */
 export default function PublicTopbar({
-  signInHref = "/signin",
+  signInHref = "/login",
   showSignIn = true,
   showGetStarted = true,
 }: {

@@ -13,6 +13,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { API_URL, NETWORK_ERROR_MESSAGE, getAuthHeaders, readApiError } from "@/lib/apis";
 import { openSocket } from "@/lib/socket";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { recordWorkspaceVisit } from "@/lib/workspaceHistory";
 import { toast } from "@/lib/toast";
 import { createBoardFromTemplate, useTemplates } from "@/lib/useTemplates";
 
@@ -34,6 +35,10 @@ function BoardsPageContent() {
   const sameWorkspace = loadedWorkspace === workspaceId;
   const boards = sameWorkspace ? loadedBoards : [];
   const activeBoard = sameWorkspace ? loadedBoard : null;
+  const activeBoardId = activeBoard?.id;
+  useEffect(() => {
+    if (workspaceId && activeBoardId) recordWorkspaceVisit(workspaceId, "board", String(activeBoardId));
+  }, [workspaceId, activeBoardId]);
   const [isBoardDropdownOpen, setIsBoardDropdownOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -150,7 +155,6 @@ function BoardsPageContent() {
         <Topbar />
 
         <main className="flex-1 min-h-0 overflow-hidden flex flex-col p-4 bg-[#FAFBFC]">
-          {/* Top Board Bar */}
           <div className="flex items-center justify-between gap-3 mb-3 shrink-0">
             <div className="relative min-w-0">
               <button
@@ -250,7 +254,6 @@ function BoardsPageContent() {
             </div>
           )}
 
-          {/* Main Board Container */}
           <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
             {loadError && !activeBoard ? (
               <ErrorState message={loadError} onRetry={() => loadBoards()} className="flex-1 rounded-2xl border border-gray-200/80 bg-white" />

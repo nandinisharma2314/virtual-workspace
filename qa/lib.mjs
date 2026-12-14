@@ -24,7 +24,6 @@ export function requireTestDatabase(url) {
   return name;
 }
 
-// ---------------------------------------------------------------------------------------------
 // Results
 
 const results = [];
@@ -55,7 +54,6 @@ export function getResults() {
   return results;
 }
 
-// ---------------------------------------------------------------------------------------------
 // HTTP
 
 /** A per-person client address, so per-IP limits behave as they would for real visitors. */
@@ -110,7 +108,7 @@ export async function login(user, password = PASSWORD, ip = user.ip) {
   return api("POST", "/auth/login", { body: { email: user.email, password }, ip });
 }
 
-// Workspaces no longer seed built-in roles; create the named role on demand.
+// Create role fixtures on demand.
 const ROLE_FIXTURES = {
   Manager: [
     "members:invite", "members:assign_role", "projects:create", "projects:read_all",
@@ -166,7 +164,6 @@ export async function join(owner, member, roleName = "Normal Employee", ws = own
   return invite.body;
 }
 
-// ---------------------------------------------------------------------------------------------
 // Mailbox: in development the API prints every email it would send.
 
 const mail = [];
@@ -201,7 +198,6 @@ export async function waitForLink(to, linkPart, ms = 5000, previousLink) {
 
 export const tokenFromLink = (link) => (link ? new URL(link).searchParams.get("token") ?? link.split("/").pop() : null);
 
-// ---------------------------------------------------------------------------------------------
 // Tokens, sockets, misc
 
 /** An HS256 token, for forged-session checks. */

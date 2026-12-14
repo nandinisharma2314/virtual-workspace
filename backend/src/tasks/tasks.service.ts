@@ -923,7 +923,6 @@ export class TasksService {
     return { success: true };
   }
 
-  // --- Checklist Management ---
 
   /** Loads a checklist that belongs to the given task. */
   private async getChecklistOfTask(taskId: number, checklistId: number) {
@@ -1049,7 +1048,6 @@ export class TasksService {
     return { success: true };
   }
 
-  // --- Comment Management ---
 
   /** Anyone who can see a task can comment on it and @mention workspace teammates. */
   async addComment(

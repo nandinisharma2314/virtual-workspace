@@ -9,7 +9,7 @@ import {
 } from 'class-validator';
 import { Trim } from '../../common/validation.js';
 
-/** Slack-style email-first entry: look up the workspaces/invites tied to an address. */
+/** Email address for workspace and invitation lookup. */
 export class EmailLookupDto {
   @Trim()
   @IsNotEmpty()

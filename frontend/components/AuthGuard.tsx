@@ -4,9 +4,9 @@ import { useEffect, useSyncExternalStore } from "react";
 import { useRouter, usePathname } from "next/navigation";
 import { clearSession, getAuthToken, hasValidSession, subscribeToSession } from "@/lib/apis";
 
-const AUTH_PAGES = ["/login", "/register", "/forgot-password", "/get-started", "/signin"];
+const AUTH_PAGES = ["/login", "/register", "/forgot-password", "/get-started"];
 // Pages that work both signed in and signed out.
-const OPEN_PAGES = ["/reset-password", "/invite", "/verify-email", "/join", "/privacy", "/terms"];
+const OPEN_PAGES = ["/reset-password", "/invite", "/verify-email", "/privacy", "/terms"];
 
 /**
  * Client-side routing guard. Sessions are only ever created by the login and registration
@@ -50,6 +50,16 @@ export default function AuthGuard({ children }: { children: React.ReactNode }) {
         <div className="w-8 h-8 border-4 border-[#6543FF] border-t-transparent rounded-full animate-spin"></div>
       </div>
     );
+  }
+
+  // The root layout locks html/body to h-screen + overflow-hidden (the dashboard
+  // pages are self-contained h-screen shells with their own scroll areas).
+  // Public/auth pages instead use min-h-screen and rely on document flow, so on
+  // screens shorter than their content they would be clipped with no way to
+  // scroll. Give those routes a constrained scroll container; everything else
+  // (dashboard) renders exactly as before.
+  if (isAuthPage || isOpenPage) {
+    return <div className="flex-1 min-h-0 overflow-y-auto">{children}</div>;
   }
 
   return <>{children}</>;

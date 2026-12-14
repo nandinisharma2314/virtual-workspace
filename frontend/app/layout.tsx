@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import AuthGuard from "@/components/AuthGuard";
 import ToastContainer from "@/components/ToastContainer";
+import { WorkspaceTutorialProvider } from "@/components/onboarding/WorkspaceOnboarding";
 import { WorkspaceProvider } from "@/lib/WorkspaceContext";
 import "./globals.css";
 
@@ -23,7 +24,7 @@ export default function RootLayout({
       <body className="h-screen w-screen overflow-hidden flex flex-col bg-[#FAFBFC] text-[#111827] font-sans selection:bg-indigo-100 selection:text-indigo-900">
         <AuthGuard>
           <WorkspaceProvider>
-            {children}
+            <WorkspaceTutorialProvider>{children}</WorkspaceTutorialProvider>
           </WorkspaceProvider>
         </AuthGuard>
         <ToastContainer />

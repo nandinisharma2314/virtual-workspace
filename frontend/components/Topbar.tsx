@@ -3,7 +3,7 @@
 import { useState, useEffect, useId, useRef } from "react";
 import Link from "next/link";
 import {
-  Search, Plus, Bell, ChevronDown, Folder, Users, FileText, CheckCircle2, Command, User, Settings, LogOut, Hash, Menu,
+  Search, Plus, Bell, ChevronDown, Folder, Users, FileText, CheckCircle2, Command, User, Settings, LogOut, Hash, Menu, RotateCcw,
   Home, Inbox, MessageSquare, LayoutGrid, Zap, Calendar, Video, FolderOpen, BarChart3, Layers,
 } from "lucide-react";
 import Avatar from "./Avatar";
@@ -15,6 +15,7 @@ import { toggleMobileSidebar } from "./Sidebar";
 import { toast } from "@/lib/toast";
 import WorkspaceSwitcher from "./WorkspaceSwitcher";
 import AccountNotices from "./AccountNotices";
+import { useWorkspaceTutorial } from "./onboarding/WorkspaceOnboarding";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 
 import type { DbNotification } from "@/lib/inboxTypes";
@@ -47,6 +48,7 @@ type TopbarUser = {
 
 export default function Topbar({ user }: { user?: TopbarUser | null }) {
   const { currentWorkspace, currentMember, can } = useWorkspace();
+  const restartTutorial = useWorkspaceTutorial();
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -170,7 +172,6 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
           setUnreadCount(data.filter((n: DbNotification) => !n.isRead).length);
         }
       } catch (e) {
-        // Use console.warn instead of console.error to avoid triggering Next.js error overlay during backend restarts
         console.warn("Failed to fetch notifications (backend might be restarting)", e);
       }
     };
@@ -336,7 +337,6 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
           </div>
         )}
 
-        {/* Search Dropdown */}
         {isSearchOpen && (
           <div className="absolute left-0 top-[calc(100%+8px)] w-[400px] rounded-xl border border-gray-200 bg-white shadow-xl overflow-hidden z-50">
             <div className="max-h-[320px] overflow-y-auto p-2">
@@ -379,7 +379,7 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
       <div className="ml-auto flex items-center gap-1 sm:gap-2 shrink-0">
         {visibleCreateMenuItems.length > 0 && (
           <div className="relative" ref={createRef}>
-            <button 
+            <button
               onClick={() => setIsCreateOpen(!isCreateOpen)}
               aria-label="Create"
               className="flex items-center gap-1 rounded-lg bg-indigo-600 px-2 sm:px-3 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-indigo-700 transition-all"
@@ -507,9 +507,11 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
             <span className="hidden text-left leading-tight sm:block">
               <span className="block text-[13.5px] sm:text-[14px] font-extrabold text-[#111827]">{currentUser?.name || "Loading..."}</span>
               <span className="block text-[11px] font-medium text-[#6B7280] mt-0.5">
-                {currentWorkspace?.isOwner
-                  ? "Workspace Owner"
-                  : (currentMember?.customRoleLabel || currentMember?.roleName || "Member")}
+                {!currentWorkspace
+                  ? "No workspace yet"
+                  : currentWorkspace.isOwner
+                    ? "Workspace Owner"
+                    : (currentMember?.customRoleLabel || currentMember?.roleName || "Member")}
               </span>
             </span>
             <ChevronDown size={14} className="hidden text-gray-500 sm:block ml-1" strokeWidth={2.2} />
@@ -548,6 +550,21 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
                     </span>
                   </button>
                 ))}
+                <button
+                  type="button"
+                  onClick={() => {
+                    restartTutorial();
+                    setIsProfileOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-left hover:bg-gray-50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-600 transition-colors group"
+                >
+                  <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-gray-100 group-hover:bg-white group-hover:shadow-xs transition-all">
+                    <RotateCcw size={14} className="text-gray-500 group-hover:text-indigo-600" />
+                  </div>
+                  <span className="text-[13px] font-semibold text-gray-700 transition-colors group-hover:text-gray-900">
+                    Restart tutorial
+                  </span>
+                </button>
               </div>
             </div>
           )}

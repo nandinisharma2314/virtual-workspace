@@ -1,0 +1,144 @@
+.page {
+  min-height: 100vh;
+  color: #101132;
+  background: radial-gradient(ellipse 70rem 34rem at 80% 10rem, #e8e8ff 0%, transparent 75%), #f8f9ff;
+  font-family: Inter, system-ui, sans-serif;
+}
+
+.page :is(section[id], form[id]) {
+  scroll-margin-top: 5.5rem;
+}
+
+.page :is(a, button, summary):focus-visible {
+  outline: 2px solid #6964d9;
+  outline-offset: 3px;
+}
+
+.header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: 1px solid #dedff1;
+  background: rgb(248 249 255 / 94%);
+  backdrop-filter: blur(12px);
+}
+
+.accent {
+  color: #302bad;
+  background: linear-gradient(95deg, #2823a8, #6353df 75%);
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.heroVisual {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  place-items: center;
+  position: relative;
+  isolation: isolate;
+  min-height: clamp(19rem, 40vw, 32rem);
+  padding: clamp(1rem, 4vw, 3rem);
+  overflow: hidden;
+  border-radius: clamp(1.3rem, 3vw, 2.6rem);
+  background: #151237;
+  box-shadow: 0 25px 65px rgb(37 36 164 / 20%);
+}
+
+.heroImage {
+  z-index: -2;
+  object-fit: cover;
+  object-position: center;
+}
+
+.heroVisual::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background: linear-gradient(14deg, rgb(10 11 40 / 50%), transparent 80%);
+  content: "";
+}
+
+.workspace {
+  align-self: center;
+  width: min(100%, 29rem);
+  overflow: hidden;
+  border: 1px solid rgb(255 255 255 / 78%);
+  border-radius: clamp(0.9rem, 2vw, 1.25rem);
+  background: white;
+  box-shadow: 0 21px 55px rgb(6 5 41 / 48%);
+}
+
+.heroMeeting {
+  display: flex;
+  width: fit-content;
+  max-width: 100%;
+  align-items: center;
+  gap: 0.6rem;
+  justify-self: end;
+  margin-top: 0.6rem;
+  padding: 0.45rem 0.65rem;
+  border-radius: 0.9rem;
+  background: #f4f5ff;
+  box-shadow: 0 12px 35px rgb(6 5 41 / 34%);
+}
+
+.heroMeeting:hover {
+  background: #e7e7ff;
+}
+
+.demoSection {
+  background: radial-gradient(ellipse at 73% 14%, #4234ab 0%, transparent 65%), #171643;
+}
+
+.finalCta {
+  background: radial-gradient(ellipse at 88% 50%, #5549d0 0%, transparent 70%), #29269a;
+}
+
+@media (min-width: 640px) {
+  .heroVisual {
+    grid-template-rows: 1fr;
+  }
+
+  .heroMeeting {
+    position: absolute;
+    right: clamp(1rem, 4.5vw, 3.5rem);
+    bottom: clamp(1rem, 4vw, 3.25rem);
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .intro {
+    animation: enter 560ms both cubic-bezier(0.2, 0.75, 0.28, 1);
+  }
+  .workspace {
+    animation: enter 790ms both cubic-bezier(0.2, 0.75, 0.28, 1);
+  }
+  .heroMeeting {
+    animation: enter 900ms both cubic-bezier(0.2, 0.75, 0.28, 1);
+  }
+  .heroImage {
+    transition: transform 850ms cubic-bezier(0.2, 0.75, 0.28, 1);
+  }
+  .heroVisual:hover .heroImage {
+    transform: scale(1.045);
+  }
+
+  @supports (animation-timeline: view()) {
+    .reveal {
+      animation: enter linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 92%;
+    }
+  }
+}
+
+@keyframes enter {
+  from {
+    opacity: 0.72;
+    transform: translateY(1rem);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

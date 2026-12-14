@@ -116,16 +116,11 @@ export default function TemplatesPage() {
       <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden">
         <Topbar />
         
-        {/* Templates layout */}
         <main className="flex-1 w-full h-full min-h-0 overflow-hidden flex bg-[#FAFBFC]">
           
-          {/* ========================================================= */}
-          {/* LEFT SUB-SIDEBAR */}
-          {/* ========================================================= */}
           <div className="hidden md:flex w-[250px] bg-white border-r border-gray-200/80 flex-col h-full shrink-0 select-none overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden justify-between p-3.5">
             <div className="space-y-4">
               
-              {/* Primary Navigation */}
               <nav className="space-y-1">
                 <button
                   onClick={() => router.push("/boards")}
@@ -135,7 +130,6 @@ export default function TemplatesPage() {
                   <span>Boards</span>
                 </button>
 
-                {/* Templates Active Pill */}
                 <button
                   onClick={() => setActiveCategory(null)}
                   className="w-full px-3 py-2 bg-[#EEE8FF] text-indigo-600 rounded-xl cursor-pointer flex items-center gap-3 font-extrabold text-[13px] shadow-2xs transition-colors text-left"
@@ -153,7 +147,6 @@ export default function TemplatesPage() {
                 </button>
               </nav>
 
-              {/* Categories Navigation Section */}
               <div className="border-t border-gray-100 pt-3">
                 <div className="flex items-center justify-between px-2.5 mb-2">
                   <span className="text-[11px] font-black uppercase tracking-wider text-gray-600">
@@ -219,13 +212,9 @@ export default function TemplatesPage() {
 
           </div>
 
-          {/* ========================================================= */}
-          {/* MAIN TEMPLATES FEED */}
-          {/* ========================================================= */}
           <div className="flex-1 min-w-0 overflow-y-auto px-6 lg:px-8 py-6 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
             <div className="max-w-6xl mx-auto space-y-7">
               
-              {/* Header Row */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-gray-200/70">
                 <div>
                   <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-100/80 text-indigo-700 text-xs font-bold mb-1.5 shadow-2xs">
@@ -244,7 +233,6 @@ export default function TemplatesPage() {
                   </p>
                 </div>
 
-                {/* Search Input */}
                 <div className="relative w-full sm:w-72 md:w-80">
                   <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400" size={16} />
                   <input
@@ -272,7 +260,6 @@ export default function TemplatesPage() {
                 </div>
               </div>
 
-              {/* Quick Category Selector Pills */}
               <div className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
                 <button
                   onClick={() => setActiveCategory(null)}
@@ -303,16 +290,11 @@ export default function TemplatesPage() {
                 ))}
               </div>
 
-              {/* ========================================================= */}
-              {/* FEATURED CATEGORY SECTION WITH VIBRANT BACKGROUNDS & ICONS */}
-              {/* ========================================================= */}
               {!activeCategory && !searchQuery && (
                 <div className="relative rounded-3xl p-5 sm:p-6 bg-gradient-to-b from-white via-white to-gray-50/80 border border-gray-200/80 shadow-xs overflow-hidden">
-                  {/* Ambient background glows */}
                   <div className="absolute top-0 right-10 w-96 h-36 bg-gradient-to-l from-indigo-500/10 to-purple-500/0 blur-3xl pointer-events-none" />
                   <div className="absolute bottom-0 left-10 w-80 h-32 bg-gradient-to-r from-blue-500/10 to-teal-500/0 blur-3xl pointer-events-none" />
 
-                  {/* Header Row */}
                   <div className="relative z-10 flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-5">
                     <div>
                       <div className="flex items-center gap-2 mb-1">
@@ -336,7 +318,6 @@ export default function TemplatesPage() {
                     </div>
                   </div>
 
-                  {/* 7 Category Cards Grid */}
                   <div className="relative z-10 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3 sm:gap-3.5">
                     {dynamicCategories.map(cat => (
                       <button
@@ -346,24 +327,18 @@ export default function TemplatesPage() {
                         aria-label={`Browse ${cat.name} templates`}
                         className={`rounded-2xl border ${cat.borderColor} ${cat.hoverBorderColor} bg-gradient-to-b ${cat.cardBgGradient} p-3.5 sm:p-4 flex flex-col items-center text-center gap-2.5 cursor-pointer shadow-xs hover:shadow-lg ${cat.hoverShadowColor} hover:-translate-y-1 transition-all duration-300 group relative overflow-hidden`}
                       >
-                        {/* Top-right soft radial gleam */}
                         <div className="absolute -top-6 -right-6 w-16 h-16 rounded-full bg-white/70 blur-xs pointer-events-none" />
 
-                        {/* Icon Container with glowing multi-layer gradient */}
                         <div className={`w-13 h-13 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-tr ${cat.iconGradient} shadow-md ${cat.iconShadow} flex items-center justify-center text-white relative overflow-hidden group-hover:scale-110 group-hover:-rotate-2 transition-all duration-300`}>
-                          {/* Glossy top-right bevel */}
                           <div className="absolute top-0 right-0 w-6 h-6 bg-white/30 rounded-bl-2xl pointer-events-none" />
-                          {/* Inner radial gradient shine */}
                           <div className="absolute inset-0 bg-gradient-to-b from-white/20 via-transparent to-black/10 pointer-events-none" />
                           {getCategoryIcon(cat.icon, "w-6 h-6 text-white relative z-10 drop-shadow-xs")}
                         </div>
 
-                        {/* Category Name */}
                         <span className={`text-xs font-extrabold text-gray-800 ${cat.hoverTextColor} transition-colors line-clamp-1`}>
                           {cat.name}
                         </span>
 
-                        {/* Template Count Pill */}
                         <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${cat.badgeStyle} transition-all`}>
                           {categoryCounts[cat.id] || 0} templates
                         </span>
@@ -373,7 +348,6 @@ export default function TemplatesPage() {
                 </div>
               )}
 
-              {/* Templates Feed Section */}
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2.5">
@@ -406,7 +380,6 @@ export default function TemplatesPage() {
                   )}
                 </div>
 
-                {/* Templates Grid */}
                 {filteredTemplates.length > 0 ? (
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
                     {filteredTemplates.map(template => {
@@ -416,7 +389,6 @@ export default function TemplatesPage() {
                           key={template.id}
                           className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden hover:border-indigo-300 hover:shadow-xl hover:-translate-y-1 transition-all duration-300 group flex flex-col shadow-xs"
                         >
-                          {/* Card Banner */}
                           <div className={`h-36 w-full relative overflow-hidden ${
                             template.bannerGradient 
                               ? `bg-gradient-to-br ${template.bannerGradient}` 
@@ -431,10 +403,8 @@ export default function TemplatesPage() {
                               />
                             )}
                             
-                            {/* Gradient overlay for contrast */}
                             <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-black/10" />
 
-                            {/* Floating Category Pill bottom-left */}
                             <div className="absolute bottom-3 left-3 bg-white/95 backdrop-blur-md px-2.5 py-1 rounded-xl text-gray-800 shadow-xs border border-white/60 flex items-center gap-1.5 text-xs font-bold">
                               <div className={`w-4 h-4 rounded-md bg-gradient-to-tr ${categoryInfo?.iconGradient || 'from-indigo-600 to-purple-600'} text-white flex items-center justify-center shadow-2xs`}>
                                 {getCategoryIcon(categoryInfo?.icon || 'business', "w-2.5 h-2.5 text-white")}
@@ -442,7 +412,6 @@ export default function TemplatesPage() {
                               <span>{categoryInfo?.name || 'Template'}</span>
                             </div>
 
-                            {/* Badge top-right */}
                             {template.badge && (
                               <div className="absolute top-3 right-3 bg-black/50 backdrop-blur-md px-2.5 py-0.5 rounded-full text-[10px] font-extrabold text-white border border-white/20 shadow-xs">
                                 {template.badge}
@@ -450,9 +419,7 @@ export default function TemplatesPage() {
                             )}
                           </div>
 
-                          {/* Card Content */}
                           <div className="p-4 sm:p-5 flex flex-col flex-1">
-                            {/* Author Row */}
                             <div className="flex items-center gap-1.5 mb-1.5">
                               <div className="w-4 h-4 rounded-full bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white text-[8px] font-black">
                                 W
@@ -462,7 +429,6 @@ export default function TemplatesPage() {
                               </span>
                             </div>
 
-                            {/* Title */}
                             <button
                               type="button"
                               onClick={() => {
@@ -474,12 +440,10 @@ export default function TemplatesPage() {
                               {template.name}
                             </button>
 
-                            {/* Tagline */}
                             <p className="text-xs text-gray-500 mt-1 mb-3 line-clamp-2 leading-relaxed flex-1">
                               {template.tagline || `Board template by ${template.author}`}
                             </p>
 
-                            {/* Feature Chips */}
                             <div className="flex flex-wrap items-center gap-1.5 mb-3">
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-100/80">
                                 {templateBoardLists(template).length || 4} columns
@@ -491,7 +455,6 @@ export default function TemplatesPage() {
                               )}
                             </div>
 
-                            {/* Footer */}
                             <div className="flex items-center justify-between pt-3 border-t border-gray-100 mt-auto">
                               <div className="flex items-center text-xs text-gray-600 font-medium">
                                 {template.uses && (
@@ -565,7 +528,6 @@ export default function TemplatesPage() {
         </main>
       </div>
 
-      {/* Interactive Template Preview & Apply Modal */}
       <TemplateModal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}

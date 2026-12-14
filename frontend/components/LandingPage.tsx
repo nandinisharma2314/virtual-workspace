@@ -1,611 +1,490 @@
 "use client";
 
-import { FormEvent, ReactNode, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import Image from "next/image";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+  ArrowDown,
   ArrowRight,
-  CalendarCheck2,
+  ArrowUpRight,
+  CalendarDays,
   Check,
   ChevronDown,
-  KanbanSquare,
-  KeyRound,
+  Columns3,
+  FolderOpen,
+  Hash,
   Mail,
   MessagesSquare,
-  Mic,
-  PhoneOff,
-  PlusCircle,
-  Search,
+  Play,
   Video,
   Zap,
 } from "lucide-react";
-import PublicTopbar from "@/components/PublicTopbar";
+import { useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import BrandLogo from "@/components/BrandLogo";
+import LandingProductPreview from "@/components/LandingProductPreview";
 import { isValidEmail, suggestEmailCorrection } from "@/lib/emailFlow";
+import styles from "./LandingPage.module.css";
 
-const REMEMBERED_EMAIL_KEY = "nannex:landing-email";
-
-/** Fades content up the first time it scrolls into view. */
-function Reveal({ children, className }: { children: ReactNode; className?: string }) {
-  const ref = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          setVisible(true);
-          observer.disconnect();
-        }
-      },
-      { threshold: 0.12 },
-    );
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <div
-      ref={ref}
-      className={`${className ?? ""} transition-all duration-700 ${
-        visible ? "translate-y-0 opacity-100" : "translate-y-6 opacity-0"
-      }`}
-    >
-      {children}
-    </div>
-  );
-}
-
-function MockAvatar({ initials, color }: { initials: string; color: string }) {
-  return (
-    <span
-      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[10px] font-black text-white ${color}`}
-    >
-      {initials}
-    </span>
-  );
-}
-
-function ChatPreview() {
-  const messages = [
-    { initials: "MK", color: "bg-purple-500", name: "Maya K.", time: "9:02 AM", text: "Standup notes are posted in #announcements 📋" },
-    { initials: "AR", color: "bg-indigo-500", name: "Alex R.", time: "9:04 AM", text: "Shipping the new onboarding flow today 🚀" },
-    { initials: "PS", color: "bg-teal-500", name: "Priya S.", time: "9:05 AM", text: "I'll review the designs this afternoon" },
-  ];
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5">
-        <span className="text-sm font-black text-slate-900"># announcements</span>
-        <span className="text-[11px] font-semibold text-slate-400">24 members</span>
-      </div>
-      <div className="flex-1 space-y-4 px-5 py-4">
-        {messages.map((m) => (
-          <div key={m.name} className="flex gap-3">
-            <MockAvatar initials={m.initials} color={m.color} />
-            <div className="min-w-0">
-              <p className="text-xs">
-                <span className="font-bold text-slate-900">{m.name}</span>{" "}
-                <span className="text-[10px] text-slate-400">{m.time}</span>
-              </p>
-              <p className="text-[13px] leading-snug text-slate-600">{m.text}</p>
-            </div>
-          </div>
-        ))}
-        <div className="flex items-center gap-3 pt-1">
-          <MockAvatar initials="PS" color="bg-teal-500" />
-          <p className="text-xs text-slate-400">
-            Priya is typing
-            <span className="ml-1 inline-flex gap-0.5 align-middle">
-              {[0, 1, 2].map((i) => (
-                <span
-                  key={i}
-                  className="h-1.5 w-1.5 animate-bounce rounded-full bg-slate-400"
-                  style={{ animationDelay: `${i * 0.15}s` }}
-                />
-              ))}
-            </span>
-          </p>
-        </div>
-      </div>
-      <div className="border-t border-slate-100 px-5 py-3">
-        <p className="rounded-xl bg-slate-50 px-3.5 py-2.5 text-xs text-slate-400">
-          Message #announcements
-        </p>
-      </div>
-    </div>
-  );
-}
-
-function MeetingsPreview() {
-  const people = [
-    { initials: "MK", name: "Maya K.", color: "from-purple-500 to-indigo-600" },
-    { initials: "AR", name: "Alex R.", color: "from-indigo-500 to-blue-600" },
-    { initials: "YO", name: "You", color: "from-fuchsia-500 to-purple-600" },
-    { initials: "PS", name: "Priya S.", color: "from-teal-500 to-emerald-600" },
-  ];
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5">
-        <span className="h-2 w-2 animate-pulse rounded-full bg-red-500" />
-        <span className="text-sm font-black text-slate-900">Design review</span>
-        <span className="text-[11px] font-semibold text-slate-400">Live · 12:40</span>
-      </div>
-      <div className="grid flex-1 grid-cols-2 gap-2.5 p-4">
-        {people.map((p) => (
-          <div
-            key={p.name}
-            className={`flex flex-col items-center justify-center gap-2 rounded-2xl bg-gradient-to-br ${p.color}`}
-          >
-            <span className="flex h-11 w-11 items-center justify-center rounded-full bg-white/20 text-sm font-black text-white">
-              {p.initials}
-            </span>
-            <span className="text-[11px] font-bold text-white">{p.name}</span>
-          </div>
-        ))}
-      </div>
-      <div className="flex items-center justify-center gap-3 pb-4">
-        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-600">
-          <Mic size={16} />
-        </span>
-        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-red-500 text-white">
-          <PhoneOff size={16} />
-        </span>
-        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-slate-100 text-slate-600">
-          <Video size={16} />
-        </span>
-      </div>
-    </div>
-  );
-}
-
-function BoardsPreview() {
-  const columns = [
-    { title: "To do", count: 3, cards: ["Release notes draft", "Update pricing page"], tag: "bg-slate-100 text-slate-600" },
-    { title: "In progress", count: 2, cards: ["Onboarding flow v2", "API rate limits"], tag: "bg-amber-50 text-amber-700" },
-    { title: "Done", count: 5, cards: ["Homepage hero copy", "Q3 roadmap"], tag: "bg-emerald-50 text-emerald-700" },
-  ];
-  return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-slate-100 px-5 py-3.5">
-        <span className="text-sm font-black text-slate-900">Product launch board</span>
-      </div>
-      <div className="grid flex-1 grid-cols-3 gap-2.5 p-4">
-        {columns.map((col) => (
-          <div key={col.title} className="rounded-2xl bg-slate-50 p-2.5">
-            <p className="mb-2 flex items-center justify-between text-[11px] font-black text-slate-600">
-              {col.title}
-              <span className="rounded-full bg-white px-1.5 py-0.5 text-[9px] font-bold text-slate-400">
-                {col.count}
-              </span>
-            </p>
-            <div className="space-y-2">
-              {col.cards.map((card) => (
-                <div key={card} className="rounded-xl bg-white p-2.5 shadow-xs ring-1 ring-slate-100">
-                  <p className="text-[11px] font-semibold leading-snug text-slate-700">{card}</p>
-                  <span className={`mt-1.5 inline-block rounded-md px-1.5 py-0.5 text-[9px] font-bold ${col.tag}`}>
-                    {col.title}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function SprintsPreview() {
-  const rows = [
-    { title: "Design onboarding emails", status: "Done", chip: "bg-emerald-50 text-emerald-700" },
-    { title: "Fix invite acceptance edge case", status: "In progress", chip: "bg-amber-50 text-amber-700" },
-    { title: "Performance pass on dashboard", status: "In progress", chip: "bg-amber-50 text-amber-700" },
-    { title: "Prepare release checklist", status: "To do", chip: "bg-slate-100 text-slate-600" },
-  ];
-  return (
-    <div className="flex h-full flex-col">
-      <div className="border-b border-slate-100 px-5 py-3.5">
-        <div className="flex items-center justify-between">
-          <span className="text-sm font-black text-slate-900">Sprint 24</span>
-          <span className="text-[11px] font-semibold text-slate-400">Day 6 of 14</span>
-        </div>
-        <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-100">
-          <div className="h-full w-[60%] rounded-full bg-gradient-to-r from-purple-600 to-indigo-600" />
-        </div>
-        <p className="mt-1.5 text-[11px] font-semibold text-slate-400">14 of 23 tasks complete</p>
-      </div>
-      <div className="flex-1 space-y-1 p-3">
-        {rows.map((row) => (
-          <div key={row.title} className="flex items-center gap-2.5 rounded-xl px-2.5 py-2.5 hover:bg-slate-50">
-            <span
-              className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-black ${
-                row.status === "Done" ? "bg-emerald-500 text-white" : "ring-1 ring-slate-300"
-              }`}
-            >
-              {row.status === "Done" ? <Check size={12} /> : null}
-            </span>
-            <p className={`flex-1 truncate text-[13px] font-semibold ${row.status === "Done" ? "text-slate-400 line-through" : "text-slate-700"}`}>
-              {row.title}
-            </p>
-            <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${row.chip}`}>{row.status}</span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-const PREVIEW_TABS = [
-  { key: "chat", label: "Chat", icon: MessagesSquare, panel: <ChatPreview /> },
-  { key: "meetings", label: "Meetings", icon: Video, panel: <MeetingsPreview /> },
-  { key: "boards", label: "Boards", icon: KanbanSquare, panel: <BoardsPreview /> },
-  { key: "sprints", label: "Sprints", icon: Zap, panel: <SprintsPreview /> },
+const rememberedEmailKey = "nannex:landing-email";
+const subscribe = () => () => {};
+const emptyEmail = () => "";
+const shell = "mx-auto w-full max-w-[83rem] px-5 sm:px-9";
+const primary =
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-[#2524a4] px-5 text-sm font-semibold text-white transition-colors hover:bg-[#19186f]";
+const sectionTitle =
+  "text-[clamp(2rem,4.2vw,3.4rem)] font-bold leading-[1.06] tracking-[-.053em] text-[#101132]";
+const features = [
+  {
+    label: "Chat",
+    title: "Give every conversation a home.",
+    description: "Pick up where your team left off in channels and threads.",
+    icon: MessagesSquare,
+    color: "bg-[#e6e5ff] text-[#3531a3]",
+  },
+  {
+    label: "Meetings",
+    title: "Go from a chat to a call.",
+    description: "Schedule a meeting and keep the work around it in view.",
+    icon: Video,
+    color: "bg-[#daf3f1] text-[#1b655f]",
+  },
+  {
+    label: "Boards",
+    title: "See who’s doing what.",
+    description: "Move cards, assign tasks, and keep the next step visible.",
+    icon: Columns3,
+    color: "bg-[#efe6ff] text-[#6341a1]",
+  },
+  {
+    label: "Sprints",
+    title: "Keep the week moving.",
+    description: "Plan a sprint, check off work, and see what’s left.",
+    icon: Zap,
+    color: "bg-[#fff0d8] text-[#8b551e]",
+  },
+];
+const steps = [
+  {
+    title: "Verify your email",
+    description: "Enter your work email and confirm the six-digit code.",
+    icon: Mail,
+  },
+  {
+    title: "Set up your workspace",
+    description: "Name your team’s workspace or follow an invitation.",
+    icon: FolderOpen,
+  },
+  {
+    title: "Start with your first task",
+    description: "Open a channel, set up a board, or schedule your next meeting.",
+    icon: Check,
+  },
+];
+const questions = [
+  [
+    "How do I access a workspace?",
+    "You can create your own workspace with your email. To join an existing workspace, follow the invitation you received from a workspace admin.",
+  ],
+  [
+    "What if I already have an account?",
+    "After verifying your email, you can sign in and see the workspaces and invitations connected to that address.",
+  ],
+  [
+    "Can I belong to multiple workspaces?",
+    "Yes. Each workspace can give you a different role and username. Switch between workspaces from the menu in the top bar.",
+  ],
+  [
+    "Who controls workspace access?",
+    "Workspace owners set permissions for inviting members, managing teams, editing tasks, and other actions.",
+  ],
+  [
+    "Do I need to install anything?",
+    "Chat, meetings, boards, calendars, files, and documents are all available in your web browser.",
+  ],
 ] as const;
 
-const FEATURES = [
-  {
-    icon: MessagesSquare,
-    title: "Team chat",
-    text: "Channels and direct messages, organized by workspace.",
-    details: [
-      "Private channels with creator-managed members",
-      "Threaded replies, reactions and @mentions",
-      "A separate @username for every workspace",
-    ],
-  },
-  {
-    icon: Video,
-    title: "Meetings",
-    text: "Schedule and join video meetings without leaving the app.",
-    details: [
-      "Calendar with day/week views and reminders",
-      "One-click join from chat or the calendar",
-      "Organizer controls for who can manage a meeting",
-    ],
-  },
-  {
-    icon: KanbanSquare,
-    title: "Boards & sprints",
-    text: "Roadmaps, tasks and sprints tracked next to the conversation.",
-    details: [
-      "Kanban boards linked to projects and sprints",
-      "Plan sprints, roll unfinished work over automatically",
-      "Workload views so nobody is overloaded",
-    ],
-  },
-  {
-    icon: CalendarCheck2,
-    title: "Calendar & files",
-    text: "One calendar and one file library for the whole team.",
-    details: [
-      "Shared files scoped by workspace permissions",
-      "Documents you can co-edit with version history",
-      "Everything stays inside your workspace boundaries",
-    ],
-  },
-];
+function readRememberedEmail() {
+  try {
+    return localStorage.getItem(rememberedEmailKey) ?? "";
+  } catch {
+    return "";
+  }
+}
 
-const FAQS = [
-  {
-    q: "Do I need an invitation to join nannex?",
-    a: "No. You can create your own workspace in about a minute, or open a workspace's join page (its URL) and request an invitation — an admin approves it and emails you an invite. If someone already invited you, the link in that email takes you straight in.",
-  },
-  {
-    q: "I already have an account. What happens when I enter my email?",
-    a: "We never create a duplicate account. After you confirm your email with a code, we show the workspaces you belong to and invitations waiting for you, and send you to sign in.",
-  },
-  {
-    q: "Can I belong to more than one workspace?",
-    a: "Yes. One account can be in many workspaces, with a different username and role in each. Switch between them from the workspace switcher in the sidebar.",
-  },
-  {
-    q: "Who controls what members can do?",
-    a: "The workspace owner. They create custom roles (Manager, Lead, or any designation) and pick exactly which permissions each role gets — invite members, manage teams, edit any task, and so on. Members without a role keep basic access: chat and their assigned work.",
-  },
-  {
-    q: "Do I need to install anything?",
-    a: "No. nannex runs in your browser — chat, meetings, boards, calendar, files and documents all work from the web app.",
-  },
-];
+function HeroWorkspace({ openDemo }: { openDemo: (index: number) => void }) {
+  return (
+    <div className={styles.heroVisual}>
+      <Image
+        src="/landing-indigo-glass.webp"
+        alt=""
+        fill
+        preload
+        sizes="(min-width: 1280px) 730px, (min-width: 1024px) 57vw, 100vw"
+        className={styles.heroImage}
+      />
+      <div className={styles.workspace}>
+        <div className="flex items-center gap-2 border-b border-[#e7e8f5] px-3 py-2.5 sm:px-4">
+          <span className="grid size-7 shrink-0 place-items-center rounded-md bg-[#302bad] text-white">
+            <Zap size={14} aria-hidden="true" />
+          </span>
+          <p className="text-sm font-bold text-[#111338]">Studio workspace</p>
+          <span className="ml-auto text-[10px] font-medium text-[#575a78]">Sample</span>
+        </div>
+        <div className="grid min-h-40 grid-cols-[2.65rem_1fr] sm:grid-cols-[3.2rem_1fr]">
+          <div className="flex flex-col items-center gap-1 border-r border-[#e7e8f5] bg-[#f6f6fe] py-2">
+            {features.map(({ label, icon: Icon }, index) => (
+              <a
+                key={label}
+                href="#product"
+                aria-label={`Explore ${label} demo`}
+                onClick={() => openDemo(index)}
+                className="grid size-8 place-items-center rounded-md text-[#4e4c84] hover:bg-[#e3e1ff] hover:text-[#2524a4] sm:size-9"
+              >
+                <Icon size={16} aria-hidden="true" />
+              </a>
+            ))}
+          </div>
+          <div className="min-w-0 px-2.5 py-3 sm:p-4">
+            <div className="mb-3 flex items-center justify-between gap-2">
+              <p className="text-xs font-bold text-[#101132] sm:text-sm">Product launch</p>
+              <span className="rounded-full bg-[#e8e6ff] px-2 py-1 text-[9px] font-bold text-[#403aab] sm:text-[10px]">
+                Sprint 04
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 sm:gap-3">
+              <div className="rounded-lg bg-[#f1f1fc] p-2 sm:p-2.5">
+                <p className="mb-2 text-[10px] font-semibold text-[#535478]">In progress</p>
+                <p className="rounded-md border border-[#e4e4f2] bg-white px-1.5 py-2 text-[10px] font-semibold text-[#252746] sm:px-2 sm:text-xs">
+                  Review launch brief
+                </p>
+              </div>
+              <div className="rounded-lg bg-[#edf7f6] p-2 sm:p-2.5">
+                <p className="mb-2 text-[10px] font-semibold text-[#33685f]">Done</p>
+                <p className="rounded-md border border-[#dceee9] bg-white px-1.5 py-2 text-[10px] font-semibold text-[#252746] sm:px-2 sm:text-xs">
+                  Approve designs
+                </p>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <a href="#product" onClick={() => openDemo(1)} className={styles.heroMeeting}>
+        <span className="grid size-8 shrink-0 place-items-center rounded-full bg-[#e2f4ff] text-[#3535a7] sm:size-9">
+          <Video size={15} aria-hidden="true" />
+        </span>
+        <span className="text-[11px] font-bold leading-tight text-[#181941] sm:text-xs">
+          Design check-in
+          <span className="mt-0.5 block text-[10px] font-medium text-[#575a78]">Try the call controls</span>
+        </span>
+        <ArrowUpRight size={14} aria-hidden="true" className="ml-auto shrink-0 text-[#4e50a7]" />
+      </a>
+    </div>
+  );
+}
 
-/**
- * The signed-out home page, modelled on Slack's landing page: an email-first
- * entry that hands off to the get-started flow, plus shortcuts for people who
- * already have a workspace or want to create one.
- */
 export default function LandingPage() {
   const router = useRouter();
-  // Remembered email from a previous visit (client-only; server snapshot is "").
-  const rememberedEmail = useSyncExternalStore(
-    () => () => {},
-    () => {
-      try {
-        return localStorage.getItem(REMEMBERED_EMAIL_KEY) ?? "";
-      } catch {
-        return "";
-      }
-    },
-    () => "",
-  );
-  const [emailOverride, setEmailOverride] = useState<string | null>(null);
-  const email = emailOverride ?? rememberedEmail;
+  const input = useRef<HTMLInputElement>(null);
+  const rememberedEmail = useSyncExternalStore(subscribe, readRememberedEmail, emptyEmail);
+  const [draft, setDraft] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [selected, setSelected] = useState(0);
+  const email = draft ?? rememberedEmail;
   const suggestion = suggestEmailCorrection(email);
-  const [activeTab, setActiveTab] = useState(0);
-  const [tabNonce, setTabNonce] = useState(0);
-  const [expandedFeature, setExpandedFeature] = useState<string | null>(null);
-  const [openFaq, setOpenFaq] = useState<number | null>(0);
-
-  // Auto-rotate the product preview until the visitor interacts with it.
-  useEffect(() => {
-    const timer = setTimeout(
-      () => setActiveTab((v) => (v + 1) % PREVIEW_TABS.length),
-      5000,
-    );
-    return () => clearTimeout(timer);
-  }, [activeTab, tabNonce]);
 
   const updateEmail = (value: string) => {
-    setEmailOverride(value);
+    setDraft(value);
+    setError("");
     try {
-      if (value.trim()) localStorage.setItem(REMEMBERED_EMAIL_KEY, value);
-      else localStorage.removeItem(REMEMBERED_EMAIL_KEY);
-    } catch {
-      // storage unavailable — remembering is a nicety
-    }
+      if (value.trim()) localStorage.setItem(rememberedEmailKey, value);
+      else localStorage.removeItem(rememberedEmailKey);
+    } catch {}
   };
 
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!isValidEmail(email)) {
       setError("Please enter a valid work email.");
+      input.current?.focus();
       return;
     }
-    setError("");
     router.push(`/get-started?email=${encodeURIComponent(email.trim())}`);
   };
 
   return (
-    <div className="min-h-screen bg-[#F4F6FB] text-slate-900">
-      <PublicTopbar signInHref="/signin" />
+    <div className={styles.page}>
+      <header className={styles.header}>
+        <div className={`${shell} flex min-h-[4.5rem] items-center justify-between gap-2`}>
+          <BrandLogo size="md" />
+          <nav
+            aria-label="Main navigation"
+            className="hidden items-center gap-7 text-sm font-semibold text-[#3c3e68] md:flex"
+          >
+            <a href="#platform" className="hover:text-[#2724a0]">
+              Platform
+            </a>
+            <a href="#product" className="hover:text-[#2724a0]">
+              Product demo
+            </a>
+            <a href="#workflow" className="hover:text-[#2724a0]">
+              How it works
+            </a>
+            <a href="#faq" className="hover:text-[#2724a0]">
+              FAQ
+            </a>
+          </nav>
+          <nav
+            aria-label="Account"
+            className="flex shrink-0 items-center gap-2.5 text-sm font-semibold sm:gap-5"
+          >
+            <Link href="/login" className="text-[#3c3e68] hover:text-[#2724a0]">
+              Sign in
+            </Link>
+            <a href="#get-started" className={primary}>
+              Get started <ArrowUpRight size={15} aria-hidden="true" className="hidden sm:block" />
+            </a>
+          </nav>
+        </div>
+      </header>
 
-      <main className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-6">
-        <section className="grid items-center gap-10 pt-8 lg:grid-cols-2 lg:pt-14">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.2em] text-purple-600">
-              Chat · Meet · Connect
-            </p>
-            <h1 className="mt-3 text-4xl font-black leading-[1.08] tracking-tight sm:text-5xl">
-              Your team&apos;s work,
-              <span className="bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-800 bg-clip-text text-transparent">
-                {" "}
-                in one place
-              </span>
+      <main>
+        <section
+          className={`${shell} grid items-center gap-7 py-9 sm:gap-10 sm:py-13 lg:grid-cols-[.92fr_1.08fr] lg:gap-12 lg:py-17`}
+          aria-labelledby="landing-title"
+        >
+          <div className={styles.intro}>
+            <h1
+              id="landing-title"
+              className="max-w-2xl text-[clamp(2.65rem,5.25vw,5.1rem)] font-bold leading-[.98] tracking-[-.067em] text-[#101132]"
+            >
+              Work moves <span className={styles.accent}>better together.</span>
             </h1>
-            <p className="mt-4 max-w-md text-base leading-relaxed text-slate-600">
-              Messages, meetings, boards and documents for your whole team. Enter your
-              work email to create a workspace — or to find the one you already belong to.
+            <p className="mt-5 max-w-md text-base leading-relaxed text-[#4d5173] sm:text-lg">
+              Bring your team’s conversations, meetings, and project plans into one workspace.
             </p>
 
-            <form onSubmit={handleSubmit} className="mt-7 max-w-md" noValidate>
-              <label htmlFor="landing-email" className="text-xs font-semibold text-slate-700">
+            <form id="get-started" onSubmit={submit} noValidate className="mt-6 max-w-md">
+              <label htmlFor="landing-email" className="mb-2 block text-sm font-semibold text-[#24264e]">
                 Work email
               </label>
-              <div className="mt-2 flex flex-col gap-2 sm:flex-row">
-                <div className="relative flex-1">
+              <div className="flex flex-col gap-2 min-[390px]:flex-row">
+                <div className="relative min-w-0 flex-1">
                   <Mail
                     size={16}
-                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+                    aria-hidden="true"
+                    className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[#666990]"
                   />
                   <input
                     id="landing-email"
+                    ref={input}
                     name="email"
                     type="email"
                     autoComplete="email"
                     value={email}
-                    onChange={(e) => updateEmail(e.target.value)}
+                    onChange={(event) => updateEmail(event.target.value)}
+                    aria-invalid={!!error}
+                    aria-describedby={error ? "landing-email-error" : "landing-email-help"}
+                    required
                     placeholder="you@company.com"
-                    className="w-full rounded-2xl border border-slate-300 bg-white py-3 pl-10 pr-3 text-sm shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-purple-600 focus:ring-4 focus:ring-purple-600/10"
+                    className="h-12 w-full rounded-full border border-[#cdd0e8] bg-white pl-10 pr-3 text-sm text-[#101132] placeholder:text-[#626781] focus:border-[#5148d5] focus:outline-2 focus:outline-[#d9d7ff]"
                   />
                 </div>
-                <button
-                  type="submit"
-                  className="inline-flex items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 px-5 py-3 text-sm font-semibold text-white shadow-lg shadow-purple-600/25 transition-all hover:opacity-95"
-                >
-                  Continue
-                  <ArrowRight size={16} />
+                <button type="submit" className={`${primary} min-h-12 shrink-0`}>
+                  Continue <ArrowRight size={16} aria-hidden="true" />
                 </button>
               </div>
               {error && (
-                <p role="alert" className="mt-2 text-xs font-semibold text-rose-600">
+                <p id="landing-email-error" role="alert" className="mt-2 text-sm font-medium text-rose-800">
                   {error}
                 </p>
               )}
               {!error && suggestion && (
-                <p className="mt-2 text-xs text-slate-600">
+                <p className="mt-2 text-sm text-[#4d5173]">
                   Did you mean{" "}
                   <button
                     type="button"
                     onClick={() => updateEmail(suggestion)}
-                    className="font-bold text-purple-700 hover:underline"
+                    className="font-semibold text-[#2524a4] underline"
                   >
                     {suggestion}
                   </button>
                   ?
                 </p>
               )}
-              <p className="mt-2.5 text-xs text-slate-500">
-                We&apos;ll email you a 6-digit code to confirm this address. No spam, ever.
+              <p id="landing-email-help" className="mt-2 text-sm text-[#525675]">
+                We’ll email you a six-digit code to verify your address.
               </p>
             </form>
-
-            <div className="mt-8 flex flex-wrap gap-3">
-              <Link
-                href="/get-started"
-                className="inline-flex items-center gap-2 rounded-full border border-purple-200 bg-white px-5 py-2.5 text-sm font-semibold text-purple-700 shadow-sm transition-all hover:border-purple-400"
-              >
-                <PlusCircle size={16} />
-                Create a new workspace
-              </Link>
-              <Link
-                href="/signin"
-                className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-5 py-2.5 text-sm font-semibold text-slate-700 shadow-sm transition-all hover:border-slate-400"
-              >
-                <Search size={16} />
-                Find your workspace
-              </Link>
-            </div>
-          </div>
-
-          <div className="relative mx-auto w-full max-w-[520px]">
-            <div
-              className="mb-3 flex justify-center gap-1.5"
-              role="tablist"
-              aria-label="Product preview"
+            <a
+              href="#product"
+              className="mt-5 inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-[#2524a4] hover:underline"
             >
-              {PREVIEW_TABS.map((tab, i) => (
-                <button
-                  key={tab.key}
-                  role="tab"
-                  aria-selected={activeTab === i}
-                  type="button"
-                  onClick={() => {
-                    setActiveTab(i);
-                    setTabNonce((n) => n + 1);
-                  }}
-                  className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold transition-all ${
-                    activeTab === i
-                      ? "bg-purple-600 text-white shadow-md shadow-purple-600/30"
-                      : "border border-slate-200 bg-white text-slate-600 hover:border-purple-300 hover:text-purple-700"
-                  }`}
-                >
-                  <tab.icon size={13} />
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-            <div className="rounded-[2rem] bg-gradient-to-br from-[#581c87] via-[#3b0764] to-[#2e1065] p-3 shadow-2xl shadow-purple-900/30">
-              <div className="aspect-[4/3] w-full overflow-hidden rounded-3xl bg-white sm:aspect-square">
-                {PREVIEW_TABS[activeTab].panel}
-              </div>
-            </div>
-            <p className="mt-2.5 text-center text-[11px] font-medium text-slate-400">
-              A closer look at {PREVIEW_TABS[activeTab].label.toLowerCase()} in nannex
-            </p>
+              <Play size={15} aria-hidden="true" /> Try the interactive demo
+            </a>
+          </div>
+          <HeroWorkspace openDemo={setSelected} />
+        </section>
+
+        <section
+          id="platform"
+          aria-labelledby="platform-title"
+          className={`${shell} border-t border-[#e2e4f4] pb-12 pt-10 sm:pb-17 sm:pt-14`}
+        >
+          <div className="mb-6 flex flex-wrap items-end justify-between gap-3 sm:mb-8">
+            <h2 id="platform-title" className={sectionTitle}>
+              One place for the workday.
+            </h2>
+            <a
+              href="#product"
+              className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-[#2524a4] hover:underline"
+            >
+              Explore the workspace <ArrowDown size={15} aria-hidden="true" />
+            </a>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {features.map(({ label, title, description, color, icon: Icon }, index) => (
+              <a
+                key={label}
+                href="#product"
+                onClick={() => setSelected(index)}
+                className={`group flex min-h-46 flex-col rounded-[1.3rem] border border-[#e1e3f3] bg-white p-5 transition-colors hover:border-[#aaa5ee] ${styles.reveal}`}
+              >
+                <div className="mb-4 flex items-center justify-between">
+                  <span className={`grid size-10 place-items-center rounded-xl ${color}`}>
+                    <Icon size={20} aria-hidden="true" />
+                  </span>
+                  <ArrowUpRight
+                    size={17}
+                    aria-hidden="true"
+                    className="text-[#525581] transition-colors group-hover:text-[#2524a4]"
+                  />
+                </div>
+                <span className="text-xs font-semibold text-[#545977]">{label}</span>
+                <h3 className="mt-1 text-lg font-bold leading-snug tracking-tight text-[#1b1d44]">{title}</h3>
+                <p className="mt-1.5 text-sm leading-relaxed text-[#525675]">{description}</p>
+              </a>
+            ))}
           </div>
         </section>
 
-        <Reveal className="mt-16">
-          <section aria-label="What nannex includes" className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {FEATURES.map(({ icon: Icon, title, text, details }) => {
-              const expanded = expandedFeature === title;
-              return (
-                <div key={title} className="rounded-3xl border border-slate-200 bg-white p-5 shadow-sm">
-                  <button
-                    type="button"
-                    aria-expanded={expanded}
-                    onClick={() => setExpandedFeature(expanded ? null : title)}
-                    className="flex w-full items-start justify-between gap-2 text-left"
-                  >
-                    <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-purple-100 text-purple-700">
-                      <Icon size={20} />
-                    </span>
-                    <ChevronDown
-                      size={16}
-                      className={`mt-2 shrink-0 text-slate-400 transition-transform duration-300 ${
-                        expanded ? "rotate-180" : ""
-                      }`}
-                    />
-                  </button>
-                  <h2 className="mt-3 text-sm font-bold">{title}</h2>
-                  <p className="mt-1 text-xs leading-relaxed text-slate-500">{text}</p>
-                  {expanded && (
-                    <ul className="mt-3 space-y-1.5 border-t border-slate-100 pt-3">
-                      {details.map((detail) => (
-                        <li key={detail} className="flex items-start gap-1.5 text-xs leading-relaxed text-slate-600">
-                          <Check size={13} className="mt-0.5 shrink-0 text-emerald-500" />
-                          {detail}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                </div>
-              );
-            })}
-          </section>
-        </Reveal>
+        <section id="product" aria-labelledby="product-heading" className={styles.demoSection}>
+          <div
+            className={`${shell} grid min-w-0 items-start gap-6 py-11 sm:py-15 lg:grid-cols-[.68fr_1.32fr] lg:gap-12`}
+          >
+            <div className="lg:pt-6">
+              <h2
+                id="product-heading"
+                className="max-w-sm text-[clamp(2rem,4.5vw,3.8rem)] font-bold leading-[1.03] tracking-[-.055em] text-white"
+              >
+                Take the workspace for a spin.
+              </h2>
+              <p className="mt-3 max-w-sm text-base leading-relaxed text-[#d5d6f6]">
+                Try a conversation, move a task, or check off a sprint item with sample data.
+              </p>
+              <div className="mt-5 hidden items-center gap-2.5 text-sm font-medium text-[#c8c9f0] lg:flex">
+                <Hash size={16} aria-hidden="true" /> Studio workspace
+              </div>
+            </div>
+            <LandingProductPreview selected={selected} onSelect={setSelected} />
+          </div>
+        </section>
 
-        <Reveal className="mt-10">
-          <section aria-label="How to get started" className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-            <h2 className="flex items-center gap-2 text-base font-black">
-              <KeyRound size={18} className="text-purple-600" />
-              How getting started works
+        <section
+          id="workflow"
+          aria-labelledby="workflow-heading"
+          className={`${shell} grid items-center gap-7 py-12 sm:py-18 lg:grid-cols-[1.04fr_.96fr] lg:gap-14`}
+        >
+          <div
+            className={`relative isolate min-h-66 overflow-hidden rounded-[1.6rem] bg-[#d9dcf1] sm:aspect-[7/5] ${styles.reveal}`}
+          >
+            <Image
+              src="/landing-studio-team.webp"
+              alt="Teammates reviewing project sketches at a table"
+              fill
+              sizes="(min-width: 1280px) 610px, (min-width: 1024px) 51vw, 100vw"
+              className="object-cover"
+            />
+            <span className="absolute bottom-3 left-3 inline-flex items-center gap-2 rounded-full bg-white px-3 py-2 text-xs font-semibold text-[#292959] shadow-sm sm:bottom-5 sm:left-5">
+              <CalendarDays size={15} aria-hidden="true" /> Give the team a place to plan
+            </span>
+          </div>
+          <div>
+            <h2 id="workflow-heading" className={sectionTitle}>
+              Start your workspace in three steps.
             </h2>
-            <ol className="mt-5 grid gap-6 sm:grid-cols-3">
-              {[
-                {
-                  step: "1. Enter your work email",
-                  text: "Tell us who you are — we'll check whether you already have an account or an invitation waiting.",
-                },
-                {
-                  step: "2. Confirm with a code",
-                  text: "We email a 6-digit code. Enter it (or use the link in the email) to prove you own that inbox.",
-                },
-                {
-                  step: "3. Create or join a workspace",
-                  text: "Name your new workspace, or pick the existing one you were invited to, and you're in.",
-                },
-              ].map(({ step, text }) => (
-                <li key={step}>
-                  <h3 className="text-sm font-bold text-slate-900">{step}</h3>
-                  <p className="mt-1.5 text-xs leading-relaxed text-slate-500">{text}</p>
+            <ol className="mt-5 divide-y divide-[#e3e5f2]">
+              {steps.map(({ title, description, icon: Icon }) => (
+                <li key={title} className="flex items-start gap-3 py-3">
+                  <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[#e8e6ff] text-[#3734a7]">
+                    <Icon size={17} aria-hidden="true" />
+                  </span>
+                  <div>
+                    <h3 className="text-sm font-bold text-[#171941]">{title}</h3>
+                    <p className="mt-0.5 text-sm leading-relaxed text-[#525675]">{description}</p>
+                  </div>
                 </li>
               ))}
             </ol>
-          </section>
-        </Reveal>
+          </div>
+        </section>
 
-        <Reveal className="mt-10">
-          <section aria-label="Frequently asked questions" className="rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-8">
-            <h2 className="text-base font-black">Frequently asked questions</h2>
-            <div className="mt-4 divide-y divide-slate-100">
-              {FAQS.map((faq, i) => {
-                const open = openFaq === i;
-                return (
-                  <div key={faq.q}>
-                    <button
-                      type="button"
-                      aria-expanded={open}
-                      onClick={() => setOpenFaq(open ? null : i)}
-                      className="flex w-full items-center justify-between gap-3 py-4 text-left"
-                    >
-                      <span className="text-sm font-bold text-slate-800">{faq.q}</span>
-                      <ChevronDown
-                        size={16}
-                        className={`shrink-0 text-slate-400 transition-transform duration-300 ${
-                          open ? "rotate-180" : ""
-                        }`}
-                      />
-                    </button>
-                    {open && (
-                      <p className="pb-4 pr-6 text-sm leading-relaxed text-slate-500">{faq.a}</p>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        </Reveal>
+        <section
+          id="faq"
+          aria-labelledby="faq-heading"
+          className={`${shell} grid gap-5 border-t border-[#e2e4f4] py-10 sm:py-14 lg:grid-cols-[.65fr_1.35fr] lg:gap-12`}
+        >
+          <h2 id="faq-heading" className={sectionTitle}>
+            Frequently asked questions
+          </h2>
+          <div className="divide-y divide-[#e2e4f4] border-y border-[#e2e4f4]">
+            {questions.map(([question, answer]) => (
+              <details key={question} className="group">
+                <summary className="flex min-h-13 cursor-pointer list-none items-center justify-between gap-3 rounded-lg px-1 py-3 font-semibold text-[#24264e] hover:text-[#3734a7] [&::-webkit-details-marker]:hidden">
+                  {question}
+                  <ChevronDown
+                    size={18}
+                    aria-hidden="true"
+                    className="shrink-0 text-[#5e6288] group-open:rotate-180 motion-safe:transition-transform"
+                  />
+                </summary>
+                <p className="pb-4 pl-1 pr-6 text-sm leading-relaxed text-[#525675]">{answer}</p>
+              </details>
+            ))}
+          </div>
+        </section>
+
+        <section aria-labelledby="landing-cta" className={`${shell} pb-12`}>
+          <div
+            className={`flex flex-wrap items-center justify-between gap-5 rounded-[1.7rem] px-6 py-8 sm:px-10 sm:py-10 ${styles.finalCta}`}
+          >
+            <h2
+              id="landing-cta"
+              className="max-w-lg text-3xl font-bold leading-tight tracking-[-.04em] text-white sm:text-4xl"
+            >
+              Bring your next project to nannex.
+            </h2>
+            <a
+              href="#get-started"
+              className="inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-white px-5 text-sm font-bold text-[#2b249a] hover:bg-[#ebebff]"
+            >
+              Get started <ArrowUpRight size={16} aria-hidden="true" />
+            </a>
+          </div>
+        </section>
       </main>
 
-      <footer className="border-t border-slate-200 bg-white">
-        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-5 text-xs text-slate-500 sm:px-6">
-          <p>nannex — Chat. Meet. Connect.</p>
-          <nav className="flex flex-wrap gap-5" aria-label="Footer">
-            <Link href="/signin" className="font-semibold hover:text-purple-700">Sign in</Link>
-            <Link href="/get-started" className="font-semibold hover:text-purple-700">Get started</Link>
-            <Link href="/forgot-password" className="font-semibold hover:text-purple-700">Forgot password</Link>
-            <Link href="/privacy" className="font-semibold hover:text-purple-700">Privacy Policy</Link>
-            <Link href="/terms" className="font-semibold hover:text-purple-700">Terms of Service</Link>
+      <footer className="border-t border-[#e2e4f4]">
+        <div className={`${shell} flex flex-wrap items-center justify-between gap-4 py-5`}>
+          <BrandLogo size="sm" priority={false} />
+          <nav
+            aria-label="Footer"
+            className="flex flex-wrap gap-x-5 gap-y-2 text-sm font-semibold text-[#4d5173]"
+          >
+            <Link href="/login">Sign in</Link>
+            <Link href="/get-started">Get started</Link>
+            <Link href="/forgot-password">Forgot password</Link>
+            <Link href="/privacy">Privacy</Link>
+            <Link href="/terms">Terms</Link>
           </nav>
         </div>
       </footer>

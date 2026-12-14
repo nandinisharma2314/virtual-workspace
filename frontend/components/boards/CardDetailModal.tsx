@@ -606,10 +606,8 @@ function OpenCardDetailModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fadeIn">
       <div role="dialog" aria-modal="true" aria-label={task ? `Task details: ${task.title}` : "Task details"} tabIndex={-1} onKeyDown={handleDialogKeyDown} className="w-full max-w-4xl max-h-[92vh] flex flex-col bg-white rounded-3xl shadow-2xl overflow-hidden border border-gray-100">
-        {/* Cover Banner */}
         {coverColor && <div className={`h-16 w-full ${coverColor} shrink-0 transition-colors duration-300`} />}
 
-        {/* Modal Header */}
         <div className="flex items-center justify-between px-7 py-4 border-b border-gray-100 shrink-0">
           <div className="flex items-center gap-3">
             <span
@@ -644,11 +642,8 @@ function OpenCardDetailModal({
           <div className="px-7 py-10 text-center text-sm font-semibold text-gray-400">Loading card…</div>
         )}
 
-        {/* Body Content */}
         <div className="flex-1 overflow-y-auto px-7 py-6 grid grid-cols-1 lg:grid-cols-3 gap-8">
-          {/* Left Column: Details, Checklists, Comments */}
           <div className="lg:col-span-2 space-y-7">
-            {/* Title */}
             <div>
               <input
                 ref={titleInputRef}
@@ -670,7 +665,6 @@ function OpenCardDetailModal({
               />
             </div>
 
-            {/* Description */}
             <div className="space-y-2">
               <label htmlFor="task-detail-description" className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
                 <FileText size={14} /> Description
@@ -688,7 +682,6 @@ function OpenCardDetailModal({
               />
             </div>
 
-            {/* Checklists Section */}
             <div className="space-y-5">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -755,7 +748,6 @@ function OpenCardDetailModal({
                       )}
                     </div>
 
-                    {/* Progress Bar */}
                     <div className="space-y-1">
                       <div className="flex justify-between text-[11px] font-semibold text-gray-500">
                         <span>{percent}% Completed</span>
@@ -771,7 +763,6 @@ function OpenCardDetailModal({
                       </div>
                     </div>
 
-                    {/* Checklist Items */}
                     <div className="space-y-1.5 pt-1">
                       {cl.items?.map((item) => (
                         <div
@@ -809,7 +800,6 @@ function OpenCardDetailModal({
                       ))}
                     </div>
 
-                    {/* Add Item Input */}
                     {canEditTask && (
                     <div className="flex gap-2 pt-1">
                       <input
@@ -840,13 +830,11 @@ function OpenCardDetailModal({
               })}
             </div>
 
-            {/* Comments & Activity Section */}
             <div className="space-y-4 pt-4 border-t border-gray-100">
               <label className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
                 <MessageSquare size={14} /> Comments & Activity
               </label>
 
-              {/* Add Comment Input with @Mention picker */}
               <div className="relative">
                 <form onSubmit={handleAddComment} className="flex gap-2">
                   <div className="relative flex-1">
@@ -920,7 +908,6 @@ function OpenCardDetailModal({
                 </ul>
               )}
 
-              {/* Comments List */}
               <div className="space-y-3 pt-2">
                 {comments.map((c) => (
                   <div key={c.id} className="flex gap-3 p-3 bg-gray-50/60 rounded-2xl border border-gray-100">
@@ -942,9 +929,7 @@ function OpenCardDetailModal({
             </div>
           </div>
 
-          {/* Right Column: Properties Sidebar */}
           <div className="space-y-6 bg-gray-50/50 p-5 rounded-2xl border border-gray-100">
-            {/* Status */}
             <div className="space-y-1.5">
               <label htmlFor="task-detail-status" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Status</label>
               <select
@@ -967,7 +952,6 @@ function OpenCardDetailModal({
               </select>
             </div>
 
-            {/* Issue Type */}
             <div className="space-y-1.5">
               <label htmlFor="task-detail-issue-type" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Issue Type</label>
               <select
@@ -987,7 +971,6 @@ function OpenCardDetailModal({
               </select>
             </div>
 
-            {/* Story Points */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Story Points</label>
               <div className="flex flex-wrap gap-1.5">
@@ -1012,7 +995,6 @@ function OpenCardDetailModal({
               </div>
             </div>
 
-            {/* Assigned Team */}
             <div className="space-y-1.5">
               <label htmlFor="task-detail-team" className="text-xs font-bold text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
                 <Users size={12} /> Assigned Team
@@ -1047,7 +1029,6 @@ function OpenCardDetailModal({
               )}
             </div>
 
-            {/* Assignee */}
             {(() => {
               const canAssignAnyMember = Boolean(
                 isCommon ||
@@ -1136,7 +1117,6 @@ function OpenCardDetailModal({
               );
             })()}
 
-            {/* Priority */}
             <div className="space-y-1.5">
               <label htmlFor="task-detail-priority" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Priority</label>
               <select
@@ -1155,7 +1135,6 @@ function OpenCardDetailModal({
               </select>
             </div>
 
-            {/* Due Date */}
             <div className="space-y-1.5">
               <label htmlFor="task-detail-due-date" className="text-xs font-bold text-gray-400 uppercase tracking-wider">Due Date</label>
               <input
@@ -1170,7 +1149,6 @@ function OpenCardDetailModal({
               />
             </div>
 
-            {/* Card Cover Color */}
             <div className="space-y-1.5">
               <label className="text-xs font-bold text-gray-400 uppercase tracking-wider">Card Cover</label>
               <div className="flex flex-wrap gap-2">

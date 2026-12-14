@@ -220,14 +220,19 @@ export default function WorkspaceSettingsPage() {
   const workspaceInvites = useMemo(() => (workspaceDataCurrent ? invites : []), [workspaceDataCurrent, invites]);
 
   useEffect(() => {
-    if (!workspaceDataCurrent || !canInvite || window.location.hash !== "#invite") return;
+    if (!workspaceDataCurrent) return;
+    const action = window.location.hash;
+    const tab = action === "#invite" && canInvite ? "invites"
+      : action === "#members" && canViewMembers ? "members"
+      : action === "#general" && canManageWorkspace ? "general" : null;
+    if (!tab) return;
     const timer = window.setTimeout(() => {
-      setActiveTab("invites");
-      setIsInviteModalOpen(true);
+      setActiveTab(tab);
+      if (action === "#invite") setIsInviteModalOpen(true);
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [canInvite, workspaceDataCurrent]);
+  }, [canInvite, canManageWorkspace, canViewMembers, workspaceDataCurrent]);
 
   // Load Permissions definitions
   useEffect(() => {
@@ -824,7 +829,6 @@ export default function WorkspaceSettingsPage() {
         <Topbar />
 
         <div className="flex-1 overflow-y-auto px-6 py-6 md:px-10 md:py-8">
-          {/* Header Banner */}
           <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-7 text-white shadow-xl mb-8 border border-indigo-900/30">
             <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
               <div className="flex items-center gap-4">
@@ -847,7 +851,6 @@ export default function WorkspaceSettingsPage() {
                 </div>
               </div>
 
-              {/* Navigation Tabs */}
               <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-white/10 backdrop-blur-md p-1.5 border border-white/10 self-start md:self-auto">
                 {availableTabs.map((tab) => {
                   const Icon = tab.icon;
@@ -883,7 +886,6 @@ export default function WorkspaceSettingsPage() {
               </div>
             </div>
 
-            {/* Subtle aesthetic backdrop circles */}
             <div className="absolute -right-16 -top-16 h-64 w-64 rounded-full bg-indigo-500/10 blur-3xl pointer-events-none" />
             <div className="absolute -left-16 -bottom-16 h-64 w-64 rounded-full bg-violet-500/10 blur-3xl pointer-events-none" />
           </div>
@@ -903,10 +905,8 @@ export default function WorkspaceSettingsPage() {
             </div>
           )}
 
-          {/* TAB 1: ROLES & PERMISSIONS */}
           {workspaceDataCurrent && activeTab === "roles" && (
             <div className="space-y-6">
-              {/* Header Action Bar */}
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
                 <div>
                   <h2 className="text-base font-black text-gray-900 tracking-tight">
@@ -928,7 +928,6 @@ export default function WorkspaceSettingsPage() {
                 )}
               </div>
 
-              {/* Roles Cards Grid */}
               {workspaceRoles.length === 0 && (
                 <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-6 text-center">
                   <p className="text-sm font-bold text-gray-800">No roles yet</p>
@@ -970,7 +969,6 @@ export default function WorkspaceSettingsPage() {
                           {role.description || "Custom defined role for workspace operations."}
                         </p>
 
-                        {/* Quick preview of key permissions */}
                         <div className="mt-4 pt-3 border-t border-gray-100">
                           <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-2">
                             Key Capabilities:
@@ -993,7 +991,6 @@ export default function WorkspaceSettingsPage() {
                         </div>
                       </div>
 
-                      {/* Card Footer Actions */}
                       <div className="mt-5 pt-3 border-t border-gray-100 flex items-center justify-between">
                         <button
                           onClick={() => handleOpenRoleModal(role)}
@@ -1020,10 +1017,8 @@ export default function WorkspaceSettingsPage() {
             </div>
           )}
 
-          {/* TAB 2: WORKSPACE MEMBERS */}
           {workspaceDataCurrent && activeTab === "members" && (
             <div className="space-y-4">
-              {/* Directory Header, Role Filter Pills & Search */}
               <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-2xs space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div>
@@ -1052,7 +1047,6 @@ export default function WorkspaceSettingsPage() {
                 </div>
 
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-gray-100">
-                  {/* Role Quick Filter Pills */}
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter members by role">
                     <button
                       type="button"
@@ -1092,7 +1086,6 @@ export default function WorkspaceSettingsPage() {
                     })}
                   </div>
 
-                  {/* Search */}
                   <div className="relative w-full lg:w-64 shrink-0">
                     <Search
                       size={14}
@@ -1120,7 +1113,6 @@ export default function WorkspaceSettingsPage() {
                 </div>
               </div>
 
-              {/* Members Table */}
               <div className="overflow-x-auto rounded-2xl border border-gray-200/80 bg-white shadow-2xs">
                 {filteredMembers.length === 0 ? (
                   <div className="p-12 text-center">
@@ -1183,7 +1175,6 @@ export default function WorkspaceSettingsPage() {
 
                         return (
                           <tr key={m.memberId} className="group hover:bg-indigo-50/25 transition-colors">
-                            {/* Member info */}
                             <td className="py-3.5 px-5">
                               <div className="flex items-center gap-3.5">
                                 <div className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-tr ${avatarGradient} text-[11px] font-black text-white shadow-xs`}>
@@ -1211,7 +1202,6 @@ export default function WorkspaceSettingsPage() {
                               </div>
                             </td>
 
-                            {/* Assigned Role Badge */}
                             <td className="py-3.5 px-5">
                               <span className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold ${roleBadgeStyle}`}>
                                 {isOwnerRow ? (
@@ -1223,7 +1213,6 @@ export default function WorkspaceSettingsPage() {
                               </span>
                             </td>
 
-                            {/* Status */}
                             <td className="py-3.5 px-5">
                               {m.status === "active" ? (
                                 <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200/80 px-2.5 py-0.5 text-[10.5px] font-bold text-emerald-700">
@@ -1238,7 +1227,6 @@ export default function WorkspaceSettingsPage() {
                               )}
                             </td>
 
-                            {/* Actions */}
                             <td className="py-3.5 px-5 text-right">
                               {canChangeRole || canRemoveThisMember ? (
                                 <div className="inline-flex items-center justify-end gap-1.5">
@@ -1282,12 +1270,10 @@ export default function WorkspaceSettingsPage() {
             </div>
           )}
 
-          {/* TAB 3: TEAMS */}
           {workspaceDataCurrent && activeTab === "teams" && (
             <TeamsTab members={workspaceMembers} />
           )}
 
-          {/* TAB 4: INVITATIONS */}
           {workspaceDataCurrent && activeTab === "invites" && (
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
@@ -1386,7 +1372,6 @@ export default function WorkspaceSettingsPage() {
             </div>
           )}
 
-          {/* TAB 4: GENERAL WORKSPACE SETTINGS */}
           {workspaceDataCurrent && activeTab === "general" && (
             <div className="max-w-2xl bg-white p-7 rounded-3xl border border-gray-200 shadow-2xs">
               <h2 className="text-base font-black text-gray-900 tracking-tight">
@@ -1547,7 +1532,6 @@ export default function WorkspaceSettingsPage() {
         </div>
       </div>
 
-      {/* CREATE / EDIT ROLE MODAL WITH PERMISSION MATRIX */}
       {workspaceDataCurrent && isRoleModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto">
           <div ref={roleModalRef} role="dialog" aria-modal="true" aria-labelledby="workspace-role-dialog-title" tabIndex={-1} className="w-full max-w-3xl rounded-3xl bg-white p-6 md:p-8 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100 my-8">
@@ -1615,7 +1599,6 @@ export default function WorkspaceSettingsPage() {
                 </div>
               </div>
 
-              {/* Template Presets */}
               {canManageRoles && (
                 <div className="rounded-2xl bg-indigo-50/50 border border-indigo-100/70 p-3.5 flex flex-wrap items-center justify-between gap-2">
                   <span className="text-xs font-extrabold text-indigo-950 flex items-center gap-1.5">
@@ -1641,7 +1624,6 @@ export default function WorkspaceSettingsPage() {
                 </div>
               )}
 
-              {/* Permission Category Filter Tabs */}
               <div className="flex items-center gap-1 overflow-x-auto pb-1 border-b border-gray-100">
                 {permissionGroups.map((grp) => (
                   <button
@@ -1659,7 +1641,6 @@ export default function WorkspaceSettingsPage() {
                 ))}
               </div>
 
-              {/* Permissions Matrix Checkbox List */}
               <div className="max-h-72 overflow-y-auto pr-1 space-y-4">
                 {Object.entries(groupedPermissions)
                   .filter(
@@ -1721,7 +1702,6 @@ export default function WorkspaceSettingsPage() {
                   ))}
               </div>
 
-              {/* Modal Actions */}
               <div className="flex items-center justify-between pt-4 border-t border-gray-100">
                 <span className="text-xs text-gray-500 font-bold">
                   {selectedPermissions.length} permissions assigned to this role
@@ -1750,7 +1730,6 @@ export default function WorkspaceSettingsPage() {
         </div>
       )}
 
-      {/* EDIT MEMBER ROLE MODAL */}
       {workspaceDataCurrent && editingMember && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
           <div
@@ -1856,7 +1835,6 @@ export default function WorkspaceSettingsPage() {
         </div>
       )}
 
-      {/* INVITE MEMBER MODAL */}
       {workspaceDataCurrent && isInviteModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
           <div ref={inviteModalRef} role="dialog" aria-modal="true" aria-labelledby="workspace-invite-dialog-title" tabIndex={-1} className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100">

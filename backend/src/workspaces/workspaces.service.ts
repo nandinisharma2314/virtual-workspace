@@ -18,7 +18,6 @@ import {
   workspaceRoles,
   workspaceMembers,
   workspaceInvites,
-  workspaceJoinRequests,
   users,
   projects,
   tasks,
@@ -64,24 +63,6 @@ const KNOWN_PERMISSIONS = new Set<string>(
 // Namespace for pg_advisory_xact_lock(namespace, userId) while creating a user's default workspace.
 const DEFAULT_WORKSPACE_LOCK = 41_001;
 
-/** Consumer email domains are never treated as a company domain for workspace suggestions. */
-const PUBLIC_EMAIL_DOMAINS = new Set([
-  'gmail.com',
-  'googlemail.com',
-  'yahoo.com',
-  'yahoo.co.uk',
-  'outlook.com',
-  'hotmail.com',
-  'live.com',
-  'icloud.com',
-  'me.com',
-  'proton.me',
-  'protonmail.com',
-  'aol.com',
-  'mail.com',
-  'gmx.com',
-]);
-
 /** Invitations a workspace may send per day (each one is an email to an outside address). */
 const MAX_INVITES_PER_WORKSPACE_PER_DAY = 100;
 const INVITE_LIFETIME_MS = 7 * 24 * 60 * 60 * 1000;
@@ -114,7 +95,6 @@ export class WorkspacesService {
     return PERMISSION_DEFINITIONS;
   }
 
-  // --- Workspace lifecycle ---
 
   private buildSlug(name: string) {
     const slugBase =
@@ -215,6 +195,12 @@ export class WorkspacesService {
         (await this.usernameForNewMember(db, newWorkspace.id, userId)),
       status: 'active',
     });
+
+    // Owning a workspace ends any deferred-setup state from sign-up.
+    await db
+      .update(users)
+      .set({ workspaceSetupDeferred: false })
+      .where(eq(users.id, userId));
 
     const channelId = await this.ensureGeneralChannel(
       db,
@@ -447,12 +433,7 @@ export class WorkspacesService {
     throw new NotFoundException('This workspace has no logo');
   }
 
-  /**
-   * Slack-style email directory used before sign-in: the workspaces this address belongs
-   * to, its pending invitations (no tokens), and workspaces owned from the same company
-   * email domain. Like Slack's "find your workspaces" page, knowing the address is enough
-   * to list workspace *names*; credentials are still required to enter any of them.
-   */
+  /** Lists workspace names and pending invitations without granting access or exposing tokens. */
   async findDirectoryForEmail(rawEmail: string) {
     const email = normalizeEmail(rawEmail);
     const [user] = await this.dbService.db
@@ -511,34 +492,7 @@ export class WorkspacesService {
       expiresAt: invite.expiresAt,
     }));
 
-    // Suggest workspaces owned by someone at the same (non-public) email domain, the way
-    // Slack suggests joining a workspace whose confirmed domain matches your address.
-    const domain = email.split('@')[1] ?? '';
-    const memberWorkspaceIds = new Set(workspacesOfUser.map((w) => w.id));
-    const suggestedWorkspaces =
-      domain && !PUBLIC_EMAIL_DOMAINS.has(domain)
-        ? (
-            await this.dbService.db
-              .select({
-                id: workspaces.id,
-                name: workspaces.name,
-                slug: workspaces.slug,
-                description: workspaces.description,
-                logo: workspaces.logo,
-                logoFileId: workspaces.logoFileId,
-              })
-              .from(workspaces)
-              .innerJoin(users, eq(workspaces.ownerId, users.id))
-              .where(sql`lower(${users.email}) LIKE ${`%@${domain}`}`)
-              .limit(10)
-          ).filter((w) => !memberWorkspaceIds.has(w.id))
-        : [];
-
-    // Active member counts, so similarly-named workspaces are distinguishable.
-    const countIds = [
-      ...workspacesOfUser.map((w) => w.id),
-      ...suggestedWorkspaces.map((w) => w.id),
-    ];
+    const countIds = workspacesOfUser.map((workspace) => workspace.id);
     const memberCounts = new Map<number, number>();
     if (countIds.length > 0) {
       const countRows = await this.dbService.db
@@ -572,323 +526,7 @@ export class WorkspacesService {
         roleName: w.customRoleLabel || w.roleName || 'Member',
       })),
       pendingInvites,
-      suggestedWorkspaces: suggestedWorkspaces.map((w) => ({
-        ...w,
-        memberCount: memberCounts.get(w.id) ?? 0,
-      })),
     };
-  }
-
-  /**
-   * Records a join request for a workspace addressed by slug (Slack's domain join).
-   * Idempotent while pending; already-members are told to sign in instead.
-   */
-  async requestJoinWorkspace(
-    slug: string,
-    rawEmail: string,
-    rawName?: string,
-    rawMessage?: string,
-  ) {
-    const workspace = await this.getWorkspaceBySlug(slug);
-    const email = normalizeEmail(rawEmail);
-    const summary = {
-      id: workspace.id,
-      name: workspace.name,
-      slug: workspace.slug,
-    };
-
-    const [existingUser] = await this.dbService.db
-      .select({ id: users.id })
-      .from(users)
-      .where(sql`lower(${users.email}) = ${email}`)
-      .limit(1);
-    if (existingUser) {
-      const [member] = await this.dbService.db
-        .select({ id: workspaceMembers.id })
-        .from(workspaceMembers)
-        .where(
-          and(
-            eq(workspaceMembers.workspaceId, workspace.id),
-            eq(workspaceMembers.userId, existingUser.id),
-            eq(workspaceMembers.status, 'active'),
-          ),
-        )
-        .limit(1);
-      if (member) {
-        throw new ConflictException(
-          'That email already belongs to this workspace. Sign in instead.',
-        );
-      }
-    }
-
-    const [pending] = await this.dbService.db
-      .select({ id: workspaceJoinRequests.id })
-      .from(workspaceJoinRequests)
-      .where(
-        and(
-          eq(workspaceJoinRequests.workspaceId, workspace.id),
-          eq(workspaceJoinRequests.email, email),
-          eq(workspaceJoinRequests.status, 'pending'),
-        ),
-      )
-      .limit(1);
-    if (pending) {
-      return { status: 'pending', alreadyRequested: true, workspace: summary };
-    }
-
-    try {
-      await this.dbService.db.insert(workspaceJoinRequests).values({
-        workspaceId: workspace.id,
-        email,
-        name: rawName?.trim() || null,
-        message: rawMessage?.trim() || null,
-      });
-    } catch (err) {
-      if (postgresCode(err) === '23505') {
-        return {
-          status: 'pending',
-          alreadyRequested: true,
-          workspace: summary,
-        };
-      }
-      throw err;
-    }
-    return { status: 'pending', alreadyRequested: false, workspace: summary };
-  }
-
-  /** Pending join requests for a workspace, for members who can invite. */
-  async getWorkspaceJoinRequests(workspaceId: number, userId: number) {
-    await this.requireAccess(userId, workspaceId, 'members:invite');
-    const rows = await this.dbService.db
-      .select({
-        id: workspaceJoinRequests.id,
-        workspaceId: workspaceJoinRequests.workspaceId,
-        email: workspaceJoinRequests.email,
-        name: workspaceJoinRequests.name,
-        message: workspaceJoinRequests.message,
-        createdAt: workspaceJoinRequests.createdAt,
-      })
-      .from(workspaceJoinRequests)
-      .where(
-        and(
-          eq(workspaceJoinRequests.workspaceId, workspaceId),
-          eq(workspaceJoinRequests.status, 'pending'),
-        ),
-      )
-      .orderBy(desc(workspaceJoinRequests.createdAt));
-    return rows;
-  }
-
-  /**
-   * Accepts (sends the usual emailed invitation, with the role chosen by the
-   * approving admin) or declines a join request. Accepting reuses inviteMember,
-   * including its daily invite limit. When the workspace defines roles, a role
-   * must be chosen before approving; with no roles defined, approving invites
-   * the requester role-less.
-   */
-  async decideJoinRequest(
-    workspaceId: number,
-    requestId: number,
-    userId: number,
-    accept: boolean,
-    roleId?: number,
-  ) {
-    const access = await this.requireAccess(
-      userId,
-      workspaceId,
-      'members:invite',
-    );
-    const prepared = await this.dbService.db.transaction(async (tx) => {
-      const [request] = await tx
-        .select()
-        .from(workspaceJoinRequests)
-        .where(
-          and(
-            eq(workspaceJoinRequests.id, requestId),
-            eq(workspaceJoinRequests.workspaceId, workspaceId),
-          ),
-        )
-        .for('update');
-      if (!request || request.status !== 'pending') {
-        throw new NotFoundException(
-          'Join request not found or no longer pending',
-        );
-      }
-
-      let invitation:
-        | Awaited<ReturnType<WorkspacesService['prepareWorkspaceInvite']>>
-        | undefined;
-      if (accept) {
-        try {
-          invitation = await this.prepareWorkspaceInvite(
-            tx,
-            workspaceId,
-            userId,
-            access,
-            { email: request.email, roleId },
-            true,
-          );
-        } catch (err) {
-          // Existing membership already fulfills the request.
-          if (!(err instanceof ConflictException)) throw err;
-        }
-      }
-
-      await tx
-        .update(workspaceJoinRequests)
-        .set({
-          status: accept ? 'accepted' : 'declined',
-          decidedById: userId,
-          decidedAt: new Date(),
-          updatedAt: sql`now()`,
-        })
-        .where(eq(workspaceJoinRequests.id, requestId));
-      return invitation;
-    });
-
-    const invitationDelivery = prepared
-      ? (await this.deliverWorkspaceInvite(prepared.mail))
-        ? 'sent'
-        : 'failed'
-      : 'not-needed';
-    return {
-      success: true,
-      status: accept ? 'accepted' : 'declined',
-      invitationDelivery,
-    };
-  }
-
-  async getJoinRequestStatus(workspaceId: number, userId: number) {
-    const [account] = await this.dbService.db
-      .select({ email: users.email, emailVerifiedAt: users.emailVerifiedAt })
-      .from(users)
-      .where(eq(users.id, userId));
-    if (!account) throw new NotFoundException('Account not found');
-
-    const [member] = await this.dbService.db
-      .select({ id: workspaceMembers.id })
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.userId, userId),
-          eq(workspaceMembers.status, 'active'),
-        ),
-      );
-    const email = normalizeEmail(account.email);
-    const accountStatus = {
-      email,
-      emailVerified: !!account.emailVerifiedAt,
-      isMember: !!member,
-    };
-    if (!account.emailVerifiedAt) {
-      return { ...accountStatus, request: null, inviteToken: null };
-    }
-
-    const [request] = await this.dbService.db
-      .select({
-        id: workspaceJoinRequests.id,
-        status: workspaceJoinRequests.status,
-        createdAt: workspaceJoinRequests.createdAt,
-      })
-      .from(workspaceJoinRequests)
-      .where(
-        and(
-          eq(workspaceJoinRequests.workspaceId, workspaceId),
-          eq(workspaceJoinRequests.email, email),
-        ),
-      )
-      .orderBy(desc(workspaceJoinRequests.id))
-      .limit(1);
-    const [invite] = await this.dbService.db
-      .select({ token: workspaceInvites.token })
-      .from(workspaceInvites)
-      .where(
-        and(
-          eq(workspaceInvites.workspaceId, workspaceId),
-          eq(workspaceInvites.email, email),
-          eq(workspaceInvites.status, 'pending'),
-          gt(workspaceInvites.expiresAt, new Date()),
-        ),
-      )
-      .orderBy(desc(workspaceInvites.id))
-      .limit(1);
-    return {
-      ...accountStatus,
-      request: request ?? null,
-      inviteToken: invite?.token ?? null,
-    };
-  }
-
-  /**
-   * Join requests relevant to the signed-in user: incoming ones for workspaces they
-   * can invite to, and their own outgoing pending requests (by verified account email).
-   */
-  async getMyJoinRequests(userId: number) {
-    const myWorkspaces = await this.getUserWorkspaces(userId);
-    const adminIds = myWorkspaces
-      .filter(
-        (w) =>
-          w.isOwner || w.currentMember.permissions.includes('members:invite'),
-      )
-      .map((w) => w.id);
-
-    const incoming =
-      adminIds.length > 0
-        ? await this.dbService.db
-            .select({
-              id: workspaceJoinRequests.id,
-              workspaceId: workspaceJoinRequests.workspaceId,
-              workspaceName: workspaces.name,
-              workspaceSlug: workspaces.slug,
-              email: workspaceJoinRequests.email,
-              name: workspaceJoinRequests.name,
-              message: workspaceJoinRequests.message,
-              createdAt: workspaceJoinRequests.createdAt,
-            })
-            .from(workspaceJoinRequests)
-            .innerJoin(
-              workspaces,
-              eq(workspaceJoinRequests.workspaceId, workspaces.id),
-            )
-            .where(
-              and(
-                inArray(workspaceJoinRequests.workspaceId, adminIds),
-                eq(workspaceJoinRequests.status, 'pending'),
-              ),
-            )
-            .orderBy(desc(workspaceJoinRequests.createdAt))
-        : [];
-
-    const [user] = await this.dbService.db
-      .select({ email: users.email, emailVerifiedAt: users.emailVerifiedAt })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    const outgoing = user?.emailVerifiedAt
-      ? await this.dbService.db
-          .select({
-            id: workspaceJoinRequests.id,
-            workspaceName: workspaces.name,
-            workspaceSlug: workspaces.slug,
-            status: workspaceJoinRequests.status,
-            createdAt: workspaceJoinRequests.createdAt,
-          })
-          .from(workspaceJoinRequests)
-          .innerJoin(
-            workspaces,
-            eq(workspaceJoinRequests.workspaceId, workspaces.id),
-          )
-          .where(
-            and(
-              eq(workspaceJoinRequests.email, normalizeEmail(user.email)),
-              eq(workspaceJoinRequests.status, 'pending'),
-            ),
-          )
-          .orderBy(desc(workspaceJoinRequests.createdAt))
-      : [];
-
-    return { incoming, outgoing };
   }
 
   async updateWorkspace(
@@ -942,7 +580,6 @@ export class WorkspacesService {
     return updated;
   }
 
-  // --- Roles & Permissions Management ---
 
   private validatePermissionKeys(permissions: string[]) {
     const unknown = permissions.filter((p) => !KNOWN_PERMISSIONS.has(p));
@@ -1158,7 +795,6 @@ export class WorkspacesService {
     return { success: true, message: 'Role deleted successfully' };
   }
 
-  // --- Members Management ---
 
   async getMembers(workspaceId: number, userId: number) {
     await this.requireAccess(userId, workspaceId);
@@ -1366,6 +1002,7 @@ export class WorkspacesService {
       this.purgeMembership(tx, workspaceId, targetUserId),
     );
     await this.leaveLiveRooms(workspaceId, targetUserId);
+    await this.deferWorkspaceSetupIfNoWorkspaces(targetUserId);
 
     return { success: true, message: 'Member removed from workspace' };
   }
@@ -1386,13 +1023,10 @@ export class WorkspacesService {
       this.purgeMembership(tx, workspaceId, userId),
     );
     await this.leaveLiveRooms(workspaceId, userId);
+    await this.deferWorkspaceSetupIfNoWorkspaces(userId);
     return { success: true, message: 'You left the workspace' };
   }
 
-  /**
-   * Hands the workspace to another active member, who becomes an Admin and its owner. The
-   * previous owner stays on as an Admin.
-   */
   async transferOwnership(
     workspaceId: number,
     currentUserId: number,
@@ -1422,7 +1056,7 @@ export class WorkspacesService {
         .update(workspaceMembers)
         .set({ roleId: null, customRoleLabel: 'Workspace Owner' })
         .where(eq(workspaceMembers.id, target.id));
-      // The previous owner stays on as a regular member (no role unless one is assigned).
+      // Keep the outgoing owner as a member without a role.
       const [previous] = await tx
         .select({ id: workspaceMembers.id })
         .from(workspaceMembers)
@@ -1586,7 +1220,6 @@ export class WorkspacesService {
     this.realtime.removeFromRoom(userId, rooms);
   }
 
-  // --- Channel helpers ---
 
   /** Creates the workspace's #general channel if it doesn't exist yet and returns its id. */
   private async ensureGeneralChannel(
@@ -1669,7 +1302,6 @@ export class WorkspacesService {
     await this.addChannelMember(db, channelId, userId);
   }
 
-  // --- Invitations ---
 
   /**
    * Invites an email address. Everyone, including people who already have an account, joins
@@ -1704,7 +1336,6 @@ export class WorkspacesService {
     currentUserId: number,
     access: WorkspaceAccess,
     dto: InviteMemberDto,
-    requireRole = false,
   ) {
     const [workspace] = await db
       .select({ name: workspaces.name })
@@ -1712,18 +1343,6 @@ export class WorkspacesService {
       .where(eq(workspaces.id, workspaceId))
       .for('no key update');
     if (!workspace) throw new NotFoundException('Workspace not found');
-
-    if (requireRole && !dto.roleId) {
-      const [anyRole] = await db
-        .select({ id: workspaceRoles.id })
-        .from(workspaceRoles)
-        .where(eq(workspaceRoles.workspaceId, workspaceId))
-        .limit(1);
-      if (anyRole)
-        throw new BadRequestException(
-          'Choose a role before approving this join request.',
-        );
-    }
 
     const email = normalizeEmail(dto.email);
     const role = dto.roleId
@@ -2212,7 +1831,6 @@ export class WorkspacesService {
     };
   }
 
-  // --- Permission Resolver & Helper ---
 
   /**
    * Verifies the caller is an active member (or owner) of the workspace and holds every
@@ -2456,7 +2074,19 @@ export class WorkspacesService {
     return [...new Set(rows.map((r) => r.id))];
   }
 
-  /** Creates a personal default workspace for users who don't belong to any workspace yet. */
+  private async deferWorkspaceSetupIfNoWorkspaces(userId: number) {
+    const [remaining] = await this.dbService.db
+      .select({ id: workspaceMembers.id })
+      .from(workspaceMembers)
+      .where(eq(workspaceMembers.userId, userId))
+      .limit(1);
+    if (remaining) return;
+    await this.dbService.db
+      .update(users)
+      .set({ workspaceSetupDeferred: true })
+      .where(eq(users.id, userId));
+  }
+
   async ensureDefaultWorkspaceForUser(userId: number) {
     const [existing] = await this.dbService.db
       .select({ id: workspaceMembers.id })
@@ -2465,6 +2095,15 @@ export class WorkspacesService {
       .limit(1);
 
     if (existing) {
+      return;
+    }
+
+    const [account] = await this.dbService.db
+      .select({ deferred: users.workspaceSetupDeferred })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    if (account?.deferred) {
       return;
     }
 
@@ -2516,13 +2155,23 @@ export class WorkspacesService {
       );
     }
 
+    const exMemberIds = (
+      await this.dbService.db
+        .select({ userId: workspaceMembers.userId })
+        .from(workspaceMembers)
+        .where(eq(workspaceMembers.workspaceId, workspaceId))
+    ).map((row) => row.userId);
+
     const storageKeys = await this.dbService.db.transaction((tx) =>
       this.purgeWorkspace(tx, workspaceId),
     );
     await this.storage.deleteObjects(storageKeys);
 
-    // Ensure the owner still has at least one default workspace
-    await this.ensureDefaultWorkspaceForUser(userId);
+    // Nobody gets a resurrected default workspace: ex-members with no
+    // workspace left defer setup to the dashboard create/join prompt.
+    for (const memberId of exMemberIds) {
+      await this.deferWorkspaceSetupIfNoWorkspaces(memberId);
+    }
 
     return { success: true, message: 'Workspace deleted successfully' };
   }

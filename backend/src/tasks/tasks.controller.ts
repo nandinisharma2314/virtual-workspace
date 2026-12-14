@@ -132,7 +132,6 @@ export class TasksController {
     return this.tasksService.remove(id, req.user.sub);
   }
 
-  // --- Checklists ---
 
   @Post(':id/checklists')
   addChecklist(
@@ -199,7 +198,6 @@ export class TasksController {
     );
   }
 
-  // --- Comments ---
 
   @Post(':id/comments')
   addComment(

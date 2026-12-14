@@ -89,6 +89,7 @@ export class ChatController {
       channelId,
       body.email,
       req.user.sub,
+      body.workspaceMembersOnly,
     );
   }
 

@@ -38,10 +38,10 @@ type Invite = {
 };
 
 const unavailable = {
-  expired: { title: "Invitation expired", message: "Request access again or ask the person who invited you for a new link." },
-  revoked: { title: "Invitation cancelled", message: "The workspace cancelled this invitation. You can request access again." },
+  expired: { title: "Invitation expired", message: "Ask the person who invited you for a new link." },
+  revoked: { title: "Invitation cancelled", message: "Ask the person who invited you for a new link." },
   accepted: { title: "Invitation already used", message: "Sign in with an account that belongs to this workspace to open it." },
-  declined: { title: "Invitation declined", message: "If you change your mind, you can request access again." },
+  declined: { title: "Invitation declined", message: "If you change your mind, ask the person who invited you for a new link." },
 };
 
 const primaryButton = "inline-flex w-full items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-3 text-sm font-semibold text-white shadow-sm hover:bg-indigo-700 disabled:opacity-60";
@@ -269,8 +269,7 @@ function Invitation({ token, sessionId }: { token: string; sessionId: string | n
     setLoadState("loading");
     void load();
   };
-  const otherWorkspaceHref = invite && !sessionId ? queryHref("/signin", { email: invite.invitedEmail }) : sessionId ? "/workspaces" : "/signin";
-  const requestHref = invite?.slug ? queryHref("/join", { ...emailParams, workspace: invite.slug }) : undefined;
+  const otherWorkspaceHref = invite && !sessionId ? queryHref("/login", { email: invite.invitedEmail }) : sessionId ? "/workspaces" : "/login";
   const logo = invite ? workspaceLogoSrc(invite) : null;
   const showLogo = logo && logo !== failedLogo;
   const role = invite?.customRoleLabel || invite?.roleName || "Member";
@@ -363,9 +362,6 @@ function Invitation({ token, sessionId }: { token: string; sessionId: string | n
                 {action === "switch" ? "Signing out…" : "Switch to the invited account"}
               </button>
             )}
-            {(status === "expired" || status === "revoked" || status === "declined" || (status === "accepted" && invite.emailMatches)) && requestHref && (
-              <Link prefetch={false} href={requestHref} className={secondaryButton}>Request workspace access</Link>
-            )}
           </div>
         )}
 
@@ -373,7 +369,7 @@ function Invitation({ token, sessionId }: { token: string; sessionId: string | n
         {actionError && (pending || canOpen || (status === "accepted" && !invite?.emailMatches)) && (
           <p role="alert" className="text-sm text-rose-700">{actionError}</p>
         )}
-        <Link href={otherWorkspaceHref} className={textLink}>{sessionId ? "Your workspaces" : "Find your workspace"}</Link>
+        <Link href={otherWorkspaceHref} className={textLink}>{sessionId ? "Your workspaces" : "Sign in"}</Link>
       </section>
     </main>
   );

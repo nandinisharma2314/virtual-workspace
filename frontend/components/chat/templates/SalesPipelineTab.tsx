@@ -15,7 +15,7 @@ interface SalesPipelineTabProps {
 type Deal = { id: string; company: string; amount?: number; value?: string; owner?: string };
 type Stage = { id: string; name: string; deals: Deal[] };
 
-/** Deal amounts are whole currency units; deals saved by older versions only have a "$65,000"-style string. */
+/** Reads whole currency units from numeric or formatted amounts. */
 function dealAmount(deal: Deal): number {
   if (typeof deal.amount === 'number') return deal.amount;
   const parsed = Number(String(deal.value ?? '').replace(/[^0-9.]/g, ''));
@@ -135,7 +135,6 @@ export default function SalesPipelineTab({ template, onAddTask }: SalesPipelineT
         </div>
       </div>
 
-      {/* Pipeline Stage Columns */}
       <div className="flex-1 overflow-x-auto p-6 flex gap-5">
         {stages.map((stage, stageIdx) => (
           <div
@@ -208,7 +207,6 @@ export default function SalesPipelineTab({ template, onAddTask }: SalesPipelineT
         ))}
       </div>
 
-      {/* Add Deal Modal */}
       {isAddDealOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 animate-in fade-in">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm p-6 relative animate-in zoom-in-95">

@@ -95,7 +95,6 @@ function ChatWallpaperModalBody({
         className="w-full max-w-4xl bg-white border border-gray-200/90 rounded-3xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] sm:max-h-[88vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Modal Top Header */}
         <div className="shrink-0 px-6 py-4 border-b border-gray-100 flex items-center justify-between bg-[#FAFBFC]">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shadow-xs border border-indigo-100">
@@ -123,7 +122,6 @@ function ChatWallpaperModalBody({
           </button>
         </div>
 
-        {/* Tab Switcher Bar */}
         <div className="shrink-0 px-6 pt-3 pb-2 border-b border-gray-100 flex items-center justify-between gap-2 bg-white">
           <div className="flex items-center gap-1.5 bg-gray-100/80 p-1 rounded-xl">
             <button
@@ -177,11 +175,8 @@ function ChatWallpaperModalBody({
           </button>
         </div>
 
-        {/* Content Body: Split between List & Live Interactive Preview */}
         <div className="flex-1 min-h-0 flex flex-col md:flex-row overflow-hidden">
-          {/* Left / Top: Selection Area */}
           <div className="flex-1 overflow-y-auto p-5 space-y-4 custom-scrollbar">
-            {/* Tab 1: Photographic Wallpapers */}
             {activeTab === "photos" && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -236,7 +231,6 @@ function ChatWallpaperModalBody({
               </div>
             )}
 
-            {/* Tab 2: Full Channel Templates */}
             {activeTab === "templates" && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -266,7 +260,6 @@ function ChatWallpaperModalBody({
                         }`}
                       >
                         <div className="flex items-center gap-3.5 min-w-0">
-                          {/* Mini Background Preview */}
                           <div
                             className="w-14 h-11 rounded-xl overflow-hidden bg-cover bg-center shrink-0 border border-black/10 shadow-xs relative"
                             style={{ backgroundImage: `url('${bgThumb}')` }}
@@ -307,7 +300,6 @@ function ChatWallpaperModalBody({
               </div>
             )}
 
-            {/* Tab 3: Gradients & Colors */}
             {activeTab === "gradients" && (
               <div className="space-y-4">
                 <div>
@@ -370,7 +362,6 @@ function ChatWallpaperModalBody({
             )}
           </div>
 
-          {/* Right / Bottom: Live Real-time Chat Simulation Preview */}
           <div className="w-full md:w-[320px] lg:w-[350px] shrink-0 border-t md:border-t-0 md:border-l border-gray-200/80 bg-[#FAFBFC] p-4 flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between mb-2">
@@ -383,7 +374,6 @@ function ChatWallpaperModalBody({
                 </span>
               </div>
 
-              {/* Mock Chat Viewport */}
               <div
                 className="w-full h-[260px] rounded-2xl overflow-hidden border border-gray-200/90 shadow-md relative flex flex-col justify-between p-3 select-none"
                 style={
@@ -402,7 +392,6 @@ function ChatWallpaperModalBody({
                   <div className={`absolute inset-0 bg-gradient-to-br ${selectedBg}`} />
                 )}
 
-                {/* Ambient Overlay to simulate dark contrast filter */}
                 {!isDefaultWhite && (
                   <div
                     className="absolute inset-0 pointer-events-none transition-opacity"
@@ -412,7 +401,6 @@ function ChatWallpaperModalBody({
                   />
                 )}
 
-                {/* Simulated Channel Header */}
                 <div className="relative z-10 flex items-center justify-between px-2 py-1 rounded-lg bg-white/80 backdrop-blur-md border border-white/40 shadow-2xs">
                   <div className="flex items-center gap-1.5">
                     <span className="text-[11px] font-black text-gray-900">
@@ -423,9 +411,7 @@ function ChatWallpaperModalBody({
                   <span className="text-[9.5px] font-bold text-indigo-700">Preview</span>
                 </div>
 
-                {/* Simulated Chat Messages Feed */}
                 <div className="relative z-10 space-y-2 my-auto">
-                  {/* Message 1 (Incoming) */}
                   <div className="flex items-start gap-2">
                     <div className="w-5 h-5 rounded-full bg-blue-600 text-white font-bold text-[9px] flex items-center justify-center shrink-0 shadow-2xs">
                       A
@@ -440,7 +426,6 @@ function ChatWallpaperModalBody({
                     </div>
                   </div>
 
-                  {/* Message 2 (Outgoing) */}
                   <div className="flex items-start gap-2 justify-end">
                     <div className="rounded-xl px-2.5 py-1.5 bg-indigo-600/90 text-white backdrop-blur-md shadow-xs border border-white/20 text-[11px] max-w-[85%] font-medium">
                       Love this photographic background! High contrast and readable.
@@ -448,7 +433,6 @@ function ChatWallpaperModalBody({
                   </div>
                 </div>
 
-                {/* Simulated Message Composer */}
                 <div className="relative z-10 flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-white/95 backdrop-blur-md border border-gray-200/90 shadow-sm text-[10.5px] text-gray-600 font-medium">
                   <span>Type a message...</span>
                 </div>
@@ -456,7 +440,6 @@ function ChatWallpaperModalBody({
 
             </div>
 
-            {/* Bottom Actions */}
             <div className="pt-3 border-t border-gray-200/80 space-y-2">
               <button
                 onClick={handleApply}

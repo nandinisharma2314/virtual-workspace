@@ -300,13 +300,10 @@ function ForgotPasswordForm() {
         }
       `}</style>
 
-      {/* Main Unified Modal Card */}
       <div className="w-full max-w-[1040px] bg-white rounded-[2.5rem] login-card-shadow overflow-hidden grid grid-cols-1 lg:grid-cols-12 border border-slate-200/70 relative z-10 transition-all duration-300">
 
-        {/* LEFT PANEL: Visual Recovery Showcase */}
         <div className="hidden lg:col-span-6 lg:flex bg-white p-8 sm:p-10 lg:p-12 flex-col justify-between relative text-slate-900 min-h-[480px] lg:min-h-[660px]">
 
-          {/* Top Header Text */}
           <div className="relative z-10">
             <div className="mb-4">
               <Link href="/" className="inline-flex items-center group">
@@ -335,17 +332,13 @@ function ForgotPasswordForm() {
             </p>
           </div>
 
-          {/* Center: 3D Illustration Graphic in Frosted Frame */}
           <div className="relative z-10 my-auto py-6 sm:py-8 flex items-center justify-center">
 
-            {/* The Framed Container */}
             <div className="relative w-full max-w-[360px] sm:max-w-[390px] aspect-square rounded-3xl bg-gradient-to-br from-[#f1f3f9] via-[#edf0f7] to-[#e4e7f2] shadow-2xl shadow-purple-900/10 flex items-center justify-center p-3.5 border border-slate-200/80 group">
 
-              {/* Internal Ambient Glows */}
               <div className="absolute -top-14 -left-14 w-48 h-48 rounded-full bg-purple-300/30 blur-3xl pointer-events-none" />
               <div className="absolute -bottom-14 -right-14 w-48 h-48 rounded-full bg-indigo-300/30 blur-3xl pointer-events-none" />
 
-              {/* 3D Envelope Centerpiece */}
               <div className="relative w-full h-full flex items-center justify-center animate-float-hero">
                 <Image
                   src="/envelope-illustration.png"
@@ -360,7 +353,6 @@ function ForgotPasswordForm() {
             </div>
           </div>
 
-          {/* Bottom Accent Footer */}
           <div className="relative z-10 hidden lg:flex items-center justify-between text-xs text-slate-500 font-medium pt-2">
             <Link
               href={loginHref}
@@ -371,7 +363,6 @@ function ForgotPasswordForm() {
           </div>
         </div>
 
-        {/* RIGHT PANEL: Crisp White Form Area */}
         <div className="lg:col-span-6 bg-white p-8 sm:p-11 lg:p-12 flex flex-col justify-center relative">
           <div className="w-full max-w-[390px] mx-auto">
 
@@ -466,7 +457,6 @@ function ForgotPasswordForm() {
                   </button>
                 </form>
 
-                {/* Passwordless alternative: sign in with an emailed code instead */}
                 <div>
                   <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                     <span className="h-px flex-1 bg-slate-200" />
@@ -676,7 +666,6 @@ function ForgotPasswordForm() {
         {isLoading ? "Sending link…" : isResending ? "Resending link…" : ""}
       </p>
 
-      {/* Toast Notification */}
       <div role="status" aria-atomic="true" className={`fixed bottom-6 right-4 max-w-[calc(100%-2rem)] sm:right-6 z-50 transform transition-all duration-300 flex items-center gap-3 px-5 py-4 rounded-2xl bg-slate-900 text-white shadow-2xl border border-white/10 ${toast ? 'translate-y-0 opacity-100' : 'translate-y-24 opacity-0 pointer-events-none'}`}>
         <div className={`w-8 h-8 shrink-0 rounded-full flex items-center justify-center text-sm ${toast?.type === 'success' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-purple-500/20 text-purple-400'}`}>
           {toast?.type === 'success' ? <Check className="w-4 h-4" /> : <Info className="w-4 h-4" />}

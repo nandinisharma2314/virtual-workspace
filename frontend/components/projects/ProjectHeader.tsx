@@ -176,16 +176,13 @@ export default function ProjectHeader({
 
   return (
     <div className="shrink-0 border-b border-gray-200/80 bg-white flex flex-col select-none">
-      {/* Top Main Section */}
       <div className="px-5 pt-3 pb-1 flex flex-col justify-between">
-        {/* Breadcrumb */}
         <div className="flex items-center gap-1 text-[11.5px] font-semibold text-gray-600 mb-1">
           <Link href="/projects" className="hover:text-gray-700 hover:underline">Projects</Link>
           <span>&gt;</span>
           <span className="text-gray-600 font-bold">{projectName}</span>
         </div>
 
-        {/* Title and Right Actions Row */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
             <h1 className="text-[20px] sm:text-[22px] font-black text-gray-900 tracking-tight leading-tight truncate">
@@ -197,7 +194,6 @@ export default function ProjectHeader({
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
-            {/* Real Assigned Members Avatars */}
             <div className="flex items-center -space-x-1.5 overflow-hidden">
               {assignedMembers.length > 0 ? (
                 <>
@@ -219,7 +215,6 @@ export default function ProjectHeader({
               )}
             </div>
 
-            {/* Share / Assign Button */}
             {can("projects:assign") && (
               <button
                 ref={assignButtonRef}
@@ -235,12 +230,10 @@ export default function ProjectHeader({
           </div>
         </div>
 
-        {/* Subtitle */}
         {projectDesc && (
           <p className="text-[12px] text-gray-500 font-medium mt-1">{projectDesc}</p>
         )}
 
-        {/* Tabs Row */}
         <div aria-label="Project views" className="flex items-center gap-6 mt-3 -mb-px overflow-x-auto [scrollbar-width:none]">
           {tabs.map((tab) => {
             const isActive = activeTab === tab;
@@ -263,7 +256,6 @@ export default function ProjectHeader({
         </div>
       </div>
 
-      {/* ASSIGN PROJECT MEMBERS MODAL */}
       {isAssignModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
           <div ref={teamDialogRef} role="dialog" aria-modal="true" aria-labelledby="project-team-dialog-title" tabIndex={-1} onKeyDown={handleTeamDialogKeyDown} className="w-full max-w-lg rounded-3xl bg-white p-6 md:p-7 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100">
@@ -291,7 +283,6 @@ export default function ProjectHeader({
               </button>
             </div>
 
-            {/* Form to Assign New Member */}
             <form onSubmit={handleAssignMember} className="mt-4 p-4 rounded-2xl bg-indigo-50/40 border border-indigo-100/70 space-y-3">
               <div className="text-xs font-bold text-indigo-950">Add Member to Project:</div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
@@ -360,7 +351,6 @@ export default function ProjectHeader({
               </div>
             </form>
 
-            {/* Currently Assigned List */}
             <div className="mt-5">
               <div className="text-xs font-black uppercase tracking-wider text-gray-600 mb-2">
                 Currently Assigned ({assignedMembers.length})

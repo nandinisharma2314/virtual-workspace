@@ -189,7 +189,6 @@ function CreateBoardForm({
           tabIndex={-1}
           className="w-full max-w-[440px] bg-white border border-gray-200/90 rounded-2xl p-5 sm:p-6 shadow-2xl space-y-4"
         >
-          {/* Header */}
           <div className="flex items-center justify-between border-b border-gray-100 pb-3">
             <h3 id="create-board-title" className="text-sm font-extrabold text-gray-900 flex items-center gap-2">
               <Layout size={17} className="text-indigo-600" />
@@ -211,12 +210,10 @@ function CreateBoardForm({
                 {error}
               </div>
             )}
-            {/* Live Board Preview */}
             <div className="flex justify-center pt-1">
               <div
                 className={`w-full h-32 rounded-xl bg-gradient-to-r ${selectedBg.gradient} p-3.5 flex flex-col justify-between relative overflow-hidden shadow-sm border border-white/20 select-none transition-all duration-300`}
               >
-                {/* Ambient glow */}
                 <div className="absolute top-0 right-0 w-24 h-24 bg-white/10 rounded-full blur-xl pointer-events-none" />
 
                 <div className="relative z-10 flex items-center justify-between text-white">
@@ -229,7 +226,6 @@ function CreateBoardForm({
                   </div>
                 </div>
 
-                {/* Mini Kanban Columns Preview Graphic */}
                 <div className="relative z-10 flex gap-2 h-14 opacity-85">
                   <div className="w-1/3 h-full bg-white/20 backdrop-blur-xs rounded-md p-1 flex flex-col gap-1">
                     <div className="h-1.5 w-12 bg-white/60 rounded-full" />
@@ -247,7 +243,6 @@ function CreateBoardForm({
               </div>
             </div>
 
-            {/* Background Picker */}
             <div>
               <label className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1.5">
                 Background
@@ -276,7 +271,6 @@ function CreateBoardForm({
               </div>
             </div>
 
-            {/* Board Title Input */}
             <div>
               <label htmlFor="create-board-title-input" className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
                 Board title <span className="text-rose-500">*</span>
@@ -304,7 +298,6 @@ function CreateBoardForm({
               )}
             </div>
 
-            {/* Workspace & Visibility Row */}
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <span className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1">
@@ -331,7 +324,6 @@ function CreateBoardForm({
               </div>
             </div>
 
-            {/* Template Selector (Optional) */}
             <div>
               <label htmlFor="create-board-template" className="block text-[11px] font-extrabold uppercase tracking-wider text-gray-700 mb-1 flex items-center justify-between">
                 <span>Starter Template (Optional)</span>
@@ -354,7 +346,6 @@ function CreateBoardForm({
               </select>
             </div>
 
-            {/* Modal Actions */}
             <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-gray-100">
               <button
                 type="button"

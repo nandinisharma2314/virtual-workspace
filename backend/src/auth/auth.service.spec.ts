@@ -105,7 +105,6 @@ describe('AuthService email-first flow', () => {
           accountExists: false,
           workspaces: [],
           pendingInvites: [],
-          suggestedWorkspaces: [],
         }),
       },
     });

@@ -2,107 +2,50 @@
 
 import { FormEvent, Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import {
   AlertCircle,
   ArrowLeft,
   ArrowRight,
-  Building2,
   Check,
-  CheckCircle2,
-  Copy,
-  Eye,
-  EyeOff,
   KeyRound,
-  Link2,
-  Lock,
   Mail,
   Send,
-  User,
 } from "lucide-react";
-import PublicTopbar from "@/components/PublicTopbar";
 import {
   API_URL,
-  getAuthHeaders,
   navigateAfterSessionChange,
   readApiError,
   setSession,
 } from "@/lib/apis";
 import {
-  checkSlugAvailable,
   EmailDirectory,
   isValidEmail,
   loginWithCode,
   sendSignupCode,
-  slugify,
   suggestEmailCorrection,
   verifySignupCode,
   workspaceLogoSrc,
 } from "@/lib/emailFlow";
-import { uploadFile } from "@/lib/files";
 
-type Step = "email" | "code" | "exists" | "profile" | "workspace" | "done";
-
-type DoneSummary = {
-  workspaceName: string;
-  workspaceSlug: string;
-  joinUrl: string;
-  channelsCreated: number;
-  invitesSent: number;
-  projectCreated: boolean;
-  logoUploaded: boolean;
-  avatarSet: boolean;
-  failures: string[];
-};
+type Step = "email" | "code" | "exists";
 
 const DRAFT_KEY = "nannex:get-started-draft";
 
 const STEP_LABELS: { key: Step; label: string }[] = [
   { key: "email", label: "Email" },
   { key: "code", label: "Verify" },
-  { key: "profile", label: "Profile" },
-  { key: "workspace", label: "Workspace" },
 ];
 
-function parseList(text: string): string[] {
-  return Array.from(
-    new Set(
-      text
-        .split(/[\s,;]+/)
-        .map((part) => part.trim().replace(/^#/, "").toLowerCase())
-        .filter(Boolean),
-    ),
-  );
-}
-
-/** Downscales a chosen photo to a small square JPEG data URL for the profile avatar. */
-async function fileToAvatarDataUrl(
-  file: File,
-  pos: { x: number; y: number } = { x: 50, y: 50 },
-): Promise<string> {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const image = new Image();
-      image.onload = () => resolve(image);
-      image.onerror = () => reject(new Error("bad image"));
-      image.src = url;
-    });
-    const size = 256;
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("no canvas");
-    // Crop a square window positioned by the user's chosen focal point (0-100%).
-    const srcSize = Math.min(img.width, img.height);
-    const sx = ((img.width - srcSize) * pos.x) / 100;
-    const sy = ((img.height - srcSize) * pos.y) / 100;
-    ctx.drawImage(img, sx, sy, srcSize, srcSize, 0, 0, size, size);
-    return canvas.toDataURL("image/jpeg", 0.85);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+function deriveDisplayName(emailRaw: string): string {
+  const local = emailRaw.trim().split("@")[0] ?? "";
+  const parts = local.split(/[._-]+/).map((part) => part.trim()).filter(Boolean);
+  const name = parts
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ")
+    .trim();
+  return name || "Member";
 }
 
 function WorkspaceCard({
@@ -158,42 +101,11 @@ function GetStartedForm() {
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState("");
 
-  // Profile step
-  const [fullName, setFullName] = useState("");
-  const [password, setPassword] = useState("");
-  const [confirmPassword, setConfirmPassword] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
-  const [terms, setTerms] = useState(false);
-  const [capsLock, setCapsLock] = useState(false);
-  const [avatarData, setAvatarData] = useState<string | null>(null);
-  const [avatarError, setAvatarError] = useState("");
-  const [avatarFile, setAvatarFile] = useState<File | null>(null);
-  const [avatarPos, setAvatarPos] = useState({ x: 50, y: 50 });
   const [verificationToken, setVerificationToken] = useState<string | null>(null);
   const [codeExpiresAt, setCodeExpiresAt] = useState<number | null>(null);
   const [nowTick, setNowTick] = useState(() => Date.now());
-  const [doneSummary, setDoneSummary] = useState<DoneSummary | null>(null);
-  const [joinCopied, setJoinCopied] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
-
-  // Workspace step
-  const [workspaceName, setWorkspaceName] = useState("");
-  const [workspaceSlug, setWorkspaceSlug] = useState("");
-  const [slugTouched, setSlugTouched] = useState(false);
-  const [slugCheck, setSlugCheck] = useState<{
-    slug: string;
-    available: boolean;
-  } | null>(null);
   const [codePurpose, setCodePurpose] = useState<"signup" | "login">("signup");
-  const [workspaceDescription, setWorkspaceDescription] = useState("");
-  const [logoFile, setLogoFile] = useState<File | null>(null);
-  const [logoPreview, setLogoPreview] = useState<string | null>(null);
-  const [logoError, setLogoError] = useState("");
-  const [channelNames, setChannelNames] = useState("");
-  const [teammateEmails, setTeammateEmails] = useState("");
-  const [workspaceUsername, setWorkspaceUsername] = useState("");
-  const [usernameTouched, setUsernameTouched] = useState(false);
-  const [firstProjectName, setFirstProjectName] = useState("");
 
   const [resendIn, setResendIn] = useState(0);
   const magicLinkAttempted = useRef(false);
@@ -204,12 +116,7 @@ function GetStartedForm() {
     return () => clearTimeout(timer);
   }, [resendIn]);
 
-  // Until the user edits the URL directly, it follows the workspace name.
-  const effectiveSlug = slugTouched ? workspaceSlug : slugify(workspaceName);
-  // Until edited directly, the @username follows the first name.
-  const effectiveUsername = usernameTouched
-    ? workspaceUsername
-    : slugify((fullName.trim().split(/\s+/)[0] || ""));
+  const derivedName = deriveDisplayName(email);
 
   // Restore an in-progress draft after a refresh (password and files are never persisted).
   const draftRestored = useRef(false);
@@ -222,26 +129,13 @@ function GetStartedForm() {
       if (!raw) return;
       const draft = JSON.parse(raw) as Record<string, unknown>;
       if (typeof draft.email === "string") setEmail(draft.email);
-      if (typeof draft.fullName === "string") setFullName(draft.fullName);
-      if (typeof draft.workspaceName === "string") setWorkspaceName(draft.workspaceName);
-      if (typeof draft.workspaceSlug === "string") setWorkspaceSlug(draft.workspaceSlug);
-      if (typeof draft.workspaceUsername === "string")
-        setWorkspaceUsername(draft.workspaceUsername);
-      if (typeof draft.workspaceDescription === "string")
-        setWorkspaceDescription(draft.workspaceDescription);
-      if (typeof draft.channelNames === "string") setChannelNames(draft.channelNames);
-      if (typeof draft.teammateEmails === "string") setTeammateEmails(draft.teammateEmails);
-      if (typeof draft.firstProjectName === "string")
-        setFirstProjectName(draft.firstProjectName);
-      if (draft.slugTouched === true) setSlugTouched(true);
-      if (draft.usernameTouched === true) setUsernameTouched(true);
-      if (draft.terms === true) setTerms(true);
       if (typeof draft.verificationToken === "string")
         setVerificationToken(draft.verificationToken);
       if (draft.codePurpose === "login" || draft.codePurpose === "signup")
         setCodePurpose(draft.codePurpose);
       if (draft.step === "code" || draft.step === "exists") setStep(draft.step);
-      else if (draft.step === "workspace" || draft.step === "profile") setStep("profile");
+      // Resume drafts with a "workspace" step at email verification.
+      else if (draft.step === "workspace") setStep("code");
     } catch {
       // unreadable draft — start fresh
     }
@@ -250,7 +144,6 @@ function GetStartedForm() {
 
   // Persist the draft as the wizard progresses.
   useEffect(() => {
-    if (step === "done") return;
     try {
       sessionStorage.setItem(
         DRAFT_KEY,
@@ -258,17 +151,6 @@ function GetStartedForm() {
           step,
           email,
           codePurpose,
-          fullName,
-          workspaceName,
-          workspaceSlug,
-          slugTouched,
-          workspaceUsername,
-          usernameTouched,
-          workspaceDescription,
-          channelNames,
-          teammateEmails,
-          firstProjectName,
-          terms,
           verificationToken,
         }),
       );
@@ -279,17 +161,6 @@ function GetStartedForm() {
     step,
     email,
     codePurpose,
-    fullName,
-    workspaceName,
-    workspaceSlug,
-    slugTouched,
-    workspaceUsername,
-    usernameTouched,
-    workspaceDescription,
-    channelNames,
-    teammateEmails,
-    firstProjectName,
-    terms,
     verificationToken,
   ]);
 
@@ -304,41 +175,6 @@ function GetStartedForm() {
     const timer = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [step, codeExpiresAt]);
-
-  // Live availability check for the chosen slug (debounced, result keyed by slug).
-  useEffect(() => {
-    const slug = effectiveSlug.trim();
-    if (!slug || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug) || slug.length < 2) {
-      return;
-    }
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      checkSlugAvailable(slug)
-        .then((r) => {
-          if (!cancelled) setSlugCheck(r);
-        })
-        .catch(() => {
-          // Network error: leave slugCheck stale; derived status falls back to "checking"
-          // only while the slug differs from the last checked one, then idle on retype.
-        });
-    }, 450);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [effectiveSlug]);
-
-  const slugStatus: "idle" | "checking" | "available" | "taken" | "invalid" =
-    !effectiveSlug.trim()
-      ? "idle"
-      : !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(effectiveSlug.trim()) ||
-          effectiveSlug.trim().length < 2
-        ? "invalid"
-        : slugCheck?.slug === effectiveSlug.trim()
-          ? slugCheck.available
-            ? "available"
-            : "taken"
-          : "checking";
 
   const fail = (message: string) => {
     setError(message);
@@ -360,8 +196,54 @@ function GetStartedForm() {
     setError("");
     setNotice("");
     setBusy("");
-    setPassword("");
-    setConfirmPassword("");
+  };
+
+  /**
+   * Creates the account right after email verification — no profile questions
+   * and NO workspace yet (deferred): the dashboard prompts the user to create
+   * one with a focused modal. The code sign-in is the credential until a
+   * password is set in Settings.
+   */
+  const createAccount = async (token: string | null | undefined) => {
+    setBusy("Creating your account…");
+    setError("");
+    try {
+      const res = await fetch(`${API_URL}/auth/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: derivedName,
+          email: email.trim(),
+          emailVerificationToken: token ?? verificationToken ?? undefined,
+          deferWorkspaceCreation: true,
+          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          language: navigator.language,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      });
+      if (!res.ok) {
+        const message = await readApiError(res, "Registration failed. Please check your details.");
+        if (/already registered/i.test(message)) {
+          setBusy("");
+          setError("That email already has an account. Sign in instead.");
+          setStep("exists");
+          return;
+        }
+        fail(message);
+        return;
+      }
+      const data = (await res.json()) as { access_token: string; activeWorkspaceId: number | null };
+      setSession(data.access_token, data.activeWorkspaceId, { persistent: true });
+      try {
+        localStorage.setItem("nannex:landing-email", email.trim());
+        sessionStorage.removeItem(DRAFT_KEY);
+      } catch {
+        // storage unavailable — remembering is a nicety, not a requirement
+      }
+      navigateAfterSessionChange("/");
+    } catch (err) {
+      fail(err instanceof Error ? err.message : "Registration failed. Please try again.");
+    }
   };
 
   const applyVerified = (result: EmailDirectory) => {
@@ -374,7 +256,7 @@ function GetStartedForm() {
     if (result.accountExists) {
       setStep("exists");
     } else {
-      setStep("profile");
+      void createAccount(result.verificationToken);
     }
   };
 
@@ -395,8 +277,6 @@ function GetStartedForm() {
     if (!linkEmail || !linkCode || magicLinkAttempted.current) return;
     if (!/^\d{6}$/.test(linkCode)) return;
     magicLinkAttempted.current = true;
-    // Email state was already initialised from the URL; verify directly with the link values.
-    // State updates happen in the promise callbacks, not synchronously in the effect.
     if (searchParams.get("intent") === "login") {
       // Magic sign-in link: the code signs the existing account straight in.
       loginWithCode(linkEmail, linkCode)
@@ -420,6 +300,7 @@ function GetStartedForm() {
         setError(err instanceof Error ? err.message : "That code didn't work. Please try again.");
         setStep("email");
       });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- magicLinkAttempted guards re-runs; applyVerified reads latest state via closure at call time
   }, [searchParams]);
 
   const handleEmail = async (event: FormEvent<HTMLFormElement>) => {
@@ -513,252 +394,6 @@ function GetStartedForm() {
     }
   };
 
-  const passwordOk =
-    Array.from(password).length >= 8 &&
-    new TextEncoder().encode(password).length <= 72 &&
-    [/[A-Z]/, /[0-9]/, /[^A-Za-z0-9]/].filter((re) => re.test(password)).length >= 1;
-
-  const strengthScore = [
-    Array.from(password).length >= 8,
-    /[A-Z]/.test(password),
-    /[0-9]/.test(password),
-    /[^A-Za-z0-9]/.test(password),
-  ].filter(Boolean).length;
-  const strengthMeta =
-    strengthScore >= 4
-      ? { label: "Strong & Secure", bar: "bg-emerald-500" }
-      : strengthScore === 3
-        ? { label: "Good", bar: "bg-purple-500" }
-        : strengthScore === 2
-          ? { label: "Fair", bar: "bg-amber-500" }
-          : { label: "Weak", bar: "bg-rose-500" };
-
-  const handleProfile = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!fullName.trim()) return fail("Please enter your full name.");
-    if (!password) return fail("Please create a password.");
-    if (Array.from(password).length < 8) return fail("Use at least 8 characters.");
-    if (new TextEncoder().encode(password).length > 72)
-      return fail("Use at most 72 bytes. Some characters use more than one byte.");
-    if (!passwordOk) return fail("Make your password stronger: add an uppercase letter, number, or symbol.");
-    if (password !== confirmPassword) return fail("Passwords do not match.");
-    if (!terms) return fail("You must agree to the Terms of Service & Privacy Policy.");
-    setError("");
-    setStep("workspace");
-  };
-
-  /** Registers the account, then (best-effort) creates starter channels and invites teammates. */
-  const launch = async (skipWorkspaceName: boolean) => {
-    if (busy) return;
-    const namedWorkspace = skipWorkspaceName ? "" : workspaceName.trim();
-    if (!skipWorkspaceName && !namedWorkspace) {
-      setError("Give your workspace a name — or skip this step.");
-      return;
-    }
-    const chosenSlug = skipWorkspaceName ? "" : effectiveSlug.trim();
-    if (!skipWorkspaceName && chosenSlug && slugStatus === "taken") {
-      setError("That workspace URL is already taken — choose another below.");
-      return;
-    }
-    if (!skipWorkspaceName && chosenSlug && slugStatus === "invalid") {
-      setError("Workspace URLs need at least 2 characters: letters, numbers, and hyphens.");
-      return;
-    }
-    const chosenUsername = effectiveUsername.trim().toLowerCase();
-    if (chosenUsername && !/^[a-z0-9][a-z0-9._-]*$/.test(chosenUsername)) {
-      setError(
-        "Usernames start with a letter or number and may contain letters, numbers, periods, underscores, and hyphens.",
-      );
-      return;
-    }
-    setBusy("Creating your account…");
-    setError("");
-
-    let data: {
-      access_token: string;
-      activeWorkspaceId: number | null;
-      user?: { id: number };
-    };
-    try {
-      const res = await fetch(`${API_URL}/auth/register`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: fullName.trim(),
-          email: email.trim(),
-          password,
-          emailVerificationToken: verificationToken ?? directory?.verificationToken,
-          workspaceName: namedWorkspace || undefined,
-          workspaceSlug: chosenSlug || undefined,
-          workspaceUsername: chosenUsername || undefined,
-          workspaceDescription: workspaceDescription.trim() || undefined,
-          timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          language: navigator.language,
-        }),
-        signal: AbortSignal.timeout(20_000),
-      });
-      if (!res.ok) {
-        throw new Error(await readApiError(res, "Registration failed. Please check your details."));
-      }
-      data = await res.json();
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : "Registration failed. Please check your details.";
-      if (/already registered/i.test(message)) {
-        setBusy("");
-        setStep("exists");
-        setError("That email already has an account. Sign in instead.");
-        return;
-      }
-      fail(message);
-      return;
-    }
-
-    setSession(data.access_token, data.activeWorkspaceId, { persistent: true });
-    const headers = getAuthHeaders({ "Content-Type": "application/json" });
-
-    let avatarSet = false;
-    if (avatarData) {
-      try {
-        const avatarRes = await fetch(`${API_URL}/auth/me`, {
-          method: "PUT",
-          headers,
-          body: JSON.stringify({ avatar: avatarData }),
-          signal: AbortSignal.timeout(10_000),
-        });
-        avatarSet = avatarRes.ok;
-      } catch {
-        // Photo is best-effort during sign-up; it can be set later in Settings.
-      }
-    }
-
-    let logoUploaded = false;
-    if (logoFile && data.activeWorkspaceId) {
-      setBusy("Uploading your workspace logo…");
-      try {
-        const uploaded = await uploadFile(logoFile);
-        const patchRes = await fetch(`${API_URL}/workspaces/${data.activeWorkspaceId}`, {
-          method: "PATCH",
-          headers,
-          body: JSON.stringify({ logoFileId: uploaded.id }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        logoUploaded = patchRes.ok;
-      } catch {
-        // Logo is best-effort during sign-up; it can be set later in Settings.
-      }
-    }
-
-    const channels = parseList(channelNames).slice(0, 5);
-    let channelsCreated = 0;
-    if (channels.length > 0 && data.activeWorkspaceId) {
-      setBusy("Adding your channels…");
-      const results = await Promise.allSettled(
-        channels.map((name) =>
-          fetch(`${API_URL}/chat/channels`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ name }),
-            signal: AbortSignal.timeout(10_000),
-          }),
-        ),
-      );
-      channelsCreated = results.filter(
-        (r) => r.status === "fulfilled" && r.value.ok,
-      ).length;
-    }
-
-    const teammates = parseList(teammateEmails)
-      .filter((candidate) => isValidEmail(candidate))
-      .filter((candidate) => candidate !== email.trim().toLowerCase())
-      .slice(0, 20);
-    let invitesSent = 0;
-    if (teammates.length > 0 && data.activeWorkspaceId) {
-      setBusy("Inviting your teammates…");
-      // A brand-new workspace has no roles yet, so teammates are invited role-less;
-      // the owner assigns custom roles afterwards in workspace settings.
-      const results = await Promise.allSettled(
-        teammates.map((invitee) =>
-          fetch(`${API_URL}/workspaces/${data.activeWorkspaceId}/invites`, {
-            method: "POST",
-            headers,
-            body: JSON.stringify({ email: invitee }),
-            signal: AbortSignal.timeout(10_000),
-          }),
-        ),
-      );
-      invitesSent = results.filter(
-        (r) => r.status === "fulfilled" && r.value.ok,
-      ).length;
-    }
-
-    let projectCreated = false;
-    if (firstProjectName.trim() && data.activeWorkspaceId) {
-      setBusy("Creating your first project…");
-      try {
-        const projectRes = await fetch(`${API_URL}/projects`, {
-          method: "POST",
-          headers,
-          body: JSON.stringify({ name: firstProjectName.trim() }),
-          signal: AbortSignal.timeout(15_000),
-        });
-        projectCreated = projectRes.ok;
-      } catch {
-        // First project is best-effort; it can be created later from Projects.
-      }
-    }
-
-    // Resolve the workspace slug for the completion screen's join link.
-    let workspaceSlugForLink = chosenSlug || slugify(namedWorkspace);
-    let resolvedWorkspaceName = namedWorkspace || "Your workspace";
-    if (data.activeWorkspaceId) {
-      try {
-        const wsRes = await fetch(`${API_URL}/workspaces/${data.activeWorkspaceId}`, {
-          headers,
-          signal: AbortSignal.timeout(10_000),
-        });
-        if (wsRes.ok) {
-          const ws = (await wsRes.json()) as { name?: string; slug?: string };
-          if (ws.name) resolvedWorkspaceName = ws.name;
-          if (ws.slug) workspaceSlugForLink = ws.slug;
-        }
-      } catch {
-        // fall back to the chosen/generated slug above
-      }
-    }
-
-    const failures: string[] = [];
-    if (avatarData && !avatarSet) failures.push("profile photo");
-    if (logoFile && !logoUploaded) failures.push("workspace logo");
-    if (channels.length > 0 && channelsCreated === 0) failures.push("starter channels");
-    if (teammates.length > 0 && invitesSent === 0) failures.push("teammate invitations");
-    if (firstProjectName.trim() && !projectCreated) failures.push("first project");
-
-    try {
-      sessionStorage.removeItem(DRAFT_KEY);
-    } catch {
-      // storage unavailable — nothing to clear
-    }
-    setDoneSummary({
-      workspaceName: resolvedWorkspaceName,
-      workspaceSlug: workspaceSlugForLink,
-      joinUrl: `${window.location.origin}/join?workspace=${encodeURIComponent(workspaceSlugForLink)}`,
-      channelsCreated,
-      invitesSent,
-      projectCreated,
-      logoUploaded,
-      avatarSet,
-      failures,
-    });
-    setBusy("");
-    setStep("done");
-  };
-
-  const handleWorkspace = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    void launch(false);
-  };
-
   const stepIndex = STEP_LABELS.findIndex((s) => s.key === step);
   const loginHref = (workspaceSlug?: string) =>
     `/login?email=${encodeURIComponent(email.trim())}${workspaceSlug ? `&workspace=${encodeURIComponent(workspaceSlug)}` : ""}`;
@@ -767,20 +402,73 @@ function GetStartedForm() {
     "w-full rounded-2xl border border-slate-300 bg-[#F8F9FD] py-3 pl-10 pr-3 text-sm shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-purple-600 focus:bg-white focus:ring-4 focus:ring-purple-600/10";
 
   return (
-    <div className="min-h-screen bg-[#F4F6FB] text-slate-900">
-      <PublicTopbar showGetStarted={false} />
+    <div className="min-h-screen w-full font-sans bg-[#F4F6FB] text-slate-900 flex items-center justify-center p-4 sm:p-6 md:p-8 relative selection:bg-purple-600 selection:text-white">
+      <style>{`
+        @keyframes float-hero {
+          0%, 100% { transform: translateY(0px) rotate(0deg); }
+          50% { transform: translateY(-8px) rotate(0.4deg); }
+        }
+        .animate-float-hero {
+          animation: float-hero 6s ease-in-out infinite;
+        }
+        .get-started-card-shadow {
+          box-shadow: 0 25px 70px -15px rgba(46, 16, 101, 0.12), 0 10px 30px -10px rgba(0, 0, 0, 0.04);
+        }
+      `}</style>
 
-      <main className="mx-auto w-full max-w-xl px-4 pb-16 pt-4 sm:px-6">
-        <div className="rounded-[2rem] bg-white p-6 shadow-xl shadow-slate-900/5 ring-1 ring-slate-200 sm:p-9">
+      <div className="w-full max-w-[1040px] bg-white rounded-[2.5rem] get-started-card-shadow overflow-hidden grid grid-cols-1 lg:grid-cols-12 border border-slate-200/70 relative z-10 transition-all duration-300">
+
+        <div className="hidden lg:col-span-6 lg:flex bg-white p-8 sm:p-10 lg:p-12 flex-col justify-between relative text-slate-900 min-h-[660px]">
+          <div className="relative z-10">
+            <div className="mb-4">
+              <Link href="/" className="inline-flex items-center group">
+                <Image
+                  src="/nannex-horizontal.png"
+                  alt="nannex"
+                  width={130}
+                  height={30}
+                  className="h-7 w-auto object-contain group-hover:scale-[1.02] transition-transform duration-300"
+                  priority
+                />
+              </Link>
+            </div>
+            <h1 className="text-3xl sm:text-4xl lg:text-[38px] font-extrabold text-slate-900 tracking-tight leading-[1.14]">
+              Your team&apos;s work,<br />
+              <span className="bg-gradient-to-r from-purple-600 via-indigo-600 to-purple-800 bg-clip-text text-transparent">
+                in one place
+              </span>
+            </h1>
+            <p className="mt-2.5 text-sm text-slate-500 font-normal">
+              Chat, video meetings, boards, sprints and documents for your team.
+            </p>
+          </div>
+
+          <div className="relative z-10 my-auto py-6 sm:py-8 flex items-center justify-center">
+            <div className="relative w-full max-w-[360px] sm:max-w-[390px] aspect-square rounded-3xl bg-gradient-to-br from-[#581c87] via-[#3b0764] to-[#2e1065] shadow-2xl shadow-purple-900/30 flex items-center justify-center p-3.5 border border-purple-500/25 group">
+              <div className="absolute -top-14 -left-14 w-48 h-48 rounded-full bg-purple-400/25 blur-3xl pointer-events-none" />
+              <div className="absolute -bottom-14 -right-14 w-48 h-48 rounded-full bg-indigo-500/25 blur-3xl pointer-events-none" />
+              <div className="relative w-full h-full flex items-center justify-center animate-float-hero">
+                <Image
+                  src="/login-dashboard-preview.png"
+                  alt="nannex dashboard preview"
+                  width={560}
+                  height={560}
+                  className="w-full h-full object-cover rounded-2xl transform group-hover:scale-[1.02] transition-transform duration-500 drop-shadow-[0_15px_30px_rgba(0,0,0,0.45)]"
+                  priority
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <section className="lg:col-span-6 bg-white p-8 sm:p-11 lg:p-12 flex flex-col justify-center relative">
+          <div className="w-full max-w-[390px] mx-auto">
           <p aria-live="polite" className="sr-only">
             {step === "email" && "Step 1: enter your work email"}
             {step === "code" && "Step 2: verify your email code"}
             {step === "exists" && "Welcome back screen"}
-            {step === "profile" && "Step 3: create your account"}
-            {step === "workspace" && "Step 4: name your workspace"}
-            {step === "done" && "Workspace ready"}
           </p>
-          {step !== "exists" && step !== "done" && (
+          {step !== "exists" && (
             <ol className="mb-7 flex items-center gap-1.5" aria-label="Sign-up progress">
               {STEP_LABELS.map((s, i) => (
                 <li key={s.key} className="flex flex-1 items-center gap-1.5 last:flex-none">
@@ -881,9 +569,20 @@ function GetStartedForm() {
               </form>
               <p className="mt-5 text-center text-xs text-slate-500">
                 Already have an account?{" "}
-                <Link href="/signin" className="font-bold text-purple-700 hover:underline">
-                  Find your workspace
+                <Link href="/login" className="font-bold text-purple-700 hover:underline">
+                  Sign in
                 </Link>
+              </p>
+              <p className="mt-3 text-center text-[11px] leading-relaxed text-slate-400">
+                By continuing you agree to our{" "}
+                <Link href="/terms" className="font-semibold underline hover:text-purple-700">
+                  Terms of Service
+                </Link>{" "}
+                and{" "}
+                <Link href="/privacy" className="font-semibold underline hover:text-purple-700">
+                  Privacy Policy
+                </Link>
+                . You&apos;ll create your workspace right after verifying your email.
               </p>
             </>
           )}
@@ -1019,36 +718,6 @@ function GetStartedForm() {
                 </div>
               )}
 
-              {directory.suggestedWorkspaces.length > 0 && (
-                <div className="mt-6">
-                  <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                    From your email domain
-                  </h2>
-                  <div className="mt-2.5 space-y-2.5">
-                    {directory.suggestedWorkspaces.map((w) => (
-                      <div
-                        key={w.id}
-                        className="flex items-center gap-3 rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-3.5"
-                      >
-                        <Building2 size={18} className="shrink-0 text-slate-400" />
-                        <p className="flex-1 text-xs leading-relaxed text-slate-600">
-                          <strong className="text-slate-800">{w.name}</strong> may be your
-                          team&apos;s workspace. Ask a workspace admin to invite{" "}
-                          <strong className="text-slate-800">{directory.email}</strong> — or{" "}
-                          <Link
-                            href={`/join?workspace=${encodeURIComponent(w.slug)}&email=${encodeURIComponent(directory.email)}`}
-                            className="font-bold text-purple-700 hover:underline"
-                          >
-                            request to join
-                          </Link>
-                          .
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
               <button
                 type="button"
                 onClick={() => void startLoginCode()}
@@ -1074,548 +743,9 @@ function GetStartedForm() {
             </>
           )}
 
-          {step === "profile" && (
-            <>
-              <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-black tracking-tight outline-none">Create your account</h1>
-              <p className="mt-2 text-sm leading-relaxed text-slate-500">
-                Email verified: <strong className="text-slate-800">{email}</strong>. Now add
-                your name and a password.
-              </p>
-              <form onSubmit={handleProfile} className="mt-6 space-y-4" noValidate>
-                <div>
-                  <label htmlFor="gs-name" className="text-xs font-semibold text-slate-700">Full name</label>
-                  <div className="relative mt-1.5">
-                    <User size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input id="gs-name" name="name" autoComplete="name" autoFocus value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Alex Morgan" className={inputClass} />
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="gs-password" className="text-xs font-semibold text-slate-700">Password</label>
-                  <div className="relative mt-1.5">
-                    <Lock size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      id="gs-password"
-                      name="password"
-                      type={showPassword ? "text" : "password"}
-                      autoComplete="new-password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      onKeyDown={(e) =>
-                        setCapsLock(e.getModifierState?.("CapsLock") ?? false)
-                      }
-                      placeholder="••••••••"
-                      className={`${inputClass} pr-11`}
-                    />
-                    <button type="button" aria-label={showPassword ? "Hide password" : "Show password"} onClick={() => setShowPassword((v) => !v)} className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700">
-                      {showPassword ? <EyeOff size={17} /> : <Eye size={17} />}
-                    </button>
-                  </div>
-                  <p className="mt-1.5 text-[11px] text-slate-500">At least 8 characters — longer with an uppercase letter, number, or symbol is stronger.</p>
-                  {capsLock && (
-                    <p role="status" className="mt-1 text-[11px] font-semibold text-amber-600">
-                      Caps Lock is on.
-                    </p>
-                  )}
-                  {password && (
-                    <div className="pt-1.5">
-                      <div className="flex items-center justify-between text-[11px]">
-                        <span className="text-slate-400 font-semibold">Strength:</span>
-                        <span className="font-semibold text-slate-600">{strengthMeta.label}</span>
-                      </div>
-                      <div className="mt-1 grid grid-cols-4 gap-1.5">
-                        {[1, 2, 3, 4].map((s) => (
-                          <div
-                            key={s}
-                            className={`h-1.5 rounded-full ${s <= strengthScore ? strengthMeta.bar : "bg-slate-200"}`}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-                <div>
-                  <label htmlFor="gs-confirm" className="text-xs font-semibold text-slate-700">Confirm password</label>
-                  <div className="relative mt-1.5">
-                    <Lock size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input id="gs-confirm" name="confirmPassword" type={showPassword ? "text" : "password"} autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="••••••••" className={inputClass} />
-                  </div>
-                </div>
-                <div className="flex items-center gap-3.5">
-                  {avatarData ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={avatarData}
-                      alt="Your profile photo"
-                      className="h-14 w-14 rounded-full object-cover ring-2 ring-purple-200"
-                    />
-                  ) : (
-                    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-full bg-purple-100 text-lg font-black text-purple-700">
-                      {(fullName.trim()[0] || email.trim()[0] || "?").toUpperCase()}
-                    </span>
-                  )}
-                  <div>
-                    <label
-                      htmlFor="gs-avatar"
-                      className="inline-flex cursor-pointer items-center rounded-full border border-purple-200 bg-white px-3.5 py-1.5 text-xs font-bold text-purple-700 shadow-sm transition-all hover:border-purple-400"
-                    >
-                      {avatarData ? "Change photo" : "Add a profile photo"}
-                    </label>
-                    <input
-                      id="gs-avatar"
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        const file = e.target.files?.[0];
-                        e.target.value = "";
-                        if (!file) return;
-                        if (!file.type.startsWith("image/")) {
-                          setAvatarError("Please choose an image file.");
-                          return;
-                        }
-                        setAvatarFile(file);
-                        setAvatarPos({ x: 50, y: 50 });
-                        fileToAvatarDataUrl(file)
-                          .then((data) => {
-                            setAvatarData(data);
-                            setAvatarError("");
-                          })
-                          .catch(() =>
-                            setAvatarError("That image couldn't be read. Try another."),
-                          );
-                      }}
-                    />
-                    <p className={`mt-1.5 text-[11px] ${avatarError ? "font-semibold text-rose-600" : "text-slate-500"}`}>
-                      {avatarError || "Optional — you can change this later in Settings."}
-                    </p>
-                  </div>
-                </div>
-                {avatarFile && avatarData && (
-                  <div className="grid grid-cols-2 gap-3 rounded-2xl bg-slate-50 px-4 py-3">
-                    <label className="text-[11px] font-semibold text-slate-500">
-                      Photo position ↔
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={avatarPos.x}
-                        onChange={(e) => {
-                          const pos = { ...avatarPos, x: Number(e.target.value) };
-                          setAvatarPos(pos);
-                          void fileToAvatarDataUrl(avatarFile, pos).then(setAvatarData).catch(() => {});
-                        }}
-                        className="mt-1 w-full accent-purple-600"
-                      />
-                    </label>
-                    <label className="text-[11px] font-semibold text-slate-500">
-                      Photo position ↕
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        value={avatarPos.y}
-                        onChange={(e) => {
-                          const pos = { ...avatarPos, y: Number(e.target.value) };
-                          setAvatarPos(pos);
-                          void fileToAvatarDataUrl(avatarFile, pos).then(setAvatarData).catch(() => {});
-                        }}
-                        className="mt-1 w-full accent-purple-600"
-                      />
-                    </label>
-                  </div>
-                )}
-                <label className="flex items-start gap-2 text-xs text-slate-600">
-                  <input type="checkbox" checked={terms} onChange={(e) => setTerms(e.target.checked)} className="mt-0.5 h-4 w-4 rounded accent-purple-600" />
-                  <span>
-                    I agree to the{" "}
-                    <Link href="/terms" target="_blank" rel="noreferrer" className="font-semibold text-slate-800 underline hover:text-purple-700">
-                      Terms of Service
-                    </Link>{" "}
-                    and{" "}
-                    <Link href="/privacy" target="_blank" rel="noreferrer" className="font-semibold text-slate-800 underline hover:text-purple-700">
-                      Privacy Policy
-                    </Link>
-                    .
-                  </span>
-                </label>
-                <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 py-3.5 text-sm font-semibold text-white shadow-lg shadow-purple-600/25 transition-all hover:opacity-95">
-                  Continue <ArrowRight size={16} />
-                </button>
-              </form>
-              <div className="mt-5 flex items-center justify-between text-xs">
-                <button
-                  type="button"
-                  onClick={() => setStep("email")}
-                  className="inline-flex items-center gap-1.5 font-semibold text-slate-500 hover:text-slate-800"
-                >
-                  <ArrowLeft size={13} />
-                  Back
-                </button>
-                <button type="button" onClick={resetAll} className="font-semibold text-slate-600 hover:text-slate-900">
-                  Use a different email
-                </button>
-              </div>
-            </>
-          )}
-
-          {step === "workspace" && (
-            <>
-              <h1 ref={headingRef} tabIndex={-1} className="text-2xl font-black tracking-tight outline-none">Name your workspace</h1>
-              <p className="mt-2 text-sm leading-relaxed text-slate-500">
-                A workspace is where your team chats, meets, and works. You can rename it
-                or add more later.
-              </p>
-              <form onSubmit={handleWorkspace} className="mt-6 space-y-4" noValidate>
-                <div>
-                  <label htmlFor="gs-workspace" className="text-xs font-semibold text-slate-700">Workspace name</label>
-                  <div className="relative mt-1.5">
-                    <Building2 size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input id="gs-workspace" name="workspaceName" value={workspaceName} onChange={(e) => setWorkspaceName(e.target.value)} placeholder="e.g. Acme" className={inputClass} />
-                  </div>
-                </div>
-                <div className="flex items-center gap-3.5">
-                  {logoPreview ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={logoPreview}
-                      alt="Workspace logo preview"
-                      className="h-14 w-14 rounded-2xl border border-slate-200 object-cover"
-                    />
-                  ) : (
-                    <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-purple-100 text-purple-700">
-                      <Building2 size={22} />
-                    </span>
-                  )}
-                  <div>
-                    <span className="text-xs font-semibold text-slate-700">
-                      Workspace logo{" "}
-                      <span className="font-normal text-slate-400">(optional)</span>
-                    </span>
-                    <div className="mt-1.5">
-                      <label
-                        htmlFor="gs-logo"
-                        className="inline-flex cursor-pointer items-center rounded-full border border-purple-200 bg-white px-3.5 py-1.5 text-xs font-bold text-purple-700 shadow-sm transition-all hover:border-purple-400"
-                      >
-                        {logoFile ? "Change logo" : "Upload logo"}
-                      </label>
-                      <input
-                        id="gs-logo"
-                        type="file"
-                        accept="image/*"
-                        className="hidden"
-                        onChange={(e) => {
-                          const file = e.target.files?.[0];
-                          e.target.value = "";
-                          if (!file) return;
-                          if (!file.type.startsWith("image/")) {
-                            setLogoError("Please choose an image file.");
-                            return;
-                          }
-                          if (logoPreview) URL.revokeObjectURL(logoPreview);
-                          setLogoFile(file);
-                          setLogoPreview(URL.createObjectURL(file));
-                          setLogoError("");
-                        }}
-                      />
-                    </div>
-                    <p className={`mt-1.5 text-[11px] ${logoError ? "font-semibold text-rose-600" : "text-slate-500"}`}>
-                      {logoError || "Shown on join and sign-in pages. You can change it later."}
-                    </p>
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="gs-ws-slug" className="text-xs font-semibold text-slate-700">
-                    Workspace URL
-                  </label>
-                  <div className="relative mt-1.5">
-                    <Link2 size={16} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
-                    <input
-                      id="gs-ws-slug"
-                      name="workspaceSlug"
-                      value={effectiveSlug}
-                      onChange={(e) => {
-                        setSlugTouched(true);
-                        setWorkspaceSlug(
-                          e.target.value.toLowerCase().replace(/[^a-z0-9-]+/g, "-"),
-                        );
-                      }}
-                      placeholder="acme"
-                      className={inputClass}
-                    />
-                  </div>
-                  <p className="mt-1.5 text-[11px] text-slate-500">
-                    nannex{" "}
-                    <span className="font-mono text-slate-600">
-                      /{effectiveSlug || "your-workspace"}
-                    </span>{" "}
-                    — teammates use this to find the workspace.{" "}
-                    {slugStatus === "checking" && (
-                      <span className="font-semibold text-slate-500">Checking availability…</span>
-                    )}
-                    {slugStatus === "available" && (
-                      <span className="inline-flex items-center gap-1 font-semibold text-emerald-600">
-                        <Check size={12} /> Available
-                      </span>
-                    )}
-                    {slugStatus === "taken" && (
-                      <span className="font-semibold text-rose-600">
-                        That URL is already taken.
-                      </span>
-                    )}
-                    {slugStatus === "invalid" && (
-                      <span className="font-semibold text-rose-600">
-                        Use at least 2 characters: letters, numbers, hyphens.
-                      </span>
-                    )}
-                  </p>
-                </div>
-                <div>
-                  <label htmlFor="gs-ws-desc" className="text-xs font-semibold text-slate-700">
-                    Description <span className="font-normal text-slate-400">(optional)</span>
-                  </label>
-                  <input id="gs-ws-desc" name="workspaceDescription" value={workspaceDescription} onChange={(e) => setWorkspaceDescription(e.target.value)} placeholder="What does your team work on?" className="mt-1.5 w-full rounded-2xl border border-slate-300 bg-[#F8F9FD] px-3.5 py-3 text-sm shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-purple-600 focus:bg-white focus:ring-4 focus:ring-purple-600/10" />
-                </div>
-                <div>
-                  <label htmlFor="gs-username" className="text-xs font-semibold text-slate-700">
-                    Your username in this workspace
-                  </label>
-                  <div className="relative mt-1.5">
-                    <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-slate-400">
-                      @
-                    </span>
-                    <input
-                      id="gs-username"
-                      name="username"
-                      type="text"
-                      autoComplete="username"
-                      maxLength={64}
-                      value={effectiveUsername}
-                      onChange={(e) => {
-                        setUsernameTouched(true);
-                        setWorkspaceUsername(
-                          e.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ""),
-                        );
-                      }}
-                      placeholder="alex"
-                      className={`${inputClass} pl-8`}
-                    />
-                  </div>
-                  <p className="mt-1.5 text-[11px] text-slate-500">
-                    Unique in this workspace — teammates mention you as{" "}
-                    <span className="font-semibold text-slate-600">
-                      @{effectiveUsername || "name"}
-                    </span>
-                    . You can change it later in Settings.
-                  </p>
-                </div>
-                <div>
-                  <label htmlFor="gs-channels" className="text-xs font-semibold text-slate-700">
-                    Starter channels <span className="font-normal text-slate-400">(optional, #general is created for you)</span>
-                  </label>
-                  <input id="gs-channels" name="channels" value={channelNames} onChange={(e) => setChannelNames(e.target.value)} placeholder="announcements, random, releases" className="mt-1.5 w-full rounded-2xl border border-slate-300 bg-[#F8F9FD] px-3.5 py-3 text-sm shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-purple-600 focus:bg-white focus:ring-4 focus:ring-purple-600/10" />
-                  <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-semibold text-slate-400">Starter set:</span>
-                    {[
-                      {
-                        label: "Company",
-                        value: "announcements, introductions, random",
-                        description: "We work, celebrate and keep everyone in the loop.",
-                      },
-                      {
-                        label: "Engineering",
-                        value: "eng-updates, incidents, deploys",
-                        description: "We build, ship and support our product.",
-                      },
-                      {
-                        label: "Projects",
-                        value: "project-updates, decisions, help",
-                        description: "We plan and deliver projects together.",
-                      },
-                    ].map((preset) => (
-                      <button
-                        key={preset.label}
-                        type="button"
-                        onClick={() => {
-                          setChannelNames(preset.value);
-                          setWorkspaceDescription(preset.description);
-                        }}
-                        className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-600 transition-all hover:border-purple-400 hover:text-purple-700"
-                      >
-                        {preset.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div>
-                  <label htmlFor="gs-teammates" className="text-xs font-semibold text-slate-700">
-                    Invite teammates <span className="font-normal text-slate-400">(optional, comma-separated)</span>
-                  </label>
-                  <input id="gs-teammates" name="teammates" type="text" value={teammateEmails} onChange={(e) => setTeammateEmails(e.target.value)} placeholder="teammate@company.com, other@company.com" className="mt-1.5 w-full rounded-2xl border border-slate-300 bg-[#F8F9FD] px-3.5 py-3 text-sm shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-purple-600 focus:bg-white focus:ring-4 focus:ring-purple-600/10" />
-                </div>
-                <div>
-                  <label htmlFor="gs-first-project" className="text-xs font-semibold text-slate-700">
-                    First project <span className="font-normal text-slate-400">(optional)</span>
-                  </label>
-                  <input
-                    id="gs-first-project"
-                    name="firstProject"
-                    type="text"
-                    value={firstProjectName}
-                    onChange={(e) => setFirstProjectName(e.target.value)}
-                    placeholder="e.g. Product launch"
-                    className="mt-1.5 w-full rounded-2xl border border-slate-300 bg-[#F8F9FD] px-3.5 py-3 text-sm shadow-sm outline-none transition-all placeholder:text-slate-400 focus:border-purple-600 focus:bg-white focus:ring-4 focus:ring-purple-600/10"
-                  />
-                </div>
-                <div>
-                  <button
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() => setStep("profile")}
-                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-500 hover:text-slate-800 disabled:opacity-60"
-                  >
-                    <ArrowLeft size={13} />
-                    Back to profile
-                  </button>
-                </div>
-                <button
-                  type="submit"
-                  disabled={!!busy}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 py-3.5 text-sm font-semibold text-white shadow-lg shadow-purple-600/25 transition-all hover:opacity-95 disabled:opacity-60"
-                >
-                  {busy || "Launch workspace"}
-                  {!busy && <ArrowRight size={16} />}
-                </button>
-                <p className="text-center text-xs">
-                  <button
-                    type="button"
-                    disabled={!!busy}
-                    onClick={() => void launch(true)}
-                    className="font-bold text-purple-700 hover:underline disabled:text-slate-400"
-                  >
-                    Skip — create a default workspace for me
-                  </button>
-                </p>
-              </form>
-            </>
-          )}
-
-          {step === "done" && doneSummary && (
-            <>
-              <div className="flex justify-center">
-                <span className="flex h-16 w-16 items-center justify-center rounded-full bg-emerald-50 text-emerald-500">
-                  <CheckCircle2 size={36} />
-                </span>
-              </div>
-              <h1
-                ref={headingRef}
-                tabIndex={-1}
-                className="mt-4 text-center text-2xl font-black tracking-tight outline-none"
-              >
-                {doneSummary.workspaceName} is ready
-              </h1>
-              <p className="mt-2 text-center text-sm leading-relaxed text-slate-500">
-                Your workspace is live at{" "}
-                <span className="font-mono font-semibold text-slate-700">
-                  /{doneSummary.workspaceSlug}
-                </span>
-                . Share the join link below so teammates can request to join, or open
-                the workspace to continue setup.
-              </p>
-
-              <ul className="mt-6 space-y-2 rounded-2xl bg-slate-50 p-4 text-sm text-slate-700">
-                {doneSummary.channelsCreated > 0 && (
-                  <li className="flex items-center gap-2">
-                    <Check size={15} className="shrink-0 text-emerald-500" />
-                    {doneSummary.channelsCreated} starter channel
-                    {doneSummary.channelsCreated === 1 ? "" : "s"} created
-                  </li>
-                )}
-                {doneSummary.invitesSent > 0 && (
-                  <li className="flex items-center gap-2">
-                    <Check size={15} className="shrink-0 text-emerald-500" />
-                    {doneSummary.invitesSent} invitation
-                    {doneSummary.invitesSent === 1 ? "" : "s"} sent
-                  </li>
-                )}
-                {doneSummary.projectCreated && (
-                  <li className="flex items-center gap-2">
-                    <Check size={15} className="shrink-0 text-emerald-500" />
-                    First project created
-                  </li>
-                )}
-                {doneSummary.logoUploaded && (
-                  <li className="flex items-center gap-2">
-                    <Check size={15} className="shrink-0 text-emerald-500" />
-                    Workspace logo uploaded
-                  </li>
-                )}
-                {doneSummary.avatarSet && (
-                  <li className="flex items-center gap-2">
-                    <Check size={15} className="shrink-0 text-emerald-500" />
-                    Profile photo set
-                  </li>
-                )}
-                {doneSummary.failures.map((failure) => (
-                  <li key={failure} className="flex items-center gap-2 text-rose-600">
-                    <AlertCircle size={15} className="shrink-0" />
-                    Couldn&apos;t set up {failure} — finish it in Settings
-                  </li>
-                ))}
-              </ul>
-
-              <label htmlFor="gs-join-link" className="mt-6 block text-xs font-semibold text-slate-700">
-                Share this join link
-              </label>
-              <div className="mt-1.5 flex gap-2">
-                <input
-                  id="gs-join-link"
-                  readOnly
-                  value={doneSummary.joinUrl}
-                  onFocus={(e) => e.target.select()}
-                  className="min-w-0 flex-1 rounded-2xl border border-slate-300 bg-[#F8F9FD] px-3.5 py-2.5 text-xs text-slate-600 outline-none"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard
-                      .writeText(doneSummary.joinUrl)
-                      .then(() => setJoinCopied(true))
-                      .catch(() => {});
-                  }}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-2xl border border-purple-200 bg-white px-4 py-2.5 text-xs font-bold text-purple-700 shadow-sm transition-all hover:border-purple-400"
-                >
-                  {joinCopied ? <Check size={14} /> : <Copy size={14} />}
-                  {joinCopied ? "Copied" : "Copy link"}
-                </button>
-              </div>
-
-              <div className="mt-6 flex flex-col gap-2 sm:flex-row">
-                <button
-                  type="button"
-                  onClick={() => navigateAfterSessionChange("/")}
-                  className="inline-flex flex-1 items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-purple-600 to-indigo-600 py-3.5 text-sm font-semibold text-white shadow-lg shadow-purple-600/25 transition-all hover:opacity-95"
-                >
-                  Open workspace <ArrowRight size={16} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => navigateAfterSessionChange("/workspaces/settings")}
-                  className="inline-flex items-center justify-center rounded-2xl border border-purple-200 bg-white px-5 py-3.5 text-sm font-semibold text-purple-700 shadow-sm transition-all hover:border-purple-400"
-                >
-                  Invite more teammates
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        <p className="mt-6 text-center text-xs text-slate-500">
-          Already have an account?{" "}
-          <Link href="/signin" className="font-bold text-purple-700 hover:underline">
-            Find your workspace
-          </Link>
-        </p>
-      </main>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }

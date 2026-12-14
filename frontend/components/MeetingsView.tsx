@@ -315,7 +315,6 @@ export default function MeetingsView() {
   return (
     <div className="flex w-full h-full min-h-0 flex-col bg-[#FAFBFC] overflow-hidden relative selection:bg-indigo-500/20">
 
-      {/* Topbar */}
       <header className="flex min-h-[72px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 bg-white/80 backdrop-blur-xl px-4 sm:px-8 py-3 z-10">
         <div className="flex items-center gap-4 sm:gap-6">
           <h1 className="text-[20px] font-bold tracking-tight text-gray-900">Meetings</h1>
@@ -355,11 +354,9 @@ export default function MeetingsView() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className="flex-1 overflow-y-auto">
         <div className="p-4 sm:p-8 mx-auto max-w-[1400px] space-y-8 sm:space-y-10 relative z-10">
 
-          {/* Active / Next Meeting Hero */}
           <section>
             <motion.div
               initial={{ opacity: 0, y: 20 }}
@@ -459,7 +456,6 @@ export default function MeetingsView() {
             </motion.div>
           </section>
 
-          {/* Schedule */}
           <section className="bg-gradient-to-br from-indigo-50/40 via-white to-purple-50/40 p-4 sm:p-8 rounded-[32px] border border-indigo-100/60 shadow-sm relative overflow-hidden">
             <div className="relative z-10 mb-6 sm:mb-8 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">

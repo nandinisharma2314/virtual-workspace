@@ -69,7 +69,7 @@ export function createSocketAuthMiddleware(
           secret: process.env.JWT_SECRET,
         },
       );
-      // Old channel-invite links carried tokens with a channelId claim; they are not sessions.
+      // Channel invitation tokens cannot authenticate sockets.
       if (payload?.channelId !== undefined) throw new Error('Unauthorized');
       if (typeof payload?.exp !== 'number' || !Number.isFinite(payload.exp)) {
         throw new Error('Unauthorized');

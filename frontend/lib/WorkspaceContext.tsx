@@ -3,7 +3,7 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { useRouter } from "next/navigation";
 import { RefreshCw, WifiOff } from "lucide-react";
-import { API_URL, NETWORK_ERROR_MESSAGE, getActiveWorkspaceId, getAuthToken, readApiError, setActiveWorkspaceId } from "./apis";
+import { API_URL, NETWORK_ERROR_MESSAGE, decodeToken, getActiveWorkspaceId, getAuthHeaders, getAuthToken, readApiError, setActiveWorkspaceId } from "./apis";
 
 export interface WorkspaceMemberInfo {
   roleId?: number | null;
@@ -38,7 +38,7 @@ export interface WorkspaceContextType {
   /** Switches to a workspace object (e.g. one just joined, not yet in `workspaces`). */
   switchToWorkspace: (workspace: Workspace) => void;
   refreshWorkspaces: () => Promise<Workspace[]>;
-  createWorkspace: (name: string, description?: string) => Promise<Workspace | null>;
+  createWorkspace: (name: string, description?: string, slug?: string) => Promise<Workspace>;
   /** Leaves a workspace (its owner must transfer it first). Resolves to an error message, or null. */
   leaveWorkspace: (id: number) => Promise<string | null>;
 }
@@ -55,7 +55,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
 
   /** Reloads the user's workspaces and keeps the stored active workspace when it still exists. */
   const refreshWorkspaces = useCallback(async (): Promise<Workspace[]> => {
-    const request = getAuthToken() ? fetch(`${API_URL}/workspaces`) : Promise.resolve(null);
+    const request = getAuthToken() ? fetch(`${API_URL}/workspaces`, {
+      headers: getAuthHeaders(), cache: "no-store", signal: AbortSignal.timeout(10_000),
+    }) : Promise.resolve(null);
     return request
       .then(async (res) => {
         if (!res) return [];
@@ -72,15 +74,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         const storedId = getActiveWorkspaceId();
         const active = list.find((w) => w.id === storedId) || list[0] || null;
         setCurrentWorkspace(active);
+        if (!active && storedId) {
+          localStorage.removeItem("active_workspace_id");
+          document.cookie = "active_workspace_id=; path=/; max-age=0; SameSite=Lax";
+        }
         if (active && active.id !== storedId) {
           setActiveWorkspaceId(active.id);
-          // Server-rendered pages were built for the old (or no) workspace.
+          // Refresh server components with the selected workspace cookie.
           router.refresh();
         }
         return list;
       })
       .catch((err) => {
-        // Use console.warn instead of console.error so temporary backend restarts don't trigger Next.js error overlay.
         console.warn("Failed to load workspaces (backend might be restarting):", err);
         setLoadError(NETWORK_ERROR_MESSAGE);
         return [];
@@ -119,25 +124,23 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (found) switchTo(found);
   };
 
-  const createWorkspace = async (name: string, description?: string): Promise<Workspace | null> => {
-    try {
-      const res = await fetch(`${API_URL}/workspaces`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name, description }),
-      });
-
-      if (res.ok) {
-        const newWs: Workspace = await res.json();
-        // Use the freshly loaded list: state from this render doesn't contain the new workspace yet.
-        const list = await refreshWorkspaces();
-        switchTo(list.find((w) => w.id === newWs.id) ?? newWs);
-        return newWs;
-      }
-    } catch (err) {
-      console.error("Failed to create workspace:", err);
+  const createWorkspace = async (name: string, description?: string, slug?: string): Promise<Workspace> => {
+    const session = decodeToken(getAuthToken())?.sid;
+    const response = await fetch(`${API_URL}/workspaces`, {
+      method: "POST",
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ name, description, ...(slug ? { slug } : {}) }),
+    });
+    if (!response.ok) throw new Error(await readApiError(response, "Could not create the workspace."));
+    const created: Workspace = await response.json();
+    if (!session || decodeToken(getAuthToken())?.sid !== session) return created;
+    const list = await refreshWorkspaces();
+    if (decodeToken(getAuthToken())?.sid === session) {
+      const workspace = list.find((item) => item.id === created.id) ?? created;
+      setWorkspaces((previous) => previous.some((item) => item.id === workspace.id) ? previous : [workspace, ...previous]);
+      switchTo(workspace);
     }
-    return null;
+    return created;
   };
 
   const leaveWorkspace = async (id: number): Promise<string | null> => {

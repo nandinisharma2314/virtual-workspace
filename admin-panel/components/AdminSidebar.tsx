@@ -26,7 +26,6 @@ export default function AdminSidebar() {
 
   return (
     <aside className="w-64 shrink-0 bg-white border-r border-gray-200/80 flex flex-col h-screen select-none">
-      {/* Brand Header */}
       <div className="h-14 px-5 border-b border-gray-100 flex items-center justify-between">
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-gradient-to-tr from-indigo-600 to-purple-600 flex items-center justify-center text-white shadow-xs">
@@ -39,7 +38,6 @@ export default function AdminSidebar() {
         </div>
       </div>
 
-      {/* Navigation Links */}
       <div className="flex-1 p-3 overflow-y-auto space-y-1">
         <div className="px-3 py-2 text-[11px] font-black uppercase tracking-wider text-gray-600">
           Management
@@ -66,7 +64,6 @@ export default function AdminSidebar() {
         })}
       </div>
 
-      {/* Bottom Switch to Main App */}
       <div className="p-3 border-t border-gray-100/80">
         <a
           href={APP_URL}

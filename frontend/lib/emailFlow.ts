@@ -27,7 +27,6 @@ export type EmailDirectory = {
   accountExists: boolean;
   workspaces: DirectoryWorkspace[];
   pendingInvites: DirectoryInvite[];
-  suggestedWorkspaces: DirectoryWorkspace[];
   verificationToken?: string;
   verificationExpiresAt?: string;
 };
@@ -106,7 +105,7 @@ async function postJson<T>(path: string, body: unknown, fallback: string, signal
   return (await res.json()) as T;
 }
 
-/** Slack's "find your workspaces" lookup: workspaces + invites tied to an email. */
+/** Email-first directory lookup: account existence, workspaces + invites tied to an email. */
 export function lookupEmail(email: string, signal?: AbortSignal): Promise<EmailDirectory> {
   return postJson<EmailDirectory>(
     "/auth/email/lookup",
@@ -176,30 +175,6 @@ export async function checkSlugAvailable(
   return (await res.json()) as { slug: string; available: boolean };
 }
 
-/** Slack-style join request for the workspace at this slug. */
-export function requestJoinWorkspace(
-  slug: string,
-  email: string,
-  name?: string,
-  message?: string,
-  signal?: AbortSignal,
-): Promise<{
-  status: string;
-  alreadyRequested: boolean;
-  workspace: WorkspaceSummary;
-}> {
-  return postJson(
-    `/workspaces/public/${encodeURIComponent(slug)}/join-requests`,
-    {
-      email: email.trim(),
-      ...(name?.trim() ? { name: name.trim() } : {}),
-      ...(message?.trim() ? { message: message.trim() } : {}),
-    },
-    "Your request couldn't be sent. Please try again.",
-    signal,
-  );
-}
-
 /** "Acme HQ" -> "acme-hq" (URL-slug form of a workspace name). */
 export function slugify(input: string): string {
   return input
@@ -217,20 +192,4 @@ export async function fetchWorkspaceBySlug(slug: string, signal?: AbortSignal): 
   });
   if (!res.ok) throw new EmailFlowError(await readApiError(res, "We couldn't find that workspace."), res.status);
   return (await res.json()) as WorkspaceSummary;
-}
-
-/**
- * Accepts a bare slug, a path, or a host-style workspace URL ("acme.example.com",
- * "app.example.com/acme") and returns the slug to look up.
- */
-export function slugFromWorkspaceInput(input: string): string {
-  const cleaned = input.trim().toLowerCase().split(/[?#]/)[0];
-  const segments = cleaned.split("/").filter(Boolean);
-  if (segments.length === 0) return "";
-  let candidate = segments[segments.length - 1];
-  // A lone host ("acme.slack.com") has no path segment: the slug is its first label.
-  if (segments.length === 1 && candidate.includes(".")) {
-    candidate = candidate.split(".")[0];
-  }
-  return candidate;
 }

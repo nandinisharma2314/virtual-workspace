@@ -2,6 +2,7 @@ import {
   ArrayMaxSize,
   ArrayMinSize,
   IsArray,
+  IsBoolean,
   IsEmail,
   IsInt,
   IsNotEmpty,
@@ -80,6 +81,10 @@ export class AddChannelMemberDto {
   @Trim()
   @IsEmail()
   email: string;
+
+  @IsOptional()
+  @IsBoolean()
+  workspaceMembersOnly?: boolean;
 }
 
 export class EditMessageDto {

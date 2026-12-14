@@ -40,7 +40,7 @@ const STATUS_ALIASES: Record<string, TaskStatus> = {
   closed: "done",
 };
 
-/** Canonical status for any spelling older data may use (unknown values count as "todo"). */
+/** Normalizes task status aliases and defaults unknown values to "todo". */
 export function normalizeTaskStatus(value: unknown): TaskStatus {
   const key = typeof value === "string" ? value.trim().toLowerCase() : "";
   return Object.hasOwn(STATUS_ALIASES, key) ? STATUS_ALIASES[key] : "todo";

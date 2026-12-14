@@ -24,7 +24,7 @@ export type ChatTeam = {
 export type ChatAttachment = {
   name: string;
   size?: string | number;
-  /** MIME type for uploads, or a legacy kind ("figma", "pdf", ...). */
+  /** MIME type or a short attachment kind such as "figma" or "pdf". */
   type?: string;
   /** Uploaded files are downloaded through the API by id. */
   fileId?: number;
@@ -40,7 +40,7 @@ export type ChatMessage = {
   senderName: string;
   senderPerson: string;
   senderAvatar?: string;
-  /** Server-formatted time, kept for older payloads; prefer createdAt. */
+  /** Display time for payloads without createdAt. */
   timestamp: string;
   createdAt?: string;
   text: string;

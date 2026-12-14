@@ -131,7 +131,6 @@ export default function ToastContainer() {
 
   return (
     <>
-      {/* Toast Notification Stack */}
       <div className="fixed top-5 right-5 z-[9999] flex flex-col gap-3 max-w-sm w-full pointer-events-none px-4 sm:px-0">
         <AnimatePresence>
           {toasts.map((t) => (
@@ -161,7 +160,6 @@ export default function ToastContainer() {
         </AnimatePresence>
       </div>
 
-      {/* Confirmation Modal */}
       <AnimatePresence>
         {confirmOptions && (
           <motion.div
@@ -187,7 +185,6 @@ export default function ToastContainer() {
             className="bg-white rounded-3xl p-6 shadow-2xl max-w-[400px] w-full border border-gray-100/50 flex flex-col overflow-hidden relative"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* Background decorative blob */}
             <div
               className={`absolute -top-24 -right-24 w-48 h-48 rounded-full blur-3xl opacity-20 pointer-events-none ${
                 confirmOptions.variant === "danger"

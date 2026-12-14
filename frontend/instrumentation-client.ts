@@ -4,7 +4,7 @@ import { API_URL, clearSession, getActiveWorkspaceId, getAuthToken, navigateAfte
 
 // Endpoints where 401 means "wrong credentials", not "your session expired".
 const CREDENTIAL_ENDPOINTS = ["/auth/login", "/auth/register", "/auth/forgot-password", "/auth/reset-password", "/auth/password", "/auth/email", "/auth/signup-code"];
-const PUBLIC_PAGES = ["/login", "/register", "/forgot-password", "/reset-password", "/invite", "/verify-email", "/get-started", "/signin", "/join", "/privacy", "/terms"];
+const PUBLIC_PAGES = ["/login", "/register", "/forgot-password", "/reset-password", "/invite", "/verify-email", "/get-started", "/privacy", "/terms"];
 
 let redirectingToLogin = false;
 

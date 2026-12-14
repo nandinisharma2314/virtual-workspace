@@ -30,7 +30,6 @@ const DUMMY_PASSWORD_HASH = bcrypt.hashSync('not-a-real-password', 10);
 /** Verification and email-change links stay valid this long. */
 const EMAIL_LINK_LIFETIME_MS = 48 * 60 * 60 * 1000;
 
-/** Slack-style pre-signup code: 6 digits, emailed before an account exists. */
 const SIGNUP_CODE_LIFETIME_MS = 15 * 60 * 1000;
 const SIGNUP_TOKEN_LIFETIME_MS = 60 * 60 * 1000;
 const SIGNUP_CODE_MAX_ATTEMPTS = 5;
@@ -282,10 +281,7 @@ export class AuthService {
       );
     }
 
-    // Direct sign-ups from the web flow must prove the inbox first (Slack-style code).
-    // Checked (and consumed) before creation so a bad token never creates an account.
-    // Invited sign-ups may also prove the inbox with a code instead of choosing a
-    // password; the invite check above still runs first.
+    // Consume the verification token before creating an account.
     let verifiedByCode = false;
     if (createUserDto.emailVerificationToken) {
       verifiedByCode = await this.usersService.consumeSignupVerificationToken(
@@ -318,7 +314,7 @@ export class AuthService {
         activeWorkspaceId = acceptRes.workspaceId;
         emailVerified = true;
       } catch (e) {
-        // Revoked between the check above and now; the account itself is fine.
+        // A concurrent invitation revocation does not undo account creation.
         console.error('Failed to accept invite token on register:', e);
       }
     }
@@ -330,8 +326,6 @@ export class AuthService {
       await this.sendVerificationLink(user.id, user.email, 'verify');
     }
 
-    // Direct sign-up wizard: the user named their workspace up front instead of
-    // receiving the auto-created "<name>'s Workspace".
     let namedWorkspaceCreated = false;
     if (!activeWorkspaceId && createUserDto.workspaceName?.trim()) {
       try {

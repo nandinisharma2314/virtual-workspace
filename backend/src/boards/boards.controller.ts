@@ -77,7 +77,6 @@ export class BoardsController {
     return this.boardsService.deleteBoard(id, req.user.sub);
   }
 
-  // --- Board Lists (Columns) ---
 
   @Post(':id/lists')
   createList(
@@ -107,7 +106,6 @@ export class BoardsController {
     return this.boardsService.deleteList(id, listId, req.user.sub);
   }
 
-  // --- Moving Cards between Lists ---
 
   @HttpCode(200)
   @Patch(':id/cards/move')

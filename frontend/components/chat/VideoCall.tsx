@@ -708,10 +708,8 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
           Connection lost. Reconnecting…
         </div>
       )}
-      {/* Main Content Area */}
       <div className={`flex-1 flex overflow-hidden relative ${isExpanded ? 'p-4 pb-0 gap-4' : ''}`}>
 
-        {/* Video Area */}
         <div className={`flex-1 relative bg-[#3C4043] rounded-xl overflow-hidden flex flex-col ${isExpanded && activeTab !== 'video' ? 'hidden md:flex' : 'flex'}`}>
 
           {isScreenSharing ? (
@@ -725,7 +723,6 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
                  Stop presenting
                </button>
 
-               {/* Picture in Picture overlay when screen sharing */}
                <div className="absolute bottom-4 right-4 hidden sm:flex gap-4">
                  <div className="w-64 aspect-video bg-gray-900 rounded-xl overflow-hidden border border-gray-700 shadow-2xl relative">
                    <video ref={localVideoRef} autoPlay playsInline muted className={`w-full h-full object-cover scale-x-[-1] ${isVideoOff ? 'opacity-0' : 'opacity-100'}`} />
@@ -746,7 +743,6 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
             </div>
           ) : (
             <div className={`flex-1 p-2 md:p-4 grid gap-2 md:gap-4 ${gridCols} content-center overflow-y-auto`}>
-              {/* Local Video */}
               <div className="relative bg-gray-900 rounded-2xl overflow-hidden border border-gray-800 shadow-lg aspect-video flex items-center justify-center min-h-[150px]">
                 {/* Hidden raw video and canvas for blur processing */}
                 <video ref={rawVideoRef} autoPlay playsInline muted className="hidden" />
@@ -769,14 +765,12 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
                 </div>
               </div>
 
-              {/* Remote Videos */}
               {Array.from(remoteStreams.entries()).map(([id, stream]) => (
                 <RemoteVideo key={id} stream={stream} name={nameOf(id)} />
               ))}
             </div>
           )}
 
-          {/* Compact controls while minimized */}
           {!isExpanded && (
             <div className="absolute inset-x-0 bottom-0 flex items-center justify-center gap-2 bg-gradient-to-t from-black/80 to-transparent p-2">
               <button
@@ -800,7 +794,6 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
           )}
         </div>
 
-      {/* Right Sidebar (Participants / Invites) */}
       {isExpanded && activeTab === 'participants' && (
         <div className="w-full md:w-[360px] bg-white rounded-xl overflow-hidden flex flex-col z-30 shadow-lg absolute inset-0 md:relative">
           <div className="p-4 border-b border-gray-200/80 flex items-center justify-between bg-white">
@@ -884,7 +877,6 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
         </div>
       )}
 
-      {/* In-Call Chat Sidebar */}
       {isExpanded && activeTab === 'chat' && (
         <div className="w-full md:w-[360px] bg-white rounded-xl overflow-hidden flex flex-col z-30 shadow-lg absolute inset-0 md:relative">
           <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-white">
@@ -991,7 +983,6 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
         </div>
       )}
 
-      {/* Effects Sidebar */}
       {isExpanded && activeTab === 'effects' && (
         <div className="w-full md:w-[360px] bg-white rounded-xl overflow-hidden flex flex-col z-30 shadow-lg absolute inset-0 md:relative">
           <div className="p-4 border-b border-gray-200/80 flex items-center justify-between bg-white">
@@ -1040,16 +1031,13 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
       )}
       </div>
 
-      {/* Full-width Bottom Control Bar */}
       {isExpanded && (
         <div className="min-h-[88px] flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3 bg-[#202124] shrink-0">
 
-          {/* Left: Time and Name */}
           <div className="hidden md:flex items-center text-white/90 font-medium text-base truncate w-1/4 min-w-0">
             {currentTime} <span className="mx-2 px-2 text-white/30">|</span> <span className="truncate">{callTitle}</span>
           </div>
 
-          {/* Center: Controls */}
           <div className="flex items-center gap-3 justify-center flex-1">
             <button
               onClick={toggleMute}
@@ -1113,7 +1101,6 @@ export default function VideoCall({ socket, channelId, channelName, currentUser,
             )}
           </div>
 
-          {/* Right: Participants, chat, effects */}
           <div className="flex items-center gap-2 justify-end md:w-1/4">
             <button
               onClick={() => setActiveTab(activeTab === 'participants' ? 'video' : 'participants')}

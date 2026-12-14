@@ -162,15 +162,12 @@ function ResetPasswordAttempt({
         }
       `}</style>
 
-      {/* Main Wide Card - Matching Mockup */}
       <div className="w-full max-w-[1120px] bg-white rounded-3xl sm:rounded-[36px] card-elevation-shadow border border-slate-100 p-8 sm:p-12 lg:p-14 relative z-10 transition-all duration-300">
         
         <div className="grid grid-cols-1 lg:grid-cols-12 items-center gap-8 lg:gap-8">
           
-          {/* LEFT COLUMN: Logo, Headline, and Subtitle */}
           <div className="lg:col-span-4 flex flex-col justify-between self-stretch">
             <div>
-              {/* Brand Logo */}
               <div className="mb-10 sm:mb-14">
                 <Link href="/" className="inline-flex items-center gap-2.5 group">
                   <Image
@@ -184,22 +181,18 @@ function ResetPasswordAttempt({
                 </Link>
               </div>
 
-              {/* Header Title */}
               <h1 className="text-3xl sm:text-[38px] font-extrabold text-slate-900 tracking-tight leading-[1.15]">
                 Create new<br />password
               </h1>
               
-              {/* Subtitle */}
               <p className="mt-3 text-sm text-slate-500 font-normal leading-relaxed max-w-[270px]">
                 Secure your account with a strong password.
               </p>
             </div>
 
-            {/* Empty space for bottom alignment on desktop */}
             <div className="hidden lg:block"></div>
           </div>
 
-          {/* CENTER COLUMN: 3D Shield Illustration */}
           <div className="hidden lg:col-span-4 lg:flex items-center justify-center py-2 sm:py-4">
             <div className="relative w-full max-w-[280px] sm:max-w-[340px] aspect-square flex items-center justify-center animate-float-hero">
               <Image
@@ -213,7 +206,6 @@ function ResetPasswordAttempt({
             </div>
           </div>
 
-          {/* RIGHT COLUMN: Interactive Password Form */}
           <div className="lg:col-span-4 flex flex-col justify-center">
             <div className="w-full max-w-[370px] mx-auto lg:ml-auto lg:mr-0">
 
@@ -272,7 +264,6 @@ function ResetPasswordAttempt({
               ) : (
                 <form onSubmit={handleSubmit} className="space-y-4">
                   
-                  {/* Error Notification */}
                   {error && (
                     <div role="alert" id="reset-error" className="p-3 rounded-xl bg-red-50 border border-red-200/80 text-red-600 text-xs font-medium flex items-center gap-2 shadow-sm">
                       <AlertCircle className="w-4 h-4 shrink-0" />
@@ -280,7 +271,6 @@ function ResetPasswordAttempt({
                     </div>
                   )}
 
-                  {/* New Password */}
                   <div className="space-y-1.5">
                     <label htmlFor="new-password" className="block text-xs font-semibold text-slate-800">
                       New password
@@ -336,7 +326,6 @@ function ResetPasswordAttempt({
                       </p>
                     )}
 
-                    {/* Password strength — same meter as registration */}
                     {password && (
                       <div className="space-y-1.5 pt-1">
                         <div className="flex items-center justify-between text-[11px]">
@@ -375,7 +364,6 @@ function ResetPasswordAttempt({
                     )}
                   </div>
 
-                  {/* Confirm New Password */}
                   <div className="space-y-1.5 pt-0.5">
                     <label htmlFor="confirm-password" className="block text-xs font-semibold text-slate-800">
                       Confirm new password
@@ -440,7 +428,6 @@ function ResetPasswordAttempt({
                     {isLoading ? "Resetting password…" : ""}
                   </p>
 
-                  {/* Submit Button Matching Mockup */}
                   <button
                     type="submit"
                     disabled={isLoading}
@@ -452,7 +439,6 @@ function ResetPasswordAttempt({
                     )}
                   </button>
 
-                  {/* Back to sign in link Centered Below Button */}
                   <div className="pt-2 text-center space-y-2">
                     <Link
                       href={loginHref}

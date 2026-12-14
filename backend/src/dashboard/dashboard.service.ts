@@ -383,8 +383,11 @@ export class DashboardService {
     weekStart: Date,
     prevWeekStart: Date,
     workspaceWide: boolean,
+    section: 'stats' | 'progress' | 'task-trend' | 'all' = 'all',
   ) {
     const t = schema.tasks;
+    const includeStats = section === 'all' || section === 'stats';
+    const includeTrend = section === 'all' || section === 'task-trend';
     const filters = taskFilters(todayKey);
     const iso = (date: Date) => sql`${date.toISOString()}::timestamptz`;
     const occurrences = (condition: ReturnType<typeof sql>) =>
@@ -406,19 +409,25 @@ export class DashboardService {
       .select({
         status: t.status,
         total: count(),
-        dueToday: occurrences(filters.today),
-        overdue: occurrences(filters.overdue),
-        oldestOverdueDays: sql<number>`coalesce(round(extract(epoch from (
+        dueToday: includeStats ? occurrences(filters.today) : sql<number>`0`,
+        overdue: includeStats ? occurrences(filters.overdue) : sql<number>`0`,
+        oldestOverdueDays: includeStats
+          ? sql<number>`coalesce(round(extract(epoch from (
           (${todayKey}::date::timestamp at time zone 'UTC') -
           min(${t.dueDate}) filter (where ${dueDay} < ${todayKey}::date)
-        )) / 86400)::int, 0)`,
-        doneThisWeek: occurrences(sql`${t.completedAt} >= ${iso(weekStart)}`),
-        donePrevWeek: occurrences(
-          sql`${t.completedAt} >= ${iso(prevWeekStart)} and ${t.completedAt} < ${iso(weekStart)}`,
-        ),
-        completedDaily: daily(t.completedAt),
-        inProgressDaily: daily(t.updatedAt),
-        todoDaily: daily(t.createdAt),
+        )) / 86400)::int, 0)`
+          : sql<number>`0`,
+        doneThisWeek: includeStats
+          ? occurrences(sql`${t.completedAt} >= ${iso(weekStart)}`)
+          : sql<number>`0`,
+        donePrevWeek: includeStats
+          ? occurrences(
+              sql`${t.completedAt} >= ${iso(prevWeekStart)} and ${t.completedAt} < ${iso(weekStart)}`,
+            )
+          : sql<number>`0`,
+        completedDaily: includeTrend ? daily(t.completedAt) : sql<null>`null`,
+        inProgressDaily: includeTrend ? daily(t.updatedAt) : sql<null>`null`,
+        todoDaily: includeTrend ? daily(t.createdAt) : sql<null>`null`,
       })
       .from(t)
       .where(taskScope(workspaceId, userId, workspaceWide))
@@ -427,7 +436,6 @@ export class DashboardService {
     const metrics = {
       dueToday: 0,
       overdue: 0,
-      open: 0,
       oldestOverdueDays: 0,
       done: 0,
       inProgress: 0,
@@ -439,8 +447,8 @@ export class DashboardService {
       inProgressDaily: Array.from({ length: 7 }, () => 0),
       todoDaily: Array.from({ length: 7 }, () => 0),
     };
-    const addDaily = (totals: number[], dailyCounts: number[]) =>
-      dailyCounts.forEach((value, index) => {
+    const addDaily = (totals: number[], dailyCounts: number[] | null) =>
+      dailyCounts?.forEach((value, index) => {
         totals[index] += value;
       });
     for (const row of rows) {
@@ -452,7 +460,6 @@ export class DashboardService {
         addDaily(metrics.completedDaily, row.completedDaily);
         continue;
       }
-      metrics.open += row.total;
       metrics.dueToday += row.dueToday;
       metrics.overdue += row.overdue;
       metrics.oldestOverdueDays = Math.max(
@@ -469,6 +476,297 @@ export class DashboardService {
       }
     }
     return metrics;
+  }
+
+  private formatTaskSummary(
+    metrics: Awaited<ReturnType<DashboardService['getTaskMetrics']>>,
+    clock: LocalClock,
+    weekStart: Date,
+  ) {
+    const stats = [
+      {
+        filter: 'today',
+        label: 'Tasks Due Today',
+        value: String(metrics.dueToday),
+        delta:
+          metrics.overdue > 0
+            ? `${metrics.overdue} overdue`
+            : 'Nothing overdue',
+        up: metrics.overdue === 0,
+      },
+      {
+        filter: 'inProgress',
+        label: 'In Progress',
+        value: String(metrics.inProgress),
+        delta: `${metrics.inReview} in review`,
+        up: true,
+      },
+      {
+        filter: 'completed',
+        label: 'Completed',
+        value: String(metrics.done),
+        delta: `${metrics.doneThisWeek} this week (${metrics.donePrevWeek} last week)`,
+        up: metrics.doneThisWeek >= metrics.donePrevWeek,
+      },
+      {
+        filter: 'overdue',
+        label: 'Overdue',
+        value: String(metrics.overdue),
+        delta:
+          metrics.overdue > 0
+            ? `oldest is ${metrics.oldestOverdueDays} day(s) late`
+            : 'All on track',
+        up: metrics.overdue === 0,
+      },
+    ];
+
+    const notStarted = metrics.todo;
+    const total = metrics.done + metrics.inProgress + notStarted;
+    const projectProgress =
+      total > 0
+        ? [
+            {
+              name: 'Completed',
+              value: Math.round((metrics.done / total) * 100),
+              color: '#22C55E',
+            },
+            {
+              name: 'In Progress',
+              value: Math.round((metrics.inProgress / total) * 100),
+              color: '#F59E0B',
+            },
+            {
+              name: 'Not Started',
+              value: Math.round((notStarted / total) * 100),
+              color: '#3B82F6',
+            },
+          ]
+        : [];
+
+    const tasksOverview = metrics.completedDaily.map((completed, index) => ({
+      day: clock.weekday(new Date(weekStart.getTime() + index * DAY_MS)),
+      completed,
+      inProgress: metrics.inProgressDaily[index],
+      todo: metrics.todoDaily[index],
+    }));
+    return { stats, projectProgress, tasksOverview, taskCount: total };
+  }
+
+  async getSection(
+    userId: number,
+    access: WorkspaceAccess,
+    section: string,
+    offset: number,
+    scope?: string,
+  ) {
+    const clock = clockFor(offset);
+    const now = new Date();
+    switch (section) {
+      case 'stats':
+      case 'progress':
+      case 'task-trend': {
+        const workspaceWide = this.isWorkspaceScope(access, scope);
+        const weekStart = new Date(
+          clock.startOfDay(now).getTime() - 6 * DAY_MS,
+        );
+        const metrics = await this.getTaskMetrics(
+          access.id,
+          userId,
+          clock.dateKey(now),
+          weekStart,
+          new Date(weekStart.getTime() - 7 * DAY_MS),
+          workspaceWide,
+          section,
+        );
+        const summary = this.formatTaskSummary(metrics, clock, weekStart);
+        if (section === 'progress') return summary.projectProgress;
+        if (section === 'task-trend') return summary.tasksOverview;
+        return { stats: summary.stats, taskCount: summary.taskCount };
+      }
+      case 'workload':
+        return this.getTeamWorkload(userId, access);
+      case 'activity': {
+        const recent = await this.getRecentActivity(userId, access, now);
+        return recent.map((activity) => ({ ...activity, detail: '' }));
+      }
+      case 'files':
+        return this.getRecentFiles(access.id, clock);
+      default:
+        throw new BadRequestException('Invalid dashboard section');
+    }
+  }
+
+  private async getTeamWorkload(userId: number, access: WorkspaceAccess) {
+    const db = this.dbService.db;
+    const workspaceId = access.id;
+    const canReadAll = hasPermission(access, 'tasks:read_all');
+    const [members, workloadCounts] = await Promise.all([
+      db
+        .select({
+          id: schema.users.id,
+          name: schema.users.name,
+          avatar: schema.users.avatar,
+          roleName: schema.workspaceRoles.name,
+        })
+        .from(schema.workspaceMembers)
+        .innerJoin(
+          schema.users,
+          eq(schema.workspaceMembers.userId, schema.users.id),
+        )
+        .leftJoin(
+          schema.workspaceRoles,
+          eq(schema.workspaceMembers.roleId, schema.workspaceRoles.id),
+        )
+        .where(
+          and(
+            eq(schema.workspaceMembers.workspaceId, workspaceId),
+            eq(schema.workspaceMembers.status, 'active'),
+            canReadAll ? undefined : eq(schema.workspaceMembers.userId, userId),
+          ),
+        ),
+      db
+        .select({
+          assigneeId: schema.tasks.assigneeId,
+          status: schema.tasks.status,
+          total: count(),
+        })
+        .from(schema.tasks)
+        .where(
+          and(
+            eq(schema.tasks.workspaceId, workspaceId),
+            canReadAll
+              ? isNotNull(schema.tasks.assigneeId)
+              : eq(schema.tasks.assigneeId, userId),
+          ),
+        )
+        .groupBy(schema.tasks.assigneeId, schema.tasks.status),
+    ]);
+    const openByAssignee = new Map<number, number>();
+    for (const { assigneeId, status, total } of workloadCounts) {
+      if (assigneeId !== null && !isDoneStatus(status)) {
+        openByAssignee.set(
+          assigneeId,
+          (openByAssignee.get(assigneeId) ?? 0) + total,
+        );
+      }
+    }
+    const openCounts = members.map((member) => ({
+      member,
+      openTasks: openByAssignee.get(member.id) ?? 0,
+    }));
+    const busiest = openCounts.reduce(
+      (max, { openTasks }) => Math.max(max, openTasks),
+      0,
+    );
+    return openCounts
+      .map(({ member: m, openTasks }) => ({
+        id: m.id,
+        key: nameKey(m.name),
+        name: m.name,
+        avatar: m.avatar,
+        roleName: m.roleName ?? null,
+        openTasks,
+        pct: busiest > 0 ? Math.round((openTasks / busiest) * 100) : 0,
+      }))
+      .sort(
+        (a, b) => b.openTasks - a.openTasks || a.name.localeCompare(b.name),
+      );
+  }
+
+  private async getRecentActivity(
+    userId: number,
+    access: WorkspaceAccess,
+    now: Date,
+  ) {
+    const db = this.dbService.db;
+    const workspaceId = access.id;
+    const canReadAll = hasPermission(access, 'tasks:read_all');
+    const activities = await db
+      .select({
+        id: schema.taskActivities.id,
+        taskId: schema.tasks.id,
+        action: schema.taskActivities.action,
+        details: schema.taskActivities.details,
+        createdAt: schema.taskActivities.createdAt,
+        userId: schema.taskActivities.userId,
+        userName: schema.users.name,
+        taskTitle: schema.tasks.title,
+      })
+      .from(schema.taskActivities)
+      .innerJoin(
+        schema.tasks,
+        eq(schema.taskActivities.taskId, schema.tasks.id),
+      )
+      .leftJoin(schema.users, eq(schema.taskActivities.userId, schema.users.id))
+      .where(
+        and(
+          eq(schema.tasks.workspaceId, workspaceId),
+          canReadAll ? undefined : eq(schema.tasks.assigneeId, userId),
+        ),
+      )
+      .orderBy(desc(schema.taskActivities.createdAt))
+      .limit(5);
+
+    const describe = (a: (typeof activities)[number]) => {
+      const details = (a.details ?? {}) as Record<string, unknown>;
+      switch (a.action) {
+        case 'created':
+          return `created task "${a.taskTitle}"`;
+        case 'status_changed':
+        case 'moved_list':
+          return isDoneStatus(details.to ?? details.status)
+            ? `completed task "${a.taskTitle}"`
+            : `moved "${a.taskTitle}"${typeof details.targetListTitle === 'string' ? ` to ${details.targetListTitle}` : ''}`;
+        case 'assigned':
+          return `reassigned "${a.taskTitle}"`;
+        case 'commented':
+          return `commented on "${a.taskTitle}"`;
+        default:
+          return `updated "${a.taskTitle}"`;
+      }
+    };
+    const recentActivity = activities.map((a) => ({
+      id: a.id,
+      taskId: a.taskId,
+      key: nameKey(a.userName),
+      name: a.userId === userId ? 'You' : a.userName || 'Someone',
+      action: describe(a),
+      time: relativeTime(a.createdAt, now),
+      createdAt: a.createdAt.toISOString(),
+    }));
+    return recentActivity;
+  }
+
+  private async getRecentFiles(workspaceId: number, clock: LocalClock) {
+    const db = this.dbService.db;
+    const files = await db
+      .select({
+        id: schema.files.id,
+        name: schema.files.name,
+        createdAt: schema.files.createdAt,
+      })
+      .from(schema.files)
+      .where(
+        and(
+          eq(schema.files.workspaceId, workspaceId),
+          isNull(schema.files.channelId),
+        ),
+      )
+      .orderBy(desc(schema.files.createdAt))
+      .limit(5);
+    return files.map((f) => {
+      const lower = f.name.toLowerCase();
+      return {
+        id: f.id,
+        name: f.name,
+        updated: clock.shortDate(f.createdAt),
+        icon: lower.endsWith('.pdf')
+          ? 'pdf'
+          : lower.endsWith('.fig')
+            ? 'figma'
+            : 'doc',
+      };
+    });
   }
 
   private visibleMeetings(userId: number, access: WorkspaceAccess) {
@@ -490,18 +788,21 @@ export class DashboardService {
     );
   }
 
-  async getCalendarDay(
+  async getCalendarEvents(
     userId: number,
     access: WorkspaceAccess,
-    day: string,
+    day: string | undefined,
     offset: number,
     endOffset: number,
     cursor?: string,
+    taskView?: string,
   ) {
+    const upcoming = day === undefined;
     if (
-      typeof day !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
-      day.startsWith('0000') ||
+      (!upcoming &&
+        (typeof day !== 'string' ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(day) ||
+          day.startsWith('0000'))) ||
       !Number.isInteger(offset) ||
       Math.abs(offset) > 840 ||
       !Number.isInteger(endOffset) ||
@@ -510,32 +811,41 @@ export class DashboardService {
     ) {
       throw new BadRequestException('Invalid calendar date or offset');
     }
-    const utcStart = new Date(`${day}T00:00:00.000Z`);
-    if (Number.isNaN(utcStart.getTime()) || dueDateKey(utcStart) !== day) {
+    const clock = new LocalClock(offset);
+    const now = new Date();
+    const date = day ?? clock.dateKey(now);
+    const utcStart = new Date(`${date}T00:00:00.000Z`);
+    if (Number.isNaN(utcStart.getTime()) || dueDateKey(utcStart) !== date) {
       throw new BadRequestException('Invalid calendar date');
     }
     const localStart = new Date(utcStart.getTime() - offset * 60_000);
-    const end = (start: Date) =>
-      new Date(start.getTime() + DAY_MS).toISOString();
+    const utcEnd = new Date(utcStart.getTime() + DAY_MS);
     const localEnd = new Date(utcStart.getTime() + DAY_MS - endOffset * 60_000);
-    const scope = [access.id, userId, day, offset, endOffset];
+    const scope = [
+      access.id,
+      userId,
+      day,
+      offset,
+      endOffset,
+      ...(taskView === undefined ? [] : [taskView]),
+    ];
     let position = sql``;
     if (cursor !== undefined) {
       try {
-        if (typeof cursor !== 'string' || cursor.length > 512)
+        if (upcoming || typeof cursor !== 'string' || cursor.length > 512)
           throw new Error('Bad cursor');
         const decoded: unknown = JSON.parse(
           Buffer.from(cursor, 'base64url').toString('utf8'),
         );
         if (
           !Array.isArray(decoded) ||
-          decoded.length !== 8 ||
+          decoded.length !== scope.length + 3 ||
           !scope.every((value, index) => decoded[index] === value)
         )
           throw new Error('Bad scope');
-        const kind: unknown = decoded[5];
-        const start: unknown = decoded[6];
-        const id: unknown = decoded[7];
+        const kind: unknown = decoded[scope.length];
+        const start: unknown = decoded[scope.length + 1];
+        const id: unknown = decoded[scope.length + 2];
         if (
           (kind !== 0 && kind !== 1) ||
           typeof start !== 'string' ||
@@ -557,13 +867,23 @@ export class DashboardService {
       }
     }
     const { meetings, tasks } = schema;
-    const taskScope = and(
-      eq(tasks.workspaceId, access.id),
-      hasPermission(access, 'tasks:read_all')
-        ? undefined
-        : eq(tasks.assigneeId, userId),
-    );
-    const limit = 20;
+    const workspaceWide =
+      taskView === undefined
+        ? hasPermission(access, 'tasks:read_all')
+        : this.isWorkspaceScope(access, taskView);
+    const limit = upcoming ? 6 : 20;
+    const meetingWindow = upcoming
+      ? sql`and ${meetings.endTime} >= ${now.toISOString()}::timestamptz
+            order by ${meetings.startTime}, ${meetings.id} limit ${limit}`
+      : sql`and ${meetings.startTime} >= ${localStart.toISOString()}::timestamptz
+            and ${meetings.startTime} < ${localEnd.toISOString()}::timestamptz`;
+    const deadlineWindow = upcoming
+      ? sql`and ${roadmapStatus} <> 'done' order by ${tasks.dueDate}, ${tasks.id} limit ${limit}`
+      : sql`and ${tasks.dueDate} < ${utcEnd.toISOString()}::timestamptz`;
+    const order = upcoming
+      ? sql`case when kind = 1 then date_trunc('day', starts_at, 'UTC') + interval '1 day'
+          - (${offset} * interval '1 minute') else starts_at end, kind, id`
+      : sql`kind, starts_at, id`;
     const { rows } = await this.dbService.db.execute<{
       kind: number;
       id: number;
@@ -574,25 +894,27 @@ export class DashboardService {
     }>(sql`
       select kind, id, title, starts_at::text as starts_at, ends_at::text as ends_at,
         to_char(starts_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as position from (
-        select 0 as kind, ${meetings.id} as id, ${meetings.title} as title,
+        (select 0 as kind, ${meetings.id} as id, ${meetings.title} as title,
           ${meetings.startTime} as starts_at, ${meetings.endTime} as ends_at
-        from ${meetings} where ${this.visibleMeetings(userId, access)}
-          and ${meetings.startTime} >= ${localStart.toISOString()}::timestamptz
-          and ${meetings.startTime} < ${localEnd.toISOString()}::timestamptz
+        from ${meetings} where ${this.visibleMeetings(userId, access)} ${meetingWindow})
         union all
-        select 1 as kind, ${tasks.id} as id, ${tasks.title} as title,
+        (select 1 as kind, ${tasks.id} as id, ${tasks.title} as title,
           ${tasks.dueDate} as starts_at, ${tasks.dueDate} as ends_at
-        from ${tasks} where ${taskScope}
+        from ${tasks} where ${taskScope(access.id, userId, workspaceWide)}
           and ${tasks.dueDate} >= ${utcStart.toISOString()}::timestamptz
-          and ${tasks.dueDate} < ${end(utcStart)}::timestamptz
+          ${deadlineWindow})
       ) as events ${position}
-      order by events.kind, events.starts_at, events.id limit ${limit + 1}
+      order by ${order} limit ${limit + 1}
     `);
-    const clock = new LocalClock(offset);
     const last = rows[limit - 1];
     return {
       events: rows.slice(0, limit).map((item) => ({
         id: `${item.kind}:${item.id}`,
+        entityId: item.id,
+        kind: item.kind ? 'task' : 'meeting',
+        day: item.kind
+          ? dueDateKey(new Date(item.starts_at))
+          : clock.dateKey(new Date(item.starts_at)),
         title: item.kind ? `Due: ${item.title}` : item.title,
         time: item.kind
           ? 'Deadline'
@@ -606,7 +928,7 @@ export class DashboardService {
           : {}),
       })),
       nextCursor:
-        rows.length > limit
+        !upcoming && rows.length > limit
           ? Buffer.from(
               JSON.stringify([...scope, last.kind, last.position, last.id]),
             ).toString('base64url')
@@ -713,71 +1035,44 @@ export class DashboardService {
       0,
     );
 
-    const dueTodayTotal = metrics?.dueToday ?? dueToday.length;
-    const overdueTotal = metrics?.overdue ?? overdue.length;
-    const inProgressTotal = metrics?.inProgress ?? inProgress.length;
-    const reviewTotal = metrics?.inReview ?? inReview.length;
-    const doneTotal = metrics?.done ?? done.length;
-
-    const stats = [
-      {
-        filter: 'today',
-        label: 'Tasks Due Today',
-        value: String(dueTodayTotal),
-        delta: overdueTotal > 0 ? `${overdueTotal} overdue` : 'Nothing overdue',
-        up: overdueTotal === 0,
-      },
-      {
-        filter: 'inProgress',
-        label: 'In Progress',
-        value: String(inProgressTotal),
-        delta: `${reviewTotal} in review`,
-        up: true,
-      },
-      {
-        filter: 'completed',
-        label: 'Completed',
-        value: String(doneTotal),
-        delta: `${metrics?.doneThisWeek ?? doneThisWeek} this week (${metrics?.donePrevWeek ?? donePrevWeek} last week)`,
-        up:
-          (metrics?.doneThisWeek ?? doneThisWeek) >=
-          (metrics?.donePrevWeek ?? donePrevWeek),
-      },
-      {
-        filter: 'overdue',
-        label: 'Overdue',
-        value: String(overdueTotal),
-        delta:
-          overdueTotal > 0
-            ? `oldest is ${metrics?.oldestOverdueDays ?? oldestOverdueDays} day(s) late`
-            : 'All on track',
-        up: overdueTotal === 0,
-      },
-    ];
-
-    const notStarted =
-      metrics?.todo ?? myTasks.filter((t) => status(t) === 'todo').length;
-    const total = doneTotal + inProgressTotal + notStarted;
-    const projectProgress =
-      total > 0
-        ? [
-            {
-              name: 'Completed',
-              value: Math.round((doneTotal / total) * 100),
-              color: '#22C55E',
-            },
-            {
-              name: 'In Progress',
-              value: Math.round((inProgressTotal / total) * 100),
-              color: '#F59E0B',
-            },
-            {
-              name: 'Not Started',
-              value: Math.round((notStarted / total) * 100),
-              color: '#3B82F6',
-            },
-          ]
-        : [];
+    const taskSummary = metrics ?? {
+      dueToday: dueToday.length,
+      overdue: overdue.length,
+      inProgress: inProgress.length,
+      inReview: inReview.length,
+      done: done.length,
+      todo: myTasks.filter((task) => status(task) === 'todo').length,
+      doneThisWeek,
+      donePrevWeek,
+      oldestOverdueDays,
+      completedDaily: [],
+      inProgressDaily: [],
+      todoDaily: [],
+    };
+    if (!metrics) {
+      for (let index = 0; index < 7; index++) {
+        const start = new Date(weekStart.getTime() + index * DAY_MS);
+        const end = new Date(start.getTime() + DAY_MS);
+        const within = (date: Date | null) =>
+          date && date >= start && date < end;
+        taskSummary.completedDaily.push(
+          done.filter((task) => within(task.completedAt)).length,
+        );
+        taskSummary.inProgressDaily.push(
+          inProgress.filter((task) => within(task.updatedAt)).length,
+        );
+        taskSummary.todoDaily.push(
+          myTasks.filter(
+            (task) => status(task) === 'todo' && within(task.createdAt),
+          ).length,
+        );
+      }
+    }
+    const { stats, projectProgress, tasksOverview } = this.formatTaskSummary(
+      taskSummary,
+      clock,
+      weekStart,
+    );
 
     const roadmap =
       roadmapPages ??
@@ -794,54 +1089,6 @@ export class DashboardService {
         };
       });
 
-    // Last seven days, oldest first: tasks completed, still in progress, or created that day.
-    const tasksOverview = Array.from({ length: 7 }, (_, i) => {
-      const dayStart = new Date(weekStart.getTime() + i * DAY_MS);
-      const dayEnd = new Date(dayStart.getTime() + DAY_MS);
-      const within = (d: Date | null) =>
-        Boolean(d && d >= dayStart && d < dayEnd);
-      return {
-        day: clock.weekday(dayStart),
-        completed:
-          metrics?.completedDaily[i] ??
-          done.filter((t) => within(t.completedAt)).length,
-        inProgress:
-          metrics?.inProgressDaily[i] ??
-          inProgress.filter((t) => within(t.updatedAt)).length,
-        todo:
-          metrics?.todoDaily[i] ??
-          myTasks.filter((t) => status(t) === 'todo' && within(t.createdAt))
-            .length,
-      };
-    });
-
-    // --- Team ---
-    const members = await db
-      .select({
-        id: schema.users.id,
-        name: schema.users.name,
-        avatar: schema.users.avatar,
-        roleName: schema.workspaceRoles.name,
-      })
-      .from(schema.workspaceMembers)
-      .innerJoin(
-        schema.users,
-        eq(schema.workspaceMembers.userId, schema.users.id),
-      )
-      .leftJoin(
-        schema.workspaceRoles,
-        eq(schema.workspaceMembers.roleId, schema.workspaceRoles.id),
-      )
-      .where(
-        and(
-          eq(schema.workspaceMembers.workspaceId, workspaceId),
-          eq(schema.workspaceMembers.status, 'active'),
-          canReadAll ? undefined : eq(schema.workspaceMembers.userId, userId),
-        ),
-      );
-
-    // Calendar detail needs only dated tasks. Workload needs counts by raw
-    // status so historical spellings still follow the shared status rules.
     const calendarRows: Promise<{ title: string; dueDate: Date | null }[]> =
       separateCalendar
         ? Promise.resolve([])
@@ -860,115 +1107,18 @@ export class DashboardService {
                 ),
               )
           : Promise.resolve(myTasks);
-    const [calendarTasks, workloadCounts] = await Promise.all([
-      calendarRows,
-      canReadAll
-        ? db
-            .select({
-              assigneeId: schema.tasks.assigneeId,
-              status: schema.tasks.status,
-              total: count(),
-            })
-            .from(schema.tasks)
-            .where(
-              and(
-                eq(schema.tasks.workspaceId, workspaceId),
-                isNotNull(schema.tasks.assigneeId),
-              ),
-            )
-            .groupBy(schema.tasks.assigneeId, schema.tasks.status)
-        : [],
-    ]);
-
-    const openByAssignee = new Map<number, number>();
-    if (!canReadAll) openByAssignee.set(userId, metrics?.open ?? open.length);
-    for (const { assigneeId, status, total } of workloadCounts) {
-      if (assigneeId !== null && !isDoneStatus(status)) {
-        openByAssignee.set(
-          assigneeId,
-          (openByAssignee.get(assigneeId) ?? 0) + total,
-        );
-      }
-    }
-    const openCounts = members.map((member) => ({
-      member,
-      openTasks: openByAssignee.get(member.id) ?? 0,
+    const [calendarTasks, teamWorkload, recentActivity, recentFiles] =
+      await Promise.all([
+        calendarRows,
+        this.getTeamWorkload(userId, access),
+        this.getRecentActivity(userId, access, now),
+        this.getRecentFiles(workspaceId, clock),
+      ]);
+    const activityFeed = recentActivity.map((activity) => ({
+      ...activity,
+      detail: '',
     }));
-    const busiest = openCounts.reduce(
-      (max, { openTasks }) => Math.max(max, openTasks),
-      0,
-    );
-    const teamWorkload = openCounts
-      .map(({ member: m, openTasks }) => ({
-        id: m.id,
-        key: nameKey(m.name),
-        name: m.name,
-        avatar: m.avatar,
-        roleName: m.roleName ?? null,
-        openTasks,
-        pct: busiest > 0 ? Math.round((openTasks / busiest) * 100) : 0,
-      }))
-      .sort(
-        (a, b) => b.openTasks - a.openTasks || a.name.localeCompare(b.name),
-      );
 
-    // --- Activity (real task events) ---
-    const activities = await db
-      .select({
-        id: schema.taskActivities.id,
-        taskId: schema.tasks.id,
-        action: schema.taskActivities.action,
-        details: schema.taskActivities.details,
-        createdAt: schema.taskActivities.createdAt,
-        userId: schema.taskActivities.userId,
-        userName: schema.users.name,
-        taskTitle: schema.tasks.title,
-      })
-      .from(schema.taskActivities)
-      .innerJoin(
-        schema.tasks,
-        eq(schema.taskActivities.taskId, schema.tasks.id),
-      )
-      .leftJoin(schema.users, eq(schema.taskActivities.userId, schema.users.id))
-      .where(
-        and(
-          eq(schema.tasks.workspaceId, workspaceId),
-          canReadAll ? undefined : eq(schema.tasks.assigneeId, userId),
-        ),
-      )
-      .orderBy(desc(schema.taskActivities.createdAt))
-      .limit(5);
-
-    const describe = (a: (typeof activities)[number]) => {
-      const details = (a.details ?? {}) as Record<string, unknown>;
-      switch (a.action) {
-        case 'created':
-          return `created task "${a.taskTitle}"`;
-        case 'status_changed':
-        case 'moved_list':
-          return isDoneStatus(details.to ?? details.status)
-            ? `completed task "${a.taskTitle}"`
-            : `moved "${a.taskTitle}"${typeof details.targetListTitle === 'string' ? ` to ${details.targetListTitle}` : ''}`;
-        case 'assigned':
-          return `reassigned "${a.taskTitle}"`;
-        case 'commented':
-          return `commented on "${a.taskTitle}"`;
-        default:
-          return `updated "${a.taskTitle}"`;
-      }
-    };
-    const recentActivity = activities.map((a) => ({
-      id: a.id,
-      taskId: a.taskId,
-      key: nameKey(a.userName),
-      name: a.userId === userId ? 'You' : a.userName || 'Someone',
-      action: describe(a),
-      time: relativeTime(a.createdAt, now),
-      createdAt: a.createdAt.toISOString(),
-    }));
-    const activityFeed = recentActivity.map((a) => ({ ...a, detail: '' }));
-
-    // --- Calendar & upcoming ---
     const visibleMeetings = db
       .select({
         id: schema.meetings.id,
@@ -1073,37 +1223,6 @@ export class DashboardService {
       icon: e.kind === 'meeting' ? 'video' : 'deadline',
     }));
 
-    // --- Files (workspace files, not chat attachments) ---
-    const files = await db
-      .select({
-        id: schema.files.id,
-        name: schema.files.name,
-        createdAt: schema.files.createdAt,
-      })
-      .from(schema.files)
-      .where(
-        and(
-          eq(schema.files.workspaceId, workspaceId),
-          isNull(schema.files.channelId),
-        ),
-      )
-      .orderBy(desc(schema.files.createdAt))
-      .limit(5);
-    const recentFiles = files.map((f) => {
-      const lower = f.name.toLowerCase();
-      return {
-        id: f.id,
-        name: f.name,
-        updated: clock.shortDate(f.createdAt),
-        icon: lower.endsWith('.pdf')
-          ? 'pdf'
-          : lower.endsWith('.fig')
-            ? 'figma'
-            : 'doc',
-      };
-    });
-
-    // --- Channels the caller can see, and the most recently active one ---
     const channels = pagedRoadmap
       ? []
       : await this.chatService.getChannelsForUser(userId, workspaceId);

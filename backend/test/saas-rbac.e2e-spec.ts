@@ -67,7 +67,7 @@ describe('Multi-tenant isolation (e2e)', () => {
     };
   }
 
-  // Workspaces no longer seed built-in roles; tests create the roles they need on demand.
+  // Each test workspace provisions the roles it needs.
   const roleFixtures: Record<string, string[]> = {
     Manager: [
       'members:invite', 'members:assign_role', 'projects:create', 'projects:read_all',

@@ -46,10 +46,7 @@ export const DEFAULT_SYSTEM_CONFIG: SystemWorkspaceConfig = {
   ],
 };
 
-/**
- * Platform-wide JSON settings (rows in `settings` with no user). Reads and writes always use
- * the oldest row for a key, so duplicates created by older versions can't hide updates.
- */
+/** Reads and updates the lowest-ID global settings row for each key. */
 @Injectable()
 export class SystemConfigService {
   private readonly logger = new Logger(SystemConfigService.name);

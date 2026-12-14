@@ -60,7 +60,6 @@ export default function NewHireOnboardingTab({ template, onSwitchTab }: NewHireO
   return (
     <div className="flex-1 overflow-y-auto bg-gray-50/50 p-8">
       <div className="max-w-4xl mx-auto space-y-6">
-        {/* Welcome Header */}
         <div className="bg-gradient-to-r from-emerald-600 via-teal-700 to-cyan-800 rounded-2xl p-8 text-white shadow-md relative overflow-hidden">
           <div className="relative z-10">
             <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold uppercase tracking-wider mb-3">
@@ -88,7 +87,6 @@ export default function NewHireOnboardingTab({ template, onSwitchTab }: NewHireO
           </div>
         </div>
 
-        {/* Team Buddies Section */}
         {buddies.length > 0 && (
         <div className="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
           <h3 className="text-base font-extrabold text-gray-900 mb-4 flex items-center gap-2">
@@ -114,7 +112,6 @@ export default function NewHireOnboardingTab({ template, onSwitchTab }: NewHireO
         </div>
         )}
 
-        {/* Milestone Checklists */}
         <div className="space-y-4">
           <h3 className="text-base font-extrabold text-gray-900 flex items-center gap-2">
             <UserCheck size={18} className="text-emerald-600" /> 30-Day Milestone Roadmaps
@@ -153,7 +150,6 @@ export default function NewHireOnboardingTab({ template, onSwitchTab }: NewHireO
           ))}
         </div>
 
-        {/* Quick Resources */}
         {resources.length > 0 && (
           <div className="bg-white rounded-2xl border border-gray-200/80 p-6 shadow-2xs">
             <h3 className="text-base font-extrabold text-gray-900 mb-3 flex items-center gap-2">

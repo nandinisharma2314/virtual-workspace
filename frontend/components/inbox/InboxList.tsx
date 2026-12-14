@@ -46,7 +46,6 @@ export default function InboxList({
     <div className={`${hidden ? "hidden lg:flex" : "flex"} flex-1 min-w-0 border-r border-gray-200/80 bg-white flex-col h-full overflow-hidden`}>
       <div className="h-11 shrink-0 border-b border-gray-200/80 px-4 flex items-center justify-between gap-3 bg-white z-10">
         <div className="flex items-center gap-2.5 min-w-0">
-          {/* The category picker lives in the sidebar on larger screens. */}
           <select
             value={selectedTab}
             onChange={(e) => onSelectTab(e.target.value as InboxTab)}

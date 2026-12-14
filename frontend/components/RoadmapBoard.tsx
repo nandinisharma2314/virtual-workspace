@@ -69,6 +69,7 @@ export default function RoadmapBoard({
 
   const filterButtonId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
+  const columnsViewport = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState("board");
   const [filterQuery, setFilterQuery] = useState("");
   const [isFilterOpen, setIsFilterOpen] = useState(false);
@@ -367,8 +368,8 @@ export default function RoadmapBoard({
         <button type="button" disabled={loading}
           onClick={() => void paging.requestPage(column)}
           aria-label={`Load more cards in ${column.title}`}
-          className="w-full rounded-lg px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 focus-visible:outline-indigo-600 disabled:opacity-50">
-          {loading ? "Loading…" : "Load more"}
+          className="mt-1 min-h-9 w-full rounded-lg border border-indigo-200 bg-white px-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 focus-visible:outline-indigo-600 disabled:opacity-50">
+          {loading ? "Loading cards…" : error ? "Retry page" : `Load more · ${column.tasks.length} of ${column.count}`}
         </button>
       </div>
     );
@@ -384,7 +385,6 @@ export default function RoadmapBoard({
 
   return (
     <div className="w-full h-full flex-1 flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-white p-4 shadow-sm overflow-hidden min-h-0">
-      {/* Top Bar Header */}
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0 mb-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2 sm:gap-3">
           <div className="flex min-w-0 items-center gap-2">
@@ -419,7 +419,6 @@ export default function RoadmapBoard({
         </div>
 
         <div className="flex items-center gap-2">
-          {/* Filter */}
           <div className="relative">
             <button
               onClick={() => setIsFilterOpen(!isFilterOpen)}
@@ -473,7 +472,6 @@ export default function RoadmapBoard({
             )}
           </div>
 
-          {/* Add Column Button */}
           {canEditBoard && (
             <button
               ref={addListTrigger}
@@ -488,7 +486,6 @@ export default function RoadmapBoard({
         </div>
       </div>
 
-      {/* Add Column Popup Form */}
       {isAddingList && (
         <form
           onSubmit={handleAddList}
@@ -528,19 +525,38 @@ export default function RoadmapBoard({
         </form>
       )}
 
-      {/* Main Board View */}
+      {roadmap && tab === "board" && filteredLists.length > 1 && (
+        <div role="group" aria-label="Jump to roadmap column" className="mb-2 flex shrink-0 flex-wrap items-center gap-1.5">
+          <span className="mr-1 text-xs font-semibold text-slate-600">Jump to</span>
+          {filteredLists.map((list) => (
+            <button
+              key={list.id} type="button"
+              onClick={() => {
+                const viewport = columnsViewport.current;
+                const column = viewport?.querySelector<HTMLDivElement>(`[data-roadmap-column="${list.id}"]`);
+                if (viewport && column) viewport.scrollTo({ left: column.offsetLeft });
+                column?.focus({ preventScroll: true });
+              }}
+              className="inline-flex min-h-9 items-center gap-1 rounded-lg border border-slate-200 px-2 text-xs font-semibold text-slate-700 hover:bg-indigo-50 focus-visible:outline-indigo-600"
+            >
+              {list.title} <span className="text-slate-500">{roadmapTotal(list)}</span>
+            </button>
+          ))}
+        </div>
+      )}
       {tab === "board" && (
-        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-hidden flex gap-4 pb-2">
+        <div ref={columnsViewport} className="relative flex-1 min-h-0 overflow-x-auto overflow-y-hidden flex gap-4 pb-2">
           {filteredLists.map((list, listIdx) => (
             <div
               key={list.id || `col-${listIdx}`}
               role="group"
               aria-label={list.title}
+              data-roadmap-column={roadmap ? list.id : undefined}
+              tabIndex={roadmap ? -1 : undefined}
               onDragOver={handleDragOver}
               onDrop={(e) => handleDrop(e, list.id)}
-              className="w-80 shrink-0 bg-gray-50/80 rounded-2xl p-3 border border-gray-100 flex flex-col justify-between min-h-0 max-h-full"
+              className={`${roadmap ? "w-[min(20rem,100%)] focus:outline-2 focus:-outline-offset-2 focus:outline-indigo-600" : "w-80"} shrink-0 bg-gray-50/80 rounded-2xl p-3 border border-gray-100 flex flex-col justify-between min-h-0 max-h-full`}
             >
-              {/* Column Header */}
               <div className="flex items-center justify-between px-1 mb-2.5 shrink-0">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${list.accent || "bg-gray-400"}`} />
@@ -562,7 +578,6 @@ export default function RoadmapBoard({
                 )}
               </div>
 
-              {/* Cards Container */}
               <div className="flex-1 min-h-0 overflow-y-auto space-y-2.5 pr-1">
                 <AnimatePresence mode="popLayout">
                   {list.tasks?.map((task, taskIdx: number) => (
@@ -584,12 +599,10 @@ export default function RoadmapBoard({
                         event.preventDefault();
                         openTask(task.id);
                       }}
-                      className="bg-white rounded-xl p-3 border border-gray-200/80 shadow-2xs hover:shadow-md hover:border-indigo-300 transition-all cursor-pointer group space-y-2.5"
+                      className="bg-white rounded-xl p-3 border border-gray-200/80 shadow-2xs hover:shadow-md hover:border-indigo-300 transition-all cursor-pointer group space-y-2.5 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-600"
                     >
-                      {/* Cover Color Strip */}
                       {task.coverColor && <div className={`h-2 w-full rounded-full ${task.coverColor}`} />}
 
-                      {/* Header tags: Issue Type & Story Points */}
                       <div className="flex items-center justify-between gap-1">
                         <span
                           className={`text-[9px] font-extrabold uppercase px-1.5 py-0.5 rounded ${task.issueType === "bug"
@@ -611,7 +624,6 @@ export default function RoadmapBoard({
                         )}
                       </div>
 
-                      {/* Title */}
                       <p className="text-xs font-bold text-gray-800 leading-snug break-words line-clamp-3 group-hover:text-indigo-600 transition-colors" title={task.title}>
                         {task.title}
                       </p>
@@ -625,7 +637,6 @@ export default function RoadmapBoard({
                         </div>
                       )}
 
-                      {/* Card Footer: Checklists, Comments, Assignee */}
                       <div className="flex items-center justify-between pt-1 border-t border-gray-50 text-[11px] text-gray-400">
                         <div className="flex items-center gap-2.5">
                           {(task.checklistTotal ?? 0) > 0 && (
@@ -657,7 +668,6 @@ export default function RoadmapBoard({
                 </AnimatePresence>
               </div>
 
-              {/* Add Card to Column */}
               {addingTaskColId === list.id ? (
                 <div className="mt-2.5 p-2 bg-white rounded-xl border border-indigo-200 shadow-xs space-y-2 shrink-0">
                   <input
@@ -826,7 +836,6 @@ export default function RoadmapBoard({
         <div className="flex shrink-0 gap-2">{paging.columns?.map(loadMore)}</div>
       )}
 
-      {/* List, Timeline, and Gantt alternative tabs */}
       {tab === "list" && (
         <div className="flex-1 min-h-0 overflow-y-auto bg-gray-50/50 rounded-2xl p-4 space-y-4">
           {filteredLists.map((list, listIdx) => (
@@ -890,7 +899,6 @@ export default function RoadmapBoard({
         </div>
       )}
 
-      {/* Card Detail Modal */}
       <CardDetailModal
         taskId={selectedTaskId}
         isOpen={isCardModalOpen}

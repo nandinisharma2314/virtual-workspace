@@ -193,7 +193,6 @@ export default function ReportsView() {
 
   return (
     <div data-reports-view className="flex w-full h-full min-h-0 flex-col bg-transparent overflow-hidden">
-      {/* Header */}
       <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200/80 bg-white px-4 py-2 sm:px-6 z-10">
         <div className="flex flex-wrap items-center gap-2 sm:gap-4">
           <h1 className="text-[17px] font-black tracking-tight text-gray-900">
@@ -288,7 +287,6 @@ export default function ReportsView() {
         </div>
       </header>
 
-      {/* Main Content */}
       <main className={`flex-1 overflow-y-auto bg-[#FAFBFC] transition-opacity duration-200 ${isLoading ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
         <div className="py-4 px-4 sm:px-6 space-y-4 w-full">
           {isLoading && <p role="status" className="text-sm text-gray-500">Loading reports…</p>}
@@ -299,7 +297,6 @@ export default function ReportsView() {
           {!isLoading && !loadError && activeTab === "overview" && (
             <div className="flex flex-col 2xl:flex-row gap-6">
               <div className="flex-1 space-y-4 min-w-0">
-                {/* KPI Cards */}
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
             <div className="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-xs relative overflow-hidden">
               <div className="absolute top-0 right-0 p-4 opacity-10">
@@ -370,10 +367,8 @@ export default function ReportsView() {
             </div>
           </div>
 
-          {/* Charts Row */}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             
-            {/* Sprint Velocity Line Chart */}
             <div className="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-xs flex flex-col">
               <div className="mb-4 flex items-center justify-between">
                 <div>
@@ -403,7 +398,6 @@ export default function ReportsView() {
               </div>
             </div>
 
-            {/* Team Workload Bar Chart */}
             <div className="rounded-2xl border border-gray-200/80 bg-white p-4 shadow-xs flex flex-col">
               <div className="mb-4 flex items-center justify-between">
                 <div>
@@ -433,7 +427,6 @@ export default function ReportsView() {
 
           </div>
 
-          {/* Project Performance Table */}
           <div className="rounded-2xl border border-gray-200/80 bg-white shadow-xs overflow-hidden">
             <div className="px-5 py-3 border-b border-gray-200/80 flex items-center justify-between">
               <h3 className="text-[14px] font-extrabold text-gray-900 flex items-center gap-2">
@@ -505,7 +498,6 @@ export default function ReportsView() {
           </div>
               </div>
 
-              {/* Right Sidebar Widgets */}
               <div className="w-full 2xl:w-[320px] shrink-0 space-y-4">
                 
                 {/* Summary from this period's numbers */}

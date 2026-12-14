@@ -85,7 +85,6 @@ export default function TierListTab({ template }: TierListTabProps) {
   return (
     <div className="flex-1 overflow-y-auto bg-gray-50/50 p-6">
       <div className="max-w-5xl mx-auto space-y-6">
-        {/* Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-xl font-black text-gray-900 flex items-center gap-2">
@@ -110,7 +109,6 @@ export default function TierListTab({ template }: TierListTabProps) {
           </div>
         </div>
 
-        {/* Add Item Panel */}
         {isAdding && (
           <form onSubmit={handleAddItem} className="p-4 bg-white rounded-xl border border-indigo-200 shadow-sm flex flex-wrap gap-3 items-center animate-in fade-in zoom-in-95">
             <input
@@ -146,7 +144,6 @@ export default function TierListTab({ template }: TierListTabProps) {
           </form>
         )}
 
-        {/* Tier Rows */}
         <div className="space-y-2 rounded-2xl overflow-hidden border border-gray-200/90 shadow-sm bg-white p-2">
           {tiers.map((tier) => {
             const tierItems = items.filter((item) => item.tier === tier.id);
@@ -155,12 +152,10 @@ export default function TierListTab({ template }: TierListTabProps) {
                 key={tier.id}
                 className="flex items-stretch min-h-[84px] rounded-xl overflow-hidden border border-gray-100 bg-gray-50/70"
               >
-                {/* Tier Label Box */}
                 <div className={`w-24 sm:w-28 shrink-0 flex items-center justify-center font-black text-xl tracking-wider ${tier.color} ${tier.text} shadow-xs`}>
                   {tier.label}
                 </div>
 
-                {/* Items in Tier */}
                 <div className="flex-1 p-3 flex flex-wrap items-center gap-2.5">
                   {tierItems.length > 0 ? (
                     tierItems.map((item) => (
@@ -173,7 +168,6 @@ export default function TierListTab({ template }: TierListTabProps) {
                           <div className="text-[10px] text-gray-400 font-medium">{item.category}</div>
                         </div>
 
-                        {/* Rank Controls */}
                         <div className="flex flex-col opacity-40 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
                           {tier.id !== 'S' && (
                             <button

@@ -321,7 +321,6 @@ export default function CreateChannelModal({
     <AnimatePresence>
       {isOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
-          {/* Backdrop */}
           <motion.div
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
@@ -330,7 +329,6 @@ export default function CreateChannelModal({
             className="fixed inset-0 bg-slate-900/40 backdrop-blur-xs transition-opacity"
           />
 
-          {/* Modal Container */}
           <motion.div
             ref={dialogRef}
             role="dialog"
@@ -344,7 +342,6 @@ export default function CreateChannelModal({
             transition={{ type: "spring", duration: 0.35, bounce: 0.15 }}
             className="relative w-full max-w-lg rounded-2xl bg-white shadow-2xl border border-gray-100 flex flex-col max-h-[90vh] overflow-hidden z-10"
           >
-            {/* Header with Visual Banner */}
             <div className={`relative px-6 pt-6 pb-5 ${selectedTheme.bgClass} text-white shrink-0 transition-all duration-300`}>
               <button
                 onClick={onClose}
@@ -369,16 +366,13 @@ export default function CreateChannelModal({
                 </div>
               </div>
 
-              {/* Privacy Pill */}
               <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/25 backdrop-blur-md text-[11px] font-bold text-white/95 mt-1 border border-white/10">
                 <Lock size={12} strokeWidth={2.5} className="text-amber-300" />
                 <span>Members only &mdash; people you add and workspace admins</span>
               </div>
             </div>
 
-            {/* Scrollable Form Body */}
               <form onSubmit={handleCreate} aria-busy={isSubmitting} className="flex-1 overflow-y-auto p-6 space-y-5 [scrollbar-width:thin]">
-              {/* Error Banner */}
               {errorMessage && (
                 <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl flex items-start gap-2.5 text-red-700 text-[13px]">
                   <AlertCircle size={16} className="shrink-0 mt-0.5" />
@@ -386,7 +380,6 @@ export default function CreateChannelModal({
                 </div>
               )}
 
-              {/* Channel Name */}
               <div>
                 <label htmlFor="chat-channel-name" className="block text-[13px] font-bold text-gray-800 mb-1.5">
                   Channel Name <span className="text-rose-500">*</span>
@@ -433,7 +426,6 @@ export default function CreateChannelModal({
                 )}
               </div>
 
-              {/* Channel Description */}
               <div>
                 <label htmlFor="chat-channel-description" className="block text-[13px] font-bold text-gray-800 mb-1.5">
                   Description <span className="text-gray-400 font-normal text-[11.5px]">(Optional)</span>
@@ -449,7 +441,6 @@ export default function CreateChannelModal({
                 />
               </div>
 
-              {/* Color Theme Selector */}
               <div>
                 <div id="chat-channel-theme-label" className="block text-[13px] font-bold text-gray-800 mb-2">
                   Channel Color Theme
@@ -476,7 +467,6 @@ export default function CreateChannelModal({
                 </div>
               </div>
 
-              {/* Add Members Section */}
               <div className="pt-2 border-t border-gray-100">
                 <div className="flex items-center justify-between mb-2">
                   <div>
@@ -508,7 +498,6 @@ export default function CreateChannelModal({
                   </div>
                 </div>
 
-                {/* Selected members chips */}
                 {selectedUserEmails.length > 0 && (
                   <div className="flex flex-wrap gap-1.5 mb-2.5 max-h-24 overflow-y-auto p-2 bg-slate-50/80 rounded-xl border border-gray-200/80 [scrollbar-width:thin]">
                     {selectedUserEmails.map((email) => {
@@ -548,7 +537,6 @@ export default function CreateChannelModal({
                   </div>
                 )}
 
-                {/* Search members with clear button and count indicator */}
                 <div className="relative mb-2">
                   <Search
                     size={14}
@@ -574,7 +562,6 @@ export default function CreateChannelModal({
                   )}
                 </div>
 
-                {/* Team member list */}
                 <div role="group" aria-labelledby="chat-channel-members-label" className="max-h-44 overflow-y-auto border border-gray-200/80 rounded-xl divide-y divide-gray-100 bg-white [scrollbar-width:thin]">
                   {membersErrorWorkspaceId === currentWorkspace?.id && membersLoadError ? (
                     <div role="alert" className="p-3 text-center text-[12px] text-rose-800">
@@ -671,7 +658,6 @@ export default function CreateChannelModal({
                   )}
                 </div>
 
-                {/* External invite by email input */}
                 <div className="mt-2.5">
                   <div className="flex items-center gap-2">
                     <div className="relative flex-1">
@@ -714,7 +700,6 @@ export default function CreateChannelModal({
                 </div>
               </div>
 
-              {/* Privacy summary footer alert */}
               <div className="p-3 bg-amber-50/60 border border-amber-200/80 rounded-xl flex items-start gap-2.5 text-amber-900 text-[12px]">
                 <Lock size={15} className="shrink-0 mt-0.5 text-amber-600" />
                 <div>
@@ -724,7 +709,6 @@ export default function CreateChannelModal({
               </div>
             </form>
 
-            {/* Modal Footer */}
             <div className="p-4 px-6 border-t border-gray-100 bg-gray-50/80 flex items-center justify-end gap-2.5 shrink-0">
               <button
                 type="button"

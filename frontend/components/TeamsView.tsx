@@ -527,7 +527,6 @@ export default function TeamsView() {
 
   return (
     <div className="flex w-full h-full min-h-0 bg-transparent overflow-hidden">
-      {/* Departments Sidebar */}
       <div className="w-[240px] shrink-0 border-r border-gray-200/80 bg-[#F9FAFB] h-full hidden md:flex flex-col">
         <div className="p-4 border-b border-gray-200/80">
           <h2 className="text-[14px] font-black text-gray-900 tracking-tight">Departments</h2>
@@ -551,7 +550,6 @@ export default function TeamsView() {
         </div>
       </div>
 
-      {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0 bg-white">
         <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 px-4 sm:px-6 py-2 bg-white z-10">
           <div className="flex items-center gap-3 flex-wrap">
@@ -688,7 +686,6 @@ export default function TeamsView() {
         </div>
       </div>
 
-      {/* View Profile Modal */}
       <Modal isOpen={!!viewingMember} onClose={() => setViewingMember(null)} title="Member Profile" returnFocusRef={profileOpenerRef}>
         {viewingMember && (
           <div className="flex flex-col items-center">
@@ -718,7 +715,6 @@ export default function TeamsView() {
         )}
       </Modal>
 
-      {/* Edit Member Modal */}
       <Modal isOpen={!!editingMember} onClose={() => setEditingMember(null)} title={`Edit ${editingMember?.name ?? "member"}`}>
         {editingMember && (
           <div className="flex flex-col space-y-4">
@@ -772,7 +768,6 @@ export default function TeamsView() {
         )}
       </Modal>
 
-      {/* Invite Member Modal */}
       <Modal isOpen={isAddingMember} onClose={closeInvite} title="Invite Workspace Member">
         <div className="flex flex-col space-y-4">
           {createdInviteUrl ? (
@@ -867,7 +862,6 @@ export default function TeamsView() {
         </div>
       </Modal>
 
-      {/* Confirm Remove Modal */}
       <Modal isOpen={!!removingMember} onClose={() => setRemovingMember(null)} title="Remove Member">
         <div className="flex flex-col space-y-4">
           <p className="text-[13px] font-medium text-gray-600">

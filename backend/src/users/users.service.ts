@@ -133,6 +133,8 @@ export class UsersService {
             password: hashedPassword,
             role: isFirstUser ? 'Admin' : 'Member',
             status: 'Active',
+            workspaceSetupDeferred:
+              createUserDto.deferWorkspaceCreation ?? false,
             ...(department ? { department } : {}),
             ...(timezone ? { timezone } : {}),
             ...(language ? { language } : {}),
@@ -364,7 +366,6 @@ export class UsersService {
       .where(eq(users.id, userId));
   }
 
-  // --- Pre-signup email codes -------------------------------------------------------------
   // Hashes are sha256 of "email:value"; codes and verification tokens are never stored raw.
 
   private signupHash(email: string, value: string) {

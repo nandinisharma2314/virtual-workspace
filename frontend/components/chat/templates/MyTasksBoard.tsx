@@ -44,7 +44,6 @@ export default function MyTasksBoard({
   const router = useRouter();
   const dynamicBackgrounds = useBoardBackgrounds();
 
-  // --- Current User (real, from backend) ---
   const [currentUser, setCurrentUser] = useState<{ name: string; email: string; role?: string; avatar?: string } | null>(null);
 
   useEffect(() => {
@@ -78,13 +77,11 @@ export default function MyTasksBoard({
     return avatarColors[Math.abs(hash) % avatarColors.length];
   };
 
-  // --- Real-time Notifications (for bell icon) ---
   const [notifications, setNotifications] = useState<DbNotification[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const notificationsRef = useRef<HTMLDivElement>(null);
 
-  // --- Rich Inbox Items (same as real /inbox page) ---
   const [inboxItems, setInboxItems] = useState<InboxItem[]>([]);
   const [inboxTab, setInboxTab] = useState<'All' | 'Unread' | 'Tasks' | 'Meetings' | 'Files' | 'Channels'>('All');
   const [selectedInboxId, setSelectedInboxId] = useState<string>('');
@@ -424,16 +421,10 @@ export default function MyTasksBoard({
         backgroundRepeat: "no-repeat"
       }}
     >
-      {/* Dark Ambient Overlay to match WorkFlow cosmic look */}
       <div className="absolute inset-0 bg-black/35 backdrop-blur-[0.5px] pointer-events-none" />
 
-      {/* ========================================================================= */}
-      {/* 1. TOP WORKFLOW NAVIGATION BAR                                           */}
-      {/* ========================================================================= */}
       <nav className="relative z-30 h-12 shrink-0 px-3 bg-[#1a1f2e]/95 backdrop-blur-md border-b border-indigo-500/20 flex items-center justify-between text-[#B6C2CF]">
-        {/* Left: Back arrow + WorkFlow Logo + Boards badge */}
         <div className="flex items-center gap-2.5">
-          {/* Back arrow — replaces the old grid icon + square logo */}
           <button 
             onClick={() => {
               if (onBackToDashboard) onBackToDashboard();
@@ -447,7 +438,6 @@ export default function MyTasksBoard({
 
 
 
-          {/* WorkFlow logo image + Boards badge */}
           <div 
             className="flex items-center gap-2 cursor-pointer select-none" 
             onClick={() => {
@@ -467,7 +457,6 @@ export default function MyTasksBoard({
           </div>
         </div>
 
-        {/* Center: Search input */}
         <div className="flex-1 max-w-md mx-4 hidden sm:flex items-center">
           <div className="w-full relative flex items-center">
             <Search size={14} className="absolute left-3 text-white/40 pointer-events-none" />
@@ -486,7 +475,6 @@ export default function MyTasksBoard({
           </div>
         </div>
 
-        {/* Right: Create button, notifications, help, user avatar */}
         <div className="flex items-center gap-1.5">
           <button 
             onClick={() => setIsAddingList(true)}
@@ -495,7 +483,6 @@ export default function MyTasksBoard({
             Create
           </button>
 
-          {/* Real notifications bell */}
           <div className="relative" ref={notificationsRef}>
             <button 
               onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
@@ -557,7 +544,6 @@ export default function MyTasksBoard({
             <HelpCircle size={16} />
           </button>
 
-          {/* Real user avatar */}
           {currentUser?.avatar ? (
             <Image unoptimized width={28} height={28}
               src={resolveAssetUrl(currentUser.avatar) ?? currentUser.avatar}
@@ -577,14 +563,9 @@ export default function MyTasksBoard({
         </div>
       </nav>
 
-      {/* ========================================================================= */}
-      {/* 2. BOARD SUBHEADER (Board Title, Views, Live Sync, Share, Dashboard)       */}
-      {/* ========================================================================= */}
       <header className="relative z-20 h-12 shrink-0 px-3.5 bg-black/40 backdrop-blur-md border-b border-white/10 flex items-center justify-between text-white">
         
-        {/* Left Side: Board Identity */}
         <div className="flex items-center gap-2">
-          {/* Editable Board Title */}
           {isEditingTitle ? (
             <input
               type="text"
@@ -605,12 +586,10 @@ export default function MyTasksBoard({
             </button>
           )}
 
-          {/* Board Views / Table Icon */}
           <button className="p-1.5 hover:bg-white/15 rounded text-white/80 hover:text-white transition-colors flex items-center gap-1 text-xs font-semibold" title="Board view">
             <Layout size={15} />
           </button>
 
-          {/* Star Icon */}
           <button 
             onClick={() => setIsStarred(!isStarred)}
             className={`p-1.5 hover:bg-white/15 rounded transition-colors ${isStarred ? 'text-amber-400' : 'text-white/70 hover:text-white'}`}
@@ -619,15 +598,12 @@ export default function MyTasksBoard({
             <Star size={15} fill={isStarred ? "currentColor" : "none"} />
           </button>
 
-          {/* Workspace Visibility Badge */}
           <div className="hidden sm:flex items-center gap-1 px-2.5 py-1 rounded bg-white/10 text-[12px] font-medium text-white/90">
             <span>Workspace</span>
           </div>
         </div>
 
-        {/* Right Side: Members, Unito Sync, Automations, Filter & Share */}
         <div className="flex items-center gap-2">
-          {/* Real user avatar in board subheader */}
           {currentUser?.avatar ? (
             <Image unoptimized width={28} height={28}
               src={resolveAssetUrl(currentUser.avatar) ?? currentUser.avatar}
@@ -653,7 +629,6 @@ export default function MyTasksBoard({
             Saved on this device
           </span>
 
-          {/* Filter Button */}
           <button 
             onClick={() => setIsFilterOpen(!isFilterOpen)}
             className="hidden sm:flex items-center gap-1.5 px-2.5 py-1 hover:bg-white/15 rounded text-[12.5px] font-medium text-white/90 transition-colors cursor-pointer"
@@ -663,7 +638,6 @@ export default function MyTasksBoard({
           </button>
 
 
-          {/* Change Background Button */}
           <button 
             onClick={() => {
               setSwitcherTab('backgrounds');
@@ -676,7 +650,6 @@ export default function MyTasksBoard({
             <span>Background</span>
           </button>
 
-          {/* More options (...) */}
           <button 
             onClick={() => {
               setSwitcherTab('templates');
@@ -690,7 +663,6 @@ export default function MyTasksBoard({
 
           <div className="h-5 w-px bg-white/20 mx-0.5" />
 
-          {/* Back to Boards Dashboard */}
           <button
             onClick={() => {
               if (onBackToDashboard) {
@@ -708,7 +680,6 @@ export default function MyTasksBoard({
         </div>
       </header>
 
-      {/* Filter Drawer / Search Bar */}
       {isFilterOpen && (
         <div className="relative z-20 bg-[#101204]/90 backdrop-blur-md px-4 py-2 border-b border-white/10 flex items-center gap-3">
           <Search size={14} className="text-white/60" />
@@ -728,12 +699,8 @@ export default function MyTasksBoard({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 3. WORKFLOW BOARD CANVAS (Lists & Cards)                                  */}
-      {/* ========================================================================= */}
       <main className="relative z-10 flex-1 overflow-x-auto overflow-y-hidden p-4 flex items-start gap-3.5 [scrollbar-width:thin] select-none pb-20">
         
-        {/* Render Each Column */}
         {columns.map((column, colIdx) => {
           const filteredCards = getFilteredCards(column.cards);
           const isAddingCard = addingColId === column.id;
@@ -743,7 +710,6 @@ export default function MyTasksBoard({
               key={column.id}
               className="w-[272px] shrink-0 max-h-full flex flex-col bg-[#101204]/85 backdrop-blur-md rounded-xl border border-white/10 shadow-2xl p-2.5 text-white"
             >
-              {/* List Header */}
               <div className="flex items-center justify-between pb-2 px-1 mb-1">
                 <div className="flex items-center gap-2 min-w-0">
                   <h3 className="text-[14px] font-bold text-[#DCDFE4] truncate">
@@ -771,7 +737,6 @@ export default function MyTasksBoard({
                 </div>
               </div>
 
-              {/* Cards List with vertical scrolling */}
               <div className="flex-1 overflow-y-auto space-y-2 pr-1 [scrollbar-width:thin]">
                 {filteredCards.map((card) => (
                   <div
@@ -779,7 +744,6 @@ export default function MyTasksBoard({
                     onClick={() => setSelectedCard({ card, colId: column.id })}
                     className="group relative bg-[#22272B] hover:bg-[#282E33] border border-white/5 hover:border-[#579DFF]/60 rounded-lg p-2.5 shadow-sm text-white cursor-pointer transition-all"
                   >
-                    {/* Card Cover Image (if present) */}
                     {card.cover && (
                       <div className="-mx-2.5 -mt-2.5 mb-2 rounded-t-lg overflow-hidden h-32 bg-black/50">
                         <Image unoptimized width={512} height={176}
@@ -790,7 +754,6 @@ export default function MyTasksBoard({
                       </div>
                     )}
 
-                    {/* Template Badge (like in screenshot) */}
                     {card.isTemplate && (
                       <div className="mb-1.5 inline-flex items-center gap-1 bg-[#1C2B41] text-[#579DFF] border border-[#579DFF]/30 px-2 py-0.5 rounded text-[10.5px] font-bold">
                         <CheckSquare size={11} />
@@ -798,16 +761,13 @@ export default function MyTasksBoard({
                       </div>
                     )}
 
-                    {/* Card Title */}
                     <p className="text-[13.5px] font-normal text-[#B6C2CF] leading-snug break-words">
                       {card.title}
                     </p>
 
-                    {/* Badges / Metadata Row (Checklists, Avatars, Icons) */}
                     {(card.checklistDone || card.checklist || card.hasDesc || card.hasEye || card.attachments || card.assignee) && (
                       <div className="mt-2.5 flex items-center justify-between text-white/60 text-[11px]">
                         <div className="flex items-center gap-2">
-                          {/* Completed Checklist (Green [3/3]) */}
                           {card.checklistDone && (
                             <span className="flex items-center gap-1 bg-[#1F845A] text-white px-1.5 py-0.5 rounded text-[10.5px] font-bold">
                               <Check size={11} strokeWidth={3} />
@@ -815,7 +775,6 @@ export default function MyTasksBoard({
                             </span>
                           )}
 
-                          {/* Incomplete Checklist ([0/3]) */}
                           {card.checklist && !card.checklistDone && (
                             <span className="flex items-center gap-1 bg-white/10 text-white/70 px-1.5 py-0.5 rounded text-[10.5px] font-medium">
                               <CheckSquare size={11} />
@@ -823,21 +782,18 @@ export default function MyTasksBoard({
                             </span>
                           )}
 
-                          {/* Description indicator (≡) */}
                           {card.hasDesc && (
                             <span title="This card has a description.">
                               <AlignLeft size={13} className="text-white/60" />
                             </span>
                           )}
 
-                          {/* Watcher / Eye icon */}
                           {card.hasEye && (
                             <span title="You are watching this card.">
                               <Eye size={13} className="text-white/60" />
                             </span>
                           )}
 
-                          {/* Attachment paperclip */}
                           {card.attachments && (
                             <span className="flex items-center gap-0.5 text-white/60">
                               <Paperclip size={12} />
@@ -846,7 +802,6 @@ export default function MyTasksBoard({
                           )}
                         </div>
 
-                        {/* Assignee Avatar Pill (NS from screenshot) */}
                         {card.assignee && (
                           <div className="w-5 h-5 rounded-full bg-[#5E4DB2] text-white flex items-center justify-center text-[9px] font-extrabold shadow-sm">
                             {card.assignee}
@@ -855,7 +810,6 @@ export default function MyTasksBoard({
                       </div>
                     )}
 
-                    {/* Hover Move & Delete Controls */}
                     <div className="absolute right-1.5 top-1.5 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1 bg-black/60 rounded p-0.5 backdrop-blur-sm">
                       {colIdx > 0 && (
                         <button
@@ -896,7 +850,6 @@ export default function MyTasksBoard({
                 ))}
               </div>
 
-              {/* Add a card input or button */}
               {isAddingCard ? (
                 <div className="mt-2 bg-[#22272B] p-2.5 rounded-lg border border-[#579DFF] space-y-2">
                   <textarea
@@ -944,7 +897,6 @@ export default function MyTasksBoard({
           );
         })}
 
-        {/* + Add another list (WorkFlow Glass Button) */}
         {isAddingList ? (
           <div className="w-[272px] shrink-0 bg-[#101204]/90 backdrop-blur-md rounded-xl border border-white/15 p-3 text-white space-y-2 shadow-2xl">
             <input
@@ -985,13 +937,9 @@ export default function MyTasksBoard({
         )}
       </main>
 
-      {/* ========================================================================= */}
-      {/* 4. INBOX PANEL OVERLAY */}
-      {/* ========================================================================= */}
       {isInboxPanelOpen && (
         <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-35 w-[600px] max-w-[96vw]">
           <div className="bg-[#1a1f2e]/98 backdrop-blur-xl border border-indigo-500/20 rounded-2xl shadow-2xl overflow-hidden flex flex-col" style={{ maxHeight: '72vh' }}>
-            {/* Header */}
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/20">
@@ -1027,7 +975,6 @@ export default function MyTasksBoard({
               </div>
             </div>
 
-            {/* Filter Tabs */}
             <div className="flex items-center gap-1 px-4 py-2 border-b border-white/8 overflow-x-auto [scrollbar-width:none]">
               {(['All', 'Unread', 'Tasks', 'Meetings', 'Files', 'Channels'] as const).map(tab => {
                 const count = tab === 'All' ? inboxItems.length
@@ -1054,7 +1001,6 @@ export default function MyTasksBoard({
               })}
             </div>
 
-            {/* Rich Inbox Item List */}
             <div className="overflow-y-auto flex-1 [scrollbar-width:thin] px-3 py-2.5 space-y-1.5">
               {inboxFilteredItems.length === 0 ? (
                 <div className="flex flex-col items-center justify-center py-12 gap-3">
@@ -1080,13 +1026,10 @@ export default function MyTasksBoard({
                         : 'bg-white/3 border-white/6 hover:bg-white/7 hover:border-white/10 opacity-75'
                     }`}
                   >
-                    {/* Unread dot */}
                     <div className="shrink-0 w-2 flex justify-center">
                       {item.unread && <span className="h-2 w-2 rounded-full bg-indigo-400" />}
                     </div>
-                    {/* Icon */}
                     <div className="shrink-0">{renderInboxIcon(item)}</div>
-                    {/* Main Content */}
                     <div className="flex-1 min-w-0">
                       <div className="flex items-baseline justify-between gap-2">
                         <h4 className={`text-[12.5px] leading-tight truncate ${
@@ -1096,7 +1039,6 @@ export default function MyTasksBoard({
                       </div>
                       <p className="text-[11px] text-white/45 line-clamp-2 mt-0.5">{item.content}</p>
                     </div>
-                    {/* Category badge */}
                     <span className="shrink-0 bg-white/10 text-white/70 border border-white/15 px-1.5 py-0.5 rounded text-[10px] font-extrabold">
                       {item.category}
                     </span>
@@ -1105,7 +1047,6 @@ export default function MyTasksBoard({
               })}
             </div>
 
-            {/* Footer */}
             <div className="px-4 py-2.5 border-t border-white/10 flex items-center justify-between">
               <span className="text-[11px] text-white/30">{inboxFilteredItems.length} of {inboxItems.length} items</span>
               <button
@@ -1119,13 +1060,9 @@ export default function MyTasksBoard({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 5. PLANNER PANEL OVERLAY */}
-      {/* ========================================================================= */}
       {isPlannerPanelOpen && (
         <div className="fixed bottom-16 left-1/2 -translate-x-1/2 z-35 w-[680px] max-w-[96vw]">
           <div className="bg-[#1a1f2e]/98 backdrop-blur-xl border border-indigo-500/20 rounded-2xl shadow-2xl overflow-hidden flex flex-col" style={{ maxHeight: '70vh' }}>
-            {/* Planner Header */}
             <div className="flex items-center justify-between px-5 py-3.5 border-b border-white/10">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-violet-500/20">
@@ -1144,7 +1081,6 @@ export default function MyTasksBoard({
               </button>
             </div>
 
-            {/* Week Grid */}
             <div className="flex-1 overflow-y-auto [scrollbar-width:thin] p-4">
               <div className="grid grid-cols-7 gap-2">
                 {weekDays.map((day, i) => {
@@ -1159,7 +1095,6 @@ export default function MyTasksBoard({
                         ? 'border-indigo-500/50 bg-indigo-500/10'
                         : 'border-white/8 bg-white/4'
                     } p-2 min-h-[120px]`}>
-                      {/* Day Header */}
                       <div className="mb-2">
                         <p className={`text-[10px] font-bold uppercase tracking-wide ${
                           isToday ? 'text-indigo-300' : 'text-white/40'
@@ -1174,7 +1109,6 @@ export default function MyTasksBoard({
                         <p className="text-[9px] text-white/25">{monthNames[day.getMonth()]}</p>
                       </div>
 
-                      {/* Scheduled Cards & Backend Events */}
                       <div className="flex flex-col gap-1 flex-1">
                         {backendEvents.map((ev, idx) => (
                           <div
@@ -1198,12 +1132,10 @@ export default function MyTasksBoard({
                         ))}
                       </div>
 
-                      {/* Add Card Dropdown */}
                       <div className="mt-1.5 relative group/add">
                         <button className="w-full text-[9px] text-white/30 hover:text-white/60 flex items-center justify-center gap-0.5 py-0.5 rounded hover:bg-white/5 transition-colors">
                           <Plus size={10} /> Add
                         </button>
-                        {/* Card picker on hover */}
                         <div className="hidden group-hover/add:block absolute bottom-full mb-1 left-0 right-0 bg-[#1a1f2e] border border-white/15 rounded-xl shadow-2xl z-50 overflow-hidden" style={{ minWidth: '160px', left: i > 3 ? 'auto' : '0', right: i > 3 ? '0' : 'auto' }}>
                           <div className="px-2.5 py-1.5 border-b border-white/10">
                             <p className="text-[10px] font-bold text-white/60">Schedule existing card</p>
@@ -1282,7 +1214,6 @@ export default function MyTasksBoard({
                 })}
               </div>
 
-              {/* Summary Row */}
               <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between">
                 <div className="flex items-center gap-4">
                   <span className="text-[11px] text-white/40">
@@ -1315,12 +1246,8 @@ export default function MyTasksBoard({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 6. BOTTOM FLOATING PILL DOCK (matching Screenshot 1) */}
-      {/* ========================================================================= */}
       <footer className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40">
         <div className="bg-[#1a1f2e]/95 backdrop-blur-lg border border-indigo-500/20 rounded-full px-2 py-1.5 shadow-2xl flex items-center gap-1.5 text-white">
-          {/* Inbox */}
           <button
             onClick={() => {
               setIsInboxPanelOpen(prev => !prev);
@@ -1339,7 +1266,6 @@ export default function MyTasksBoard({
             )}
           </button>
 
-          {/* Planner */}
           <button
             onClick={() => {
               setIsPlannerPanelOpen(prev => !prev);
@@ -1353,7 +1279,6 @@ export default function MyTasksBoard({
             <span>Planner</span>
           </button>
 
-          {/* Board (Active highlighted with indigo) */}
           <button
             onClick={() => {
               setIsInboxPanelOpen(false);
@@ -1367,7 +1292,6 @@ export default function MyTasksBoard({
             <span>Board</span>
           </button>
 
-          {/* Switch boards */}
           <button
             onClick={() => setIsSwitcherOpen(true)}
             className="px-3 py-1 rounded-full text-xs font-semibold text-white/70 hover:text-white hover:bg-white/10 flex items-center gap-1.5 transition-all"
@@ -1378,9 +1302,6 @@ export default function MyTasksBoard({
         </div>
       </footer>
 
-      {/* ========================================================================= */}
-      {/* 5. CARD DETAIL MODAL */}
-      {/* ========================================================================= */}
       {selectedCard && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="bg-[#22272B] border border-white/10 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden flex flex-col text-white animate-in zoom-in-95 duration-150">
@@ -1428,9 +1349,6 @@ export default function MyTasksBoard({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 6. SWITCH BOARDS & BACKGROUNDS MODAL                                     */}
-      {/* ========================================================================= */}
       {isSwitcherOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
           <div className="bg-[#1D2125] border border-white/15 rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden text-white p-5 space-y-4 max-h-[88vh] flex flex-col">
@@ -1447,7 +1365,6 @@ export default function MyTasksBoard({
               </button>
             </div>
 
-            {/* Tabs: Templates vs Backgrounds */}
             <div className="flex items-center gap-2 p-1 bg-white/5 rounded-xl border border-white/10 shrink-0">
               {onSwitchTemplate && (
               <button
@@ -1475,7 +1392,6 @@ export default function MyTasksBoard({
               </button>
             </div>
 
-            {/* Tab 1: Templates List */}
             {switcherTab === 'templates' && onSwitchTemplate && (
               <div className="space-y-1.5 overflow-y-auto flex-1 pr-1 custom-scrollbar">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-white/40 px-1 py-0.5">
@@ -1500,7 +1416,6 @@ export default function MyTasksBoard({
                       }`}
                     >
                       <div className="flex items-center gap-3 min-w-0">
-                        {/* Realistic Mini Background Thumbnail */}
                         <div 
                           className="w-12 h-8 rounded-lg overflow-hidden bg-cover bg-center shrink-0 border border-white/20 shadow-xs relative group-hover:scale-105 transition-transform"
                           style={{ backgroundImage: `url('${bgThumb}')` }}
@@ -1532,7 +1447,6 @@ export default function MyTasksBoard({
               </div>
             )}
 
-            {/* Tab 2: Individual Board Backgrounds Picker */}
             {switcherTab === 'backgrounds' && (
               <div className="space-y-2 overflow-y-auto flex-1 pr-1 custom-scrollbar">
                 <div className="text-[10px] font-extrabold uppercase tracking-wider text-white/40 px-1 py-0.5">
@@ -1552,7 +1466,6 @@ export default function MyTasksBoard({
                             : 'border-white/10 hover:border-white/30 hover:scale-[1.02]'
                         }`}
                       >
-                        {/* Background Thumbnail */}
                         <div 
                           className="h-20 w-full bg-cover bg-center relative"
                           style={{ backgroundImage: `url('${bg.image}')` }}

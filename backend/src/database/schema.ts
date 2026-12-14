@@ -46,6 +46,9 @@ export const users = pgTable(
     passwordChangedAt: timestamp('password_changed_at', { withTimezone: true }),
     // Email ownership: set once the user follows a verification link (or an invitation link).
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
+    workspaceSetupDeferred: boolean('workspace_setup_deferred')
+      .default(false)
+      .notNull(),
     // One-time link token for verifying the email address, or confirming `pendingEmail`.
     emailVerificationToken: varchar('email_verification_token', {
       length: 255,
@@ -105,7 +108,7 @@ export const authSessions = pgTable(
 );
 
 /**
- * Slack-style pre-signup email proof: a 6-digit code sent *before* an account exists.
+ * Stores hashed signup codes and one-time verification tokens.
  * The code hash is cleared once the code is exchanged for a short-lived verification token
  * (also hashed) that registration consumes exactly once.
  */
@@ -159,9 +162,7 @@ export const workspaces = pgTable(
     logo: text('logo'),
     // Uploaded logo file (served publicly at /workspaces/public/:slug/logo);
     // takes precedence over the free-form `logo` URL/data-URL when set.
-    // Plain integer here: the FK to files.id is added by migration 0003 SQL
-    // directly, since a references() cycle (files also refs workspaces)
-    // degrades Drizzle's insert.returning() type inference across tables.
+    // SQL defines the foreign key to avoid circular Drizzle type inference.
     logoFileId: integer('logo_file_id'),
     ownerId: integer('owner_id').references(() => users.id),
     createdAt: timestamp('created_at', { withTimezone: true })
@@ -201,7 +202,7 @@ export const workspaceMembers = pgTable(
       .notNull(),
     roleId: integer('role_id').references(() => workspaceRoles.id),
     customRoleLabel: varchar('custom_role_label', { length: 100 }),
-    // Slack-style per-workspace handle (@name), unique within the workspace.
+    // Handles are unique within each workspace.
     username: varchar('username', { length: 64 }),
     status: varchar('status', { length: 50 }).default('active').notNull(),
     joinedAt: timestamp('joined_at', { withTimezone: true })
@@ -242,44 +243,6 @@ export const workspaceInvites = pgTable(
   (table) => [
     index('workspace_invites_workspace_id_idx').on(table.workspaceId),
     index('workspace_invites_email_idx').on(table.email),
-  ],
-);
-
-/**
- * Someone without an invitation asks to join a workspace by its URL (Slack's
- * domain-join request). A workspace admin who can invite members accepts (which
- * sends the usual emailed invitation) or declines.
- */
-export const workspaceJoinRequests = pgTable(
-  'workspace_join_requests',
-  {
-    id: serial('id').primaryKey(),
-    workspaceId: integer('workspace_id')
-      .references(() => workspaces.id)
-      .notNull(),
-    email: varchar('email', { length: 255 }).notNull(),
-    name: varchar('name', { length: 255 }),
-    // Optional "why would you like to join?" note shown to the deciding admin.
-    message: varchar('message', { length: 500 }),
-    status: varchar('status', { length: 50 }).default('pending').notNull(), // 'pending' | 'accepted' | 'declined'
-    decidedById: integer('decided_by_id').references(() => users.id),
-    decidedAt: timestamp('decided_at', { withTimezone: true }),
-    createdAt: timestamp('created_at', { withTimezone: true })
-      .defaultNow()
-      .notNull(),
-    updatedAt: timestamp('updated_at', { withTimezone: true })
-      .defaultNow()
-      .notNull(),
-  },
-  (table) => [
-    uniqueIndex('workspace_join_requests_pending_idx')
-      .on(table.workspaceId, table.email)
-      .where(sql`${table.status} = 'pending'`),
-    index('workspace_join_requests_workspace_idx').on(
-      table.workspaceId,
-      table.status,
-    ),
-    index('workspace_join_requests_email_idx').on(table.email),
   ],
 );
 

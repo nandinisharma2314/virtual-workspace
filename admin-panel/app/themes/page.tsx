@@ -166,9 +166,7 @@ export default function AdminThemesPage() {
       <AdminTopbar title="Chat Themes & Wallpapers" subtitle="Manage dynamic background images and gradient palettes" />
 
       <div className="flex-1 overflow-y-auto p-8 space-y-6">
-        {/* Controls Row */}
         <div className="flex items-center justify-between">
-          {/* Tab Switcher */}
           <div className="flex items-center gap-1 bg-white p-1 rounded-2xl border border-gray-200/80 shadow-2xs">
             <button
               onClick={() => setActiveTab("wallpapers")}
@@ -213,7 +211,6 @@ export default function AdminThemesPage() {
           </div>
         </div>
 
-        {/* Content Section */}
         {loading ? (
           <div className="py-24 flex items-center justify-center text-gray-400 gap-2">
             <Loader2 className="animate-spin" size={20} />
@@ -291,7 +288,6 @@ export default function AdminThemesPage() {
           </div>
         )}
 
-        {/* Add Modal */}
         {isModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150">
             <div ref={modalRef} role="dialog" aria-modal="true" aria-labelledby="asset-modal-title" className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100">
@@ -374,7 +370,6 @@ export default function AdminThemesPage() {
                   </div>
                 </div>
 
-                {/* Live Preview Box */}
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">Live Card Preview</label>
                   {modalType === "wallpaper" ? (

@@ -67,7 +67,7 @@ function LoginForm() {
   } | null>(null);
   const pending = useRef<AbortController | null>(null);
   const sessionExpired = searchParams.get("expired") === "1";
-  // Slack-style workspace sign-in: ?workspace=<slug> pins this page to one workspace.
+  // The workspace query parameter selects a workspace for sign-in.
   const workspaceSlug = searchParams.get("workspace") ?? "";
   const [workspaceInfo, setWorkspaceInfo] = useState<WorkspaceSummary | null>(null);
   const [workspaceMissing, setWorkspaceMissing] = useState(false);
@@ -303,13 +303,10 @@ function LoginForm() {
         }
       `}</style>
 
-      {/* Main Unified Modal Card */}
       <div className="w-full max-w-[1020px] bg-white rounded-[2.5rem] login-card-shadow overflow-hidden grid grid-cols-1 lg:grid-cols-12 border border-slate-200/70 relative z-10 transition-all duration-300">
         
-        {/* LEFT PANEL: White Background with Embedded Dark 3D Hero Square */}
         <div className="hidden lg:col-span-6 lg:flex bg-white p-8 sm:p-11 lg:p-12 flex-col justify-between relative text-slate-900 min-h-[460px] lg:min-h-[620px]">
           
-          {/* Top Header Text */}
           <div className="relative z-10">
             <div className="mb-4">
               <Link href="/" className="inline-flex items-center group">
@@ -332,10 +329,8 @@ function LoginForm() {
             </p>
           </div>
 
-          {/* Center: Square Container that Contains the Image (Rich Royal Purple Hero Box) */}
           <div className="relative z-10 my-auto py-4 flex items-center justify-center">
             <div className="relative w-full max-w-[370px] sm:max-w-[400px] aspect-square rounded-3xl bg-gradient-to-br from-[#581c87] via-[#3b0764] to-[#2e1065] shadow-2xl shadow-purple-900/30 overflow-hidden flex items-center justify-center p-3.5 border border-purple-500/20 group">
-              {/* Internal Ambient Glows */}
               <div className="absolute -top-16 -left-16 w-52 h-52 rounded-full bg-purple-400/25 blur-3xl pointer-events-none" />
               <div className="absolute -bottom-16 -right-16 w-52 h-52 rounded-full bg-indigo-500/25 blur-3xl pointer-events-none" />
 
@@ -354,11 +349,9 @@ function LoginForm() {
 
         </div>
 
-        {/* RIGHT PANEL: Crisp White Interactive Form Area */}
         <div className="lg:col-span-6 bg-white p-8 sm:p-12 lg:p-14 flex flex-col justify-center relative">
           <div className="w-full max-w-[390px] mx-auto">
             
-            {/* Header Titles */}
             <div className="text-center mb-8">
               <h2 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
                 {workspaceInfo ? `Sign in to ${workspaceInfo.name}` : "Sign in to nannex"}
@@ -379,21 +372,9 @@ function LoginForm() {
                   <span className="sr-only">choose a different workspace</span>
                 </Link>
               )}
-              {workspaceInfo && (
-                <span className="mt-2 block text-xs text-slate-500">
-                  Not a member?{" "}
-                  <Link
-                    href={`/join?workspace=${encodeURIComponent(workspaceInfo.slug)}${email.trim() ? `&email=${encodeURIComponent(email.trim())}` : ""}`}
-                    className="font-bold text-purple-700 hover:underline"
-                  >
-                    Request an invitation
-                  </Link>
-                </span>
-              )}
               {workspaceMissing && (
                 <p role="alert" className="mt-3 rounded-xl bg-amber-50 border border-amber-200 p-3 text-xs font-medium text-amber-800">
-                  We couldn&apos;t find a workspace at <span className="font-mono">/{workspaceSlug}</span>.{" "}
-                  <Link href={`/signin${email.trim() ? `?email=${encodeURIComponent(email.trim())}` : ""}`} className="font-bold underline">Find your workspace</Link> or sign in below.
+                  We couldn&apos;t find a workspace at <span className="font-mono">/{workspaceSlug}</span>. Sign in below without it.
                 </p>
               )}
             </div>
@@ -422,7 +403,6 @@ function LoginForm() {
               </div>
             )}
 
-            {/* Error Notification */}
             {errors.api && (
               <div role="alert" className="p-3.5 rounded-2xl bg-red-50 border border-red-200/70 text-red-600 text-xs font-medium flex items-center gap-2.5 mb-5 shadow-sm">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -434,10 +414,8 @@ function LoginForm() {
               {isLoading ? "Signing in…" : ""}
             </p>
 
-            {/* Form */}
             <form onSubmit={handleSubmit} className="space-y-4">
               
-              {/* Email Input */}
               <div className="space-y-1.5">
                 <label htmlFor="login-email" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Work email
@@ -493,7 +471,6 @@ function LoginForm() {
                 </p>
               )}
 
-              {/* Password Input */}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label htmlFor="login-password" className="block text-xs font-semibold text-slate-700 tracking-wide">
@@ -533,7 +510,6 @@ function LoginForm() {
                 </p>
               )}
 
-              {/* Remember Me Checkbox & Forgot Password */}
               <div className="flex items-center justify-between pt-1 pb-1">
                 <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                   <input
@@ -559,7 +535,6 @@ function LoginForm() {
                 </Link>
               </div>
 
-              {/* Sign In Button */}
               <button
                 type="submit"
                 disabled={isLoading}
@@ -572,7 +547,6 @@ function LoginForm() {
               </button>
             </form>
 
-            {/* Passwordless sign-in with an emailed code (Slack parity) */}
             <div className="mt-6">
               <div className="flex items-center gap-3 text-[11px] font-bold uppercase tracking-wider text-slate-400">
                 <span className="h-px flex-1 bg-slate-200" />
@@ -678,7 +652,6 @@ function LoginForm() {
               )}
             </div>
 
-            {/* Sign up prompt footer */}
             <div className="mt-8 text-center space-y-2">
               <span className="block text-xs text-slate-500 font-normal">
                 Don&apos;t have an account?{" "}
@@ -691,12 +664,6 @@ function LoginForm() {
                   className="font-bold text-slate-900 hover:text-purple-600 transition-colors"
                 >
                   Sign up
-                </Link>
-              </span>
-              <span className="block text-xs text-slate-500 font-normal">
-                Not sure which workspace?{" "}
-                <Link href={`/signin${email.trim() ? `?email=${encodeURIComponent(email.trim())}` : ""}`} className="font-bold text-slate-900 hover:text-purple-600 transition-colors">
-                  Find your workspace
                 </Link>
               </span>
               <span className="block text-[11px] text-slate-400">

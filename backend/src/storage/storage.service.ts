@@ -137,7 +137,6 @@ export class StorageService {
     return this.publicUrl ? `${this.publicUrl}/${key}` : null;
   }
 
-  // --- Signed URLs for the local development store ---
 
   private apiBaseUrl() {
     return (
@@ -188,7 +187,6 @@ export class StorageService {
     return path.join(this.localDir, key);
   }
 
-  // --- Operations ---
 
   async createUploadUrl(key: string, contentType: string, size: number) {
     if (this.s3Client && this.bucketName) {

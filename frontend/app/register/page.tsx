@@ -51,25 +51,17 @@ function deadInviteCopy(status: string): string {
 function RegisterForm() {
   const searchParams = useSearchParams();
   const inviteToken = [searchParams.get("token"), searchParams.get("invite")].find((value) => value && value !== "true") ?? "";
-  const workspaceSlug = searchParams.get("workspace") ?? "";
-  // Slack behaviour: starting without an invitation goes through the email-first
-  // wizard (code → profile → workspace), not a bare sign-up form. Arriving pinned
-  // to a workspace goes to its join-request page instead of creating a new one.
   if (!inviteToken) {
-    return <DirectSignupRedirect email={searchParams.get("email") ?? ""} workspaceSlug={workspaceSlug} />;
+    return <DirectSignupRedirect email={searchParams.get("email") ?? ""} />;
   }
   return <RegistrationAttempt key={inviteToken} inviteToken={inviteToken} />;
 }
 
-function DirectSignupRedirect({ email, workspaceSlug }: { email: string; workspaceSlug: string }) {
+function DirectSignupRedirect({ email }: { email: string }) {
   const router = useRouter();
   useEffect(() => {
-    if (workspaceSlug) {
-      router.replace(`/join?workspace=${encodeURIComponent(workspaceSlug)}${email ? `&email=${encodeURIComponent(email)}` : ""}`);
-    } else {
-      router.replace(`/get-started${email ? `?email=${encodeURIComponent(email)}` : ""}`);
-    }
-  }, [router, email, workspaceSlug]);
+    router.replace(`/get-started${email ? `?email=${encodeURIComponent(email)}` : ""}`);
+  }, [router, email]);
   return (
     <div className="flex min-h-screen items-center justify-center bg-[#F4F6FB] text-sm text-slate-500">
       Taking you to sign-up…
@@ -465,13 +457,10 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
         }
       `}</style>
 
-      {/* Main Unified Modal Card - Same layout orientation as Login (Showcase on Left, Form on Right) */}
       <div className="w-full max-w-[1040px] bg-white rounded-[2.5rem] signup-card-shadow overflow-hidden grid grid-cols-1 lg:grid-cols-12 border border-slate-200/70 relative z-10 transition-all duration-300">
         
-        {/* LEFT PANEL: White Background with Embedded Dark 3D Hero Showcase + Dynamic Animated Graphs & Metrics */}
         <div className="hidden lg:col-span-6 lg:flex bg-white p-8 sm:p-10 lg:p-12 flex-col justify-between relative text-slate-900 min-h-[480px] lg:min-h-[660px]">
           
-          {/* Top Header Text */}
           <div className="relative z-10">
             <div className="mb-4">
               <Link href="/" className="inline-flex items-center group">
@@ -496,17 +485,13 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
             </p>
           </div>
 
-          {/* Center: Hero Showcase Container with 3D Image & Layered Animated Graph Cards */}
           <div className="relative z-10 my-auto py-6 sm:py-8 flex items-center justify-center">
             
-            {/* The Royal Purple Center Frame */}
             <div className="relative w-full max-w-[360px] sm:max-w-[390px] aspect-square rounded-3xl bg-gradient-to-br from-[#581c87] via-[#3b0764] to-[#2e1065] shadow-2xl shadow-purple-900/30 flex items-center justify-center p-3.5 border border-purple-500/25 group">
               
-              {/* Internal Ambient Glows */}
               <div className="absolute -top-14 -left-14 w-48 h-48 rounded-full bg-purple-400/25 blur-3xl pointer-events-none" />
               <div className="absolute -bottom-14 -right-14 w-48 h-48 rounded-full bg-indigo-500/25 blur-3xl pointer-events-none" />
 
-              {/* 3D Dashboard Mockup Centerpiece */}
               <div className="relative w-full h-full flex items-center justify-center animate-float-hero">
                 <Image
                   src="/login-dashboard-preview.png"
@@ -523,11 +508,9 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
 
         </div>
 
-        {/* RIGHT PANEL: Crisp White Interactive Sign-Up Form Area */}
         <div className="lg:col-span-6 bg-white p-8 sm:p-11 lg:p-12 flex flex-col justify-center relative">
           <div className="w-full max-w-[390px] mx-auto">
             
-            {/* Header Titles */}
             <div className="mb-6">
               <h2 className="text-2xl sm:text-[28px] font-extrabold text-slate-900 tracking-tight">
                 Create your account
@@ -578,9 +561,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
                   >
                     Create your own workspace
                   </Link>
-                  <Link href="/signin" className="font-bold underline">
-                    Find your workspace
-                  </Link>
                 </p>
               </div>
             )}
@@ -592,7 +572,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
               </div>
             )}
 
-            {/* Error Notification */}
             {errors.api && (
               <div role="alert" className="p-3.5 rounded-2xl bg-red-50 border border-red-200/70 text-red-600 text-xs font-medium flex items-center gap-2.5 mb-5 shadow-sm">
                 <AlertCircle className="w-4 h-4 shrink-0" />
@@ -621,12 +600,10 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
               </div>
             )}
 
-            {/* Form */}
             {pendingInvite && alreadyHasAccount ? null : (
             <>
             <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
               
-              {/* Full Name Input */}
               <div className="space-y-1.5">
                 <label htmlFor="register-fullName" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Full Name
@@ -660,7 +637,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
                 )}
               </div>
 
-              {/* Work Email Input */}
               <div className="space-y-1.5">
                 <label htmlFor="register-email" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Work Email
@@ -707,7 +683,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
                 )}
               </div>
 
-              {/* Password vs emailed-code sign-up */}
               <div className="flex gap-2" role="group" aria-label="How to create your account">
                 <button
                   type="button"
@@ -742,7 +717,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
               {!codeMode ? (
               <>
 
-              {/* Password Input */}
               <div className="space-y-1.5">
                 <label htmlFor="register-password" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Password
@@ -791,7 +765,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
                   </p>
                 )}
 
-                {/* Password Strength Indicator */}
                 {password && (
                   <div className="space-y-1.5 pt-1">
                     <div className="flex items-center justify-between text-[11px]">
@@ -810,7 +783,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
                         />
                       ))}
                     </div>
-                    {/* Micro requirement indicators */}
                     <div className="grid grid-cols-2 gap-x-2 gap-y-1 pt-1 text-[10px] text-slate-500 font-medium">
                       <div className="flex items-center gap-1">
                         <Check className={`w-3 h-3 ${reqs.length ? "text-emerald-500" : "text-slate-300"}`} />
@@ -833,7 +805,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
                 )}
               </div>
 
-              {/* Confirm Password Input */}
               <div className="space-y-1.5">
                 <label htmlFor="register-confirmPassword" className="block text-xs font-semibold text-slate-700 tracking-wide">
                   Confirm Password
@@ -977,7 +948,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
               </div>
               )}
 
-              {/* Terms Checkbox */}
               <div className="pt-1">
                 <label className="inline-flex items-center gap-2 cursor-pointer select-none">
                   <input
@@ -1008,7 +978,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
                 )}
               </div>
 
-              {/* Sign Up Button */}
               <button
                 type="submit"
                 disabled={isLoading || !inviteResolved}
@@ -1025,7 +994,6 @@ function RegistrationAttempt({ inviteToken }: { inviteToken: string }) {
             </>
             )}
 
-            {/* Sign in prompt footer */}
             <div className="mt-6 text-center">
               <span className="text-xs text-slate-500 font-normal">
                 Already have an account?{" "}

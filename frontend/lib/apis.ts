@@ -72,10 +72,7 @@ export function setActiveWorkspaceId(id: number) {
   writeCookie("active_workspace_id", String(id), 60 * 60 * 24 * 30);
 }
 
-/**
- * The session token. The cookie is the source of truth because server-rendered pages read it;
- * localStorage only mirrors it for older code paths.
- */
+/** Reads the session cookie with local storage as a fallback. */
 export function getAuthToken(): string | null {
   if (typeof window === "undefined") return null;
   return readCookie("token") || localStorage.getItem("token") || null;
@@ -100,7 +97,12 @@ export function setSession(
     document.cookie = `token=${encodeURIComponent(token)}; path=/; SameSite=Lax${secureCookieFlag()}`;
     localStorage.removeItem("token");
   }
-  if (activeWorkspaceId) setActiveWorkspaceId(activeWorkspaceId);
+  if (activeWorkspaceId) {
+    setActiveWorkspaceId(activeWorkspaceId);
+  } else if (activeWorkspaceId === null) {
+    localStorage.removeItem("active_workspace_id");
+    deleteCookie("active_workspace_id");
+  }
   announceSessionChange();
 }
 
@@ -366,7 +368,6 @@ export function refreshSessionIfStale(): Promise<void> {
       if (!logoutInFlight && getAuthToken() === token && typeof data?.access_token === "string") setSession(data.access_token);
     })
     .catch(() => {
-      // Offline or server unavailable: try again later.
     })
     .finally(() => {
       refreshInFlight = null;

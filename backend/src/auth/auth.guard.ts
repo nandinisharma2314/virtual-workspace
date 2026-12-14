@@ -123,8 +123,7 @@ export class AuthGuard implements CanActivate {
       throw new UnauthorizedException();
     }
 
-    // Older channel-invite emails embedded 7-day tokens (with a channelId claim) in the link;
-    // they must not work as login sessions.
+    // Channel invitation tokens cannot authenticate sessions.
     if (payload?.channelId !== undefined) {
       throw new UnauthorizedException();
     }

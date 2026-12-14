@@ -41,7 +41,6 @@ export class BoardsService {
     private readonly realtime: RealtimeService,
   ) {}
 
-  // --- Access ---
 
   private async isBoardMember(boardId: number, userId: number) {
     const [row] = await this.dbService.db
@@ -112,7 +111,6 @@ export class BoardsService {
     return result;
   }
 
-  // --- Boards ---
 
   async createBoard(
     userId: number,
@@ -437,7 +435,6 @@ export class BoardsService {
     };
   }
 
-  // --- Lists ---
 
   private async getListOfBoard(boardId: number, listId: number) {
     const [list] = await this.dbService.db
@@ -547,7 +544,6 @@ export class BoardsService {
     return { success: true, message: 'List deleted successfully' };
   }
 
-  // --- Cards ---
 
   async moveCard(boardId: number, dto: MoveCardDto, userId: number) {
     const { board, access } = await this.getBoardAccess(boardId, userId);

@@ -184,7 +184,6 @@ export default function TemplateModal({
         }`}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Close button */}
         <button
           onClick={onClose}
           aria-label="Close template gallery"
@@ -194,10 +193,8 @@ export default function TemplateModal({
           <X size={18} />
         </button>
 
-        {/* 1. GALLERY VIEW */}
         {view === 'gallery' && (
           <div className="flex w-full h-full">
-            {/* Modal Left Sub-sidebar */}
             <div className="w-[240px] sm:w-[250px] bg-gray-50/70 border-r border-gray-200/80 flex flex-col h-full shrink-0 select-none overflow-y-auto p-3.5 justify-between">
               <div className="space-y-4">
                 <nav className="space-y-1">
@@ -281,7 +278,6 @@ export default function TemplateModal({
 
             </div>
 
-            {/* Modal Main Content */}
             <div className="flex-1 overflow-y-auto bg-[#FAFBFC] p-6 sm:p-8 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
               {activeSection === 'boards' ? (
                 <div className="flex flex-col h-full w-full max-w-4xl mx-auto">
@@ -317,7 +313,6 @@ export default function TemplateModal({
                 </div>
               ) : (
                 <div className="max-w-4xl mx-auto space-y-6">
-                  {/* Search and Header */}
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-3 border-b border-gray-200/80">
                     <div>
                       <h2 className="text-xl font-bold text-gray-900">
@@ -352,7 +347,6 @@ export default function TemplateModal({
                     </div>
                   </div>
 
-                  {/* Category Pills */}
                   {!searchQuery && (
                     <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2.5">
                       {dynamicCategories.map(cat => {
@@ -380,7 +374,6 @@ export default function TemplateModal({
                     </div>
                   )}
 
-                  {/* Templates List */}
                   {filteredTemplates.length > 0 ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                       {filteredTemplates.map(template => {
@@ -390,7 +383,6 @@ export default function TemplateModal({
                             key={template.id}
                             className="bg-white rounded-2xl border border-gray-200/90 overflow-hidden flex flex-col shadow-2xs hover:shadow-lg hover:border-indigo-300 transition-all group"
                           >
-                            {/* Banner */}
                             <div className={`h-28 w-full relative overflow-hidden ${
                               template.bannerGradient
                                 ? `bg-gradient-to-br ${template.bannerGradient}`
@@ -406,7 +398,6 @@ export default function TemplateModal({
                               )}
                               <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-black/10" />
 
-                              {/* Floating Category Pill */}
                               <div className="absolute bottom-2 left-2.5 bg-white/95 backdrop-blur-md px-2 py-0.5 rounded-lg text-gray-800 shadow-2xs border border-white/60 flex items-center gap-1 text-[10px] font-bold">
                                 <span className="text-indigo-600">
                                   {getCategoryIcon(cat?.icon || 'business', "w-3 h-3")}
@@ -421,7 +412,6 @@ export default function TemplateModal({
                               )}
                             </div>
 
-                            {/* Content */}
                             <div className="p-4 flex flex-col flex-1">
                               <h3
                                 onClick={() => {
@@ -436,7 +426,6 @@ export default function TemplateModal({
                                 {template.tagline || `by ${template.author}`}
                               </p>
 
-                              {/* Card Footer */}
                               <div className="flex items-center justify-end text-xs text-gray-500 pt-2.5 mt-auto border-t border-gray-100">
                                 <div className="flex items-center gap-1.5">
                                   <button
@@ -478,12 +467,9 @@ export default function TemplateModal({
           </div>
         )}
 
-        {/* 2. DETAIL VIEW */}
         {view === 'detail' && (
           <div className="flex flex-col w-full h-full bg-white text-gray-900">
-            {/* Header Banner */}
             <div className="h-44 relative overflow-hidden bg-gradient-to-r from-blue-700 via-indigo-700 to-purple-800 flex flex-col justify-between shrink-0 shadow-xs">
-              {/* Overlay pattern */}
               <div
                 className="absolute inset-0 opacity-15"
                 style={{
@@ -527,11 +513,9 @@ export default function TemplateModal({
               </div>
             </div>
 
-            {/* Main Detail Area */}
             <div className="flex-1 overflow-y-auto bg-[#FAFBFC] [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden p-6 sm:p-8">
               <div className="max-w-4xl mx-auto space-y-6">
                 
-                {/* 3 Steps / Overview Card */}
                 <div className="bg-white rounded-2xl shadow-xs border border-gray-200/80 p-6 space-y-5">
                   <div className="border-b border-gray-100 pb-3 flex items-center justify-between">
                     <div>
@@ -550,7 +534,6 @@ export default function TemplateModal({
                   </div>
 
                   <div className="flex flex-col md:flex-row gap-6">
-                    {/* Left: Video / Graphic Preview */}
                     <div className="w-full md:w-1/2 shrink-0">
                       <div className="rounded-xl overflow-hidden shadow-xs border border-gray-200 relative group cursor-pointer aspect-video bg-gray-50 flex items-center justify-center">
                         <div className={`w-full h-full bg-gradient-to-br ${selectedTemplate.bannerGradient || 'from-indigo-600 to-purple-600'} flex items-center justify-center p-6 text-white text-center`}>
@@ -563,7 +546,6 @@ export default function TemplateModal({
                       </div>
                     </div>
 
-                    {/* Right: Steps */}
                     <div className="w-full md:w-1/2 flex flex-col justify-center gap-3">
                       {selectedTemplate.steps && selectedTemplate.steps.length > 0 ? (
                         selectedTemplate.steps.map((step, idx) => (
@@ -599,7 +581,6 @@ export default function TemplateModal({
                   </div>
                 </div>
 
-                {/* Pre-configured features summary banner */}
                 <div className="p-4 rounded-2xl bg-indigo-50/70 border border-indigo-100 flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
                     <div className="text-xs font-bold text-indigo-900 uppercase tracking-wide flex items-center gap-1.5">
@@ -629,7 +610,6 @@ export default function TemplateModal({
                   </div>
                 </div>
 
-                {/* Actions Bottom Bar */}
                 <div className="flex items-center justify-between pt-2">
                   <button
                     onClick={() => {

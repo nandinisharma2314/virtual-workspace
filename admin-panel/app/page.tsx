@@ -115,7 +115,6 @@ export default function AdminDashboardPage() {
           </div>
         )}
 
-        {/* KPI cards */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-5">
           <div className="bg-white rounded-2xl border border-gray-200/80 p-5 shadow-2xs flex flex-col justify-between">
             <div className="flex items-center justify-between">
@@ -180,7 +179,6 @@ export default function AdminDashboardPage() {
           </div>
         </div>
 
-        {/* Quick actions */}
         <div>
           <h2 className="text-sm font-black uppercase tracking-wider text-gray-600 mb-3">Quick Actions</h2>
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">

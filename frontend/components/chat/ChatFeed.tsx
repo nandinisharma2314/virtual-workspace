@@ -12,6 +12,7 @@ import type { Socket } from "socket.io-client";
 import InviteModal from "./InviteModal";
 import dynamic from "next/dynamic";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { recordWorkspaceVisit } from "@/lib/workspaceHistory";
 import {
   Video,
   Pin,
@@ -152,7 +153,6 @@ const AudioPlayer = ({ duration = 8, filename = "", url = "", fileId }: { durati
   );
 };
 
-/** Voice notes are recorded in the browser and uploaded as files (older ones were data URLs). */
 const isVoiceNote = (attachment?: ChatAttachment) =>
   Boolean(
     attachment &&
@@ -565,7 +565,12 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         });
         if (infoRes.ok) {
           const infoData = await infoRes.json();
-          if (!disposed) setInfo(infoData);
+          if (!disposed) {
+            setInfo(infoData);
+            if (typeof infoData.workspaceId === "number" && infoData.id === channelId && !channelId.startsWith("dm-")) {
+              recordWorkspaceVisit(infoData.workspaceId, "channel", channelId);
+            }
+          }
         }
       } catch {
         if (disposed) return;
@@ -1119,7 +1124,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
     <div className="flex-1 min-w-0 flex h-full overflow-hidden relative">
 
       <div className="flex-1 min-w-0 border-r border-gray-200/80 bg-white flex flex-col h-full overflow-hidden select-none">
-        {/* Top Header Bar */}
         <div className="shrink-0 border-b border-gray-200/80 bg-white z-10 px-4 sm:px-6 pt-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
@@ -1187,7 +1191,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
               </div>
             </div>
 
-            {/* Right actions */}
             <div className="flex items-center gap-2 shrink-0">
               <button
                 onClick={() => setIsWallpaperModalOpen(true)}
@@ -1226,7 +1229,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
             </div>
           </div>
 
-          {/* Navigation Tabs */}
           <div className="flex items-center gap-5 mt-3 -mb-px overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {tabs.map((tab) => {
               const isActive = activeTab === tab;
@@ -1276,7 +1278,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                 : {}
             }
           >
-            {/* Subtle ambient glass sheen on light mode, or dark overlay on wallpapers */}
             {!hasCustomBg ? (
               <div className="pointer-events-none absolute inset-0 overflow-hidden z-0">
                 <div className="absolute -top-24 -right-24 h-72 w-72 rounded-full bg-indigo-200/35 blur-3xl" />
@@ -1286,7 +1287,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
               <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-[0.4px] pointer-events-none z-0" />
             )}
 
-            {/* Pinned Banner */}
             {pinnedMessage && (
               <div className={`shrink-0 mx-5 mt-3 border rounded-xl p-2.5 px-3.5 flex items-center justify-between shadow-2xs relative z-10 ${
                 hasCustomBg
@@ -1328,10 +1328,8 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
               </div>
             )}
 
-            {/* Messages Container */}
             <div className="flex-1 min-h-0 px-5 pt-3 pb-2 flex flex-col justify-start space-y-4 overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden relative z-10">
 
-              {/* Conversation intro (or a way to reach it) */}
               {!loadError && hasOlder ? (
                 <div className="flex justify-center py-3">
                   <button
@@ -1511,7 +1509,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   </div>
 
                   <div className={`max-w-[78%] sm:max-w-[70%] min-w-0 flex flex-col ${isOwnMessage ? "items-end" : "items-start"}`}>
-                    {/* Sender Header */}
                     <div className={`flex items-baseline gap-2 mb-1 px-1 ${isOwnMessage ? "flex-row-reverse" : ""}`}>
                       <span className={`text-[12px] font-bold ${
                         hasCustomBg ? "text-white drop-shadow-sm" : "text-gray-800"
@@ -1531,7 +1528,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                       )}
                     </div>
 
-                    {/* Message Bubble */}
                     {inlineEditMessageId === m.id ? (
                       <div className="mt-1 mb-2 w-full min-w-[240px]">
                         <textarea
@@ -1611,7 +1607,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                       </div>
                     )}
 
-                    {/* Attachment Card if present */}
                     {m.attachment && (
                       isVoiceNote(m.attachment) ? (
                         <AudioPlayer filename={m.attachment.name} url={m.attachment.url} fileId={m.attachment.fileId} />
@@ -1644,7 +1639,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                       )
                     )}
 
-                    {/* Code Block if present */}
                     {m.codeBlock && (
                       <div className={`mt-2 border rounded-2xl p-2.5 px-3 font-mono text-[11.5px] relative max-w-xl shadow-2xs ${
                         hasCustomBg
@@ -1669,7 +1663,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                       </div>
                     )}
 
-                    {/* Thread Reply Banner if present */}
                     {replies.length > 0 && (() => {
                       const lastReplyTime = formatLastReply(replies[replies.length - 1]);
                       return (
@@ -1703,9 +1696,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Bottom Chat Input Bar */}
             <div className="shrink-0 px-5 pb-4 pt-2 transition-colors relative z-10 bg-transparent">
-              {/* Typing indicator */}
               {typingUsers.length > 0 && (
                 <div className="flex items-center gap-2 mb-2 px-1 animate-in fade-in duration-200">
                   <div className="flex gap-1 items-center">
@@ -1729,7 +1720,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   : "border border-white/90 ring-1 ring-gray-200/70 bg-white/80 shadow-[0_4px_20px_rgba(15,23,42,0.06)]"
               }`}>
 
-                {/* Pending Attachment UI */}
                 {pendingAttachment && (
                   <div className={`flex items-center gap-3 border rounded-xl p-2 px-3 shadow-2xs mb-2 ${
                     hasCustomBg ? "bg-slate-800/90 border-white/20 text-white" : "border-gray-200/90 bg-gray-50"
@@ -1788,7 +1778,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                     />
                   )}
 
-                  {/* Emoji Picker Popover */}
                   {showEmojiPicker && (
                     <div className="absolute bottom-full mb-3 right-0 shadow-2xl rounded-2xl overflow-hidden z-50">
                       <EmojiPicker
@@ -1803,7 +1792,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   )}
                 </div>
 
-                {/* Input Toolbar */}
                 <div className={`flex items-center justify-between pt-1 border-t ${
                   hasCustomBg ? "border-white/15" : "border-gray-100"
                 }`}>
@@ -2259,7 +2247,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         </div>
       )}
 
-      {/* Task Edit Modal */}
       {taskToEdit && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden flex flex-col">
@@ -2318,7 +2305,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         </div>
       )}
 
-      {/* Task Delete Modal */}
       {taskToDelete && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden flex flex-col">
@@ -2373,7 +2359,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         </div>
       )}
 
-      {/* Add Task Modal */}
       {isAddTaskOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
           <div className="bg-white rounded-2xl shadow-xl w-full max-w-md overflow-hidden flex flex-col animate-in fade-in zoom-in-95 duration-150">
@@ -2566,7 +2551,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         />
       )}
 
-      {/* Chat Wallpaper & Template Modal */}
       <ChatWallpaperModal
         isOpen={isWallpaperModalOpen}
         onClose={() => setIsWallpaperModalOpen(false)}
@@ -2578,7 +2562,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         onResetDefault={handleResetDefaultWallpaper}
       />
 
-      {/* Incoming Call Banner */}
       {incomingCallOffer && !isInCall && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-50 bg-gray-900 text-white px-5 py-3 rounded-2xl shadow-2xl flex items-center gap-4 animate-in slide-in-from-top-4 border border-gray-700">
           <div className="w-10 h-10 bg-indigo-500 rounded-full flex items-center justify-center animate-pulse shadow-lg shadow-indigo-500/30">
@@ -2609,7 +2592,6 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         </div>
       )}
 
-      {/* Video Call Overlay */}
       {isInCall && (
         <VideoCall
           socket={connectedSocket}

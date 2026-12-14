@@ -403,7 +403,6 @@ export default function ChatSidebar({
 
   return (
     <div className="w-full md:w-[230px] lg:w-[240px] shrink-0 border-r border-gray-200/80 bg-white flex flex-col h-full overflow-hidden select-none relative">
-      {/* Header */}
       <div className="h-12 shrink-0 border-b border-gray-200/80 px-4 flex items-center justify-between">
         <h2 className="text-[17px] font-black tracking-tight text-gray-900">
           Chat
@@ -430,7 +429,6 @@ export default function ChatSidebar({
         </div>
       </div>
 
-      {/* New direct message picker */}
       {isDMPickerOpen && (
         <div className="absolute left-2 right-2 top-12 z-30 rounded-xl border border-gray-200 bg-white shadow-xl p-2">
           <div className="flex items-center gap-2 rounded-lg border border-gray-200 px-2 py-1.5 mb-2">
@@ -480,7 +478,6 @@ export default function ChatSidebar({
       )}
 
       <div className="flex-1 min-h-0 px-2.5 py-2 flex flex-col gap-1.5 overflow-y-auto">
-        {/* Channels Section */}
         <div className="shrink-0">
           {workspaceInvitations.length > 0 && (
             <div className="mb-2 bg-gradient-to-br from-indigo-50 via-blue-50 to-purple-50 rounded-xl p-2.5 border border-indigo-200/70 shadow-xs">
@@ -585,7 +582,6 @@ export default function ChatSidebar({
           </div>
         </div>
 
-        {/* Direct Messages Section */}
         <div className="shrink-0 pt-1.5 border-t border-gray-100">
           <div className="flex items-center justify-between px-2 mb-1">
             <span className="text-[12px] font-black uppercase tracking-wider text-gray-400">
@@ -649,7 +645,6 @@ export default function ChatSidebar({
           </div>
         </div>
 
-        {/* Teams Section */}
         <div className="shrink-0 pt-1.5 border-t border-gray-100">
           <div className="flex items-center justify-between px-2 mb-1">
             <span className="text-[12px] font-black uppercase tracking-wider text-gray-400">

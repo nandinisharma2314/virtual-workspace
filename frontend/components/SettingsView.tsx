@@ -460,7 +460,6 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
       <main className="flex-1 overflow-y-auto bg-[#FAFBFC]">
         <div className="mx-auto max-w-5xl p-4 sm:p-6 flex flex-col md:flex-row gap-6 md:gap-8">
 
-          {/* Settings Sidebar */}
           <nav className="w-full md:w-56 shrink-0 flex md:flex-col gap-1 overflow-x-auto" aria-label="Settings sections">
             {TABS.map(tab => (
               <button
@@ -479,7 +478,6 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
             ))}
           </nav>
 
-          {/* Settings Content */}
           <div className="flex-1 min-w-0">
             <div className="rounded-2xl border border-gray-200/80 bg-white p-4 sm:p-6 shadow-xs relative overflow-hidden">
 
@@ -544,14 +542,18 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
                       </p>
                     </div>
                     <div className="space-y-1.5">
-                      <span className="text-[13px] font-bold text-gray-700">Role in {currentWorkspace?.name || "this workspace"}</span>
+                      <span className="text-[13px] font-bold text-gray-700">
+                        {currentWorkspace ? `Role in ${currentWorkspace.name}` : "Workspace"}
+                      </span>
                       <p className="px-1 py-2.5 text-[13px] font-semibold text-gray-600">
-                        {currentWorkspace?.isOwner ? "Owner" : currentMember?.customRoleLabel || currentMember?.roleName || "Member"}
+                        {currentWorkspace
+                          ? currentWorkspace.isOwner ? "Owner" : currentMember?.customRoleLabel || currentMember?.roleName || "Member"
+                          : "No workspace yet"}
                       </p>
                     </div>
                     <div className="space-y-1.5">
                       <label htmlFor="settings-username" className="text-[13px] font-bold text-gray-700">
-                        Username in {currentWorkspace?.name || "this workspace"}
+                        Username in {currentWorkspace?.name || "your workspace"}
                       </label>
                       <div className="relative">
                         <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-gray-400">@</span>
@@ -561,13 +563,16 @@ function SettingsForm({ profile, onProfileChange }: { profile: Profile; onProfil
                           maxLength={64}
                           value={username}
                           readOnly={isSaving}
+                          disabled={!currentWorkspace}
                           onChange={(e) => setUsername(e.target.value)}
                           placeholder="alex"
-                          className={`${inputClass} pl-7`}
+                          className={`${inputClass} pl-7 ${!currentWorkspace ? "opacity-50" : ""}`}
                         />
                       </div>
                       <p className="text-[11px] font-medium text-gray-400">
-                        Unique in this workspace. Letters, numbers, . _ -
+                        {!currentWorkspace
+                          ? "Create a workspace first — your @username lives inside it."
+                          : "Unique in this workspace. Letters, numbers, . _ -"}
                       </p>
                     </div>
                     <div className="space-y-1.5 sm:col-span-2">

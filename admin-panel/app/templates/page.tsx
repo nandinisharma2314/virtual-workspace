@@ -178,7 +178,6 @@ export default function AdminTemplatesPage() {
       <AdminTopbar title="Channel & Board Templates" subtitle="Configure starter blueprints for project boards and chat spaces" />
 
       <div className="flex-1 overflow-y-auto p-8 space-y-6">
-        {/* Actions Bar */}
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-sm font-black text-gray-900">Templates Catalog</h2>
@@ -213,7 +212,6 @@ export default function AdminTemplatesPage() {
           </div>
         </div>
 
-        {/* Templates Grid */}
         {loading ? (
           <div className="py-24 flex items-center justify-center text-gray-400 gap-2">
             <Loader2 className="animate-spin" size={20} />
@@ -277,7 +275,6 @@ export default function AdminTemplatesPage() {
           </div>
         )}
 
-        {/* Create Modal */}
         {isModalOpen && (
           <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-150">
             <div ref={createDialogRef} role="dialog" aria-modal="true" aria-labelledby="create-template-title" className="bg-white rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-gray-100 max-h-[90vh] overflow-y-auto">

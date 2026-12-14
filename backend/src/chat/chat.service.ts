@@ -89,7 +89,6 @@ export class ChatService {
     private readonly realtime: RealtimeService,
   ) {}
 
-  // --- Access control ---
 
   /** Normalises direct-message ids to dm-<lower>-<higher>; other ids are returned unchanged. */
   getCanonicalDmChannelId(channelId: string, currentUserId?: number): string {
@@ -270,7 +269,7 @@ export class ChatService {
     const isCreator = channel.creatorId === userId;
 
     if (!channel.workspaceId) {
-      // Legacy channels created without a workspace: creator and accepted members only.
+      // Workspace-less channels are visible to their creator and accepted members.
       const canRead =
         isCreator || (await this.isAcceptedMember(channel.id, userId));
       return { channel, workspaceId: null, canRead, canManage: isCreator };
@@ -279,11 +278,7 @@ export class ChatService {
     const access = await this.tryWorkspaceAccess(userId, channel.workspaceId);
     if (!access) return NO_ACCESS;
 
-    const isWorkspaceAdmin = hasPermission(access, 'workspace:manage');
-    const isTeamManager =
-      hasPermission(access, 'teams:manage') || isWorkspaceAdmin;
     const isGeneral = channel.id === generalChannelId(channel.workspaceId);
-    const isTeamChannel = channel.teamId !== null;
     const canRead =
       isGeneral ||
       isCreator ||
@@ -295,12 +290,21 @@ export class ChatService {
       canRead,
       canManage:
         canRead &&
-        (isGeneral
-          ? isWorkspaceAdmin
-          : isTeamChannel
-            ? isTeamManager
-            : isCreator),
+        this.canManageWorkspaceChannel(channel, userId, access, isGeneral),
     };
+  }
+
+  private canManageWorkspaceChannel(
+    channel: Pick<typeof channels.$inferSelect, 'creatorId' | 'teamId'>,
+    userId: number,
+    access: WorkspaceAccess,
+    isGeneral: boolean,
+  ) {
+    const managesWorkspace = hasPermission(access, 'workspace:manage');
+    if (isGeneral) return managesWorkspace;
+    if (channel.teamId !== null)
+      return managesWorkspace || hasPermission(access, 'teams:manage');
+    return channel.creatorId === userId;
   }
 
   async checkChannelAccess(
@@ -378,7 +382,6 @@ export class ChatService {
     return { canJoin, canHost };
   }
 
-  // --- Messages ---
 
   private mapMessage(m: {
     id: number;
@@ -437,7 +440,7 @@ export class ChatService {
     const canonicalChannelId = this.getCanonicalDmChannelId(channelId, userId);
     await this.requireChannelAccess(canonicalChannelId, userId);
 
-    // Older DM messages may be stored under the reversed id (dm-<high>-<low>).
+    // Read both participant-ID orders for direct messages.
     const channelIds = [canonicalChannelId];
     const participants = this.parseDmParticipants(canonicalChannelId);
     if (participants) {
@@ -644,11 +647,13 @@ export class ChatService {
     return { reactions, channelId: msg.channelId };
   }
 
-  // --- Channels ---
 
   async getChannelsForUser(userId: number, workspaceId?: number) {
     if (!workspaceId) return [];
-    await this.workspacesService.requireAccess(userId, workspaceId);
+    const access = await this.workspacesService.requireAccess(
+      userId,
+      workspaceId,
+    );
     const generalId =
       await this.workspacesService.ensureGeneralChannelFor(workspaceId);
 
@@ -682,6 +687,7 @@ export class ChatService {
         name: channels.name,
         description: channels.description,
         creatorId: channels.creatorId,
+        teamId: channels.teamId,
         bgGradient: channels.bgGradient,
         isTemplate: channels.isTemplate,
         isPrivate: channels.isPrivate,
@@ -739,10 +745,18 @@ export class ChatService {
 
     const unreadByChannel = await this.countUnread(userId, channelIds);
 
-    return visible.map(({ latestMessage: last, ...c }) => {
+    return visible.map(({ latestMessage: last, teamId, ...c }) => {
       return {
         ...c,
         isGeneral: c.id === generalId,
+        canInvite:
+          c.id !== generalId &&
+          this.canManageWorkspaceChannel(
+            { ...c, teamId },
+            userId,
+            access,
+            false,
+          ),
         membersCount:
           c.id === generalId
             ? (workspaceCount?.count ?? 1)
@@ -1210,7 +1224,12 @@ export class ChatService {
    * invitation instead (if the inviter may invite members); the response never reveals whether
    * an email is registered elsewhere on the platform.
    */
-  async addMemberByEmail(channelId: string, email: string, inviterId: number) {
+  async addMemberByEmail(
+    channelId: string,
+    email: string,
+    inviterId: number,
+    workspaceMembersOnly = false,
+  ) {
     const access = await this.requireChannelAccess(channelId, inviterId, true);
     const channel = access.channel;
     if (!channel || !access.workspaceId) {
@@ -1243,6 +1262,10 @@ export class ChatService {
       : false;
 
     if (!user || !isWorkspaceMember) {
+      if (workspaceMembersOnly)
+        throw new BadRequestException(
+          'Invite this person to the workspace before adding them to a channel.',
+        );
       const workspaceAccess = await this.workspacesService.requireAccess(
         inviterId,
         access.workspaceId,
@@ -1790,6 +1813,7 @@ export class ChatService {
     return {
       id: channel.id,
       name: cleanChannelName(channel.name),
+      workspaceId: access.workspaceId,
       description: channel.description || '',
       creatorId: channel.creatorId,
       teamId: channel.teamId ?? null,

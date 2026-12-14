@@ -199,7 +199,6 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
 
   return (
     <div className="flex flex-col w-full h-full bg-[#FAFBFC] overflow-y-auto">
-      {/* Header */}
       <div className="shrink-0 border-b border-gray-200/80 bg-white flex flex-col select-none px-6 py-5">
         <div className="flex items-center justify-between gap-4">
           <div>
@@ -220,7 +219,6 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
           )}
         </div>
 
-        {/* Toolbar */}
         <div className="flex items-center justify-between mt-6">
           <div className="relative w-64">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
@@ -257,7 +255,6 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
         </div>
       </div>
 
-      {/* Content */}
       <div className="p-6">
         {loading ? (
           <div className="flex justify-center items-center py-20">
@@ -403,7 +400,6 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
         )}
       </div>
 
-      {/* Create Project Modal */}
       {canOpenCreate && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div ref={createDialogRef} role="dialog" aria-modal="true" aria-labelledby="create-project-dialog-title" tabIndex={-1} className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">

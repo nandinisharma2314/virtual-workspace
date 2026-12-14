@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsEmail,
   IsIn,
   IsNotEmpty,
@@ -65,17 +66,17 @@ export class CreateUserDto {
   @IsString()
   inviteToken?: string;
 
-  /**
-   * One-time token proving ownership of `email`, obtained by verifying the 6-digit
-   * pre-signup code (Slack's email-first sign-up). Optional for API compatibility;
-   * the web flow always sends it for direct sign-ups.
-   */
+  /** Single-use token issued after verifying the email code. */
   @IsOptional()
   @IsString()
   @MaxLength(255)
   emailVerificationToken?: string;
 
-  /** Direct sign-up wizard: name the new workspace instead of the auto default. */
+  /** Skips default workspace creation for accounts without memberships. */
+  @IsOptional()
+  @IsBoolean()
+  deferWorkspaceCreation?: boolean;
+
   @IsOptional()
   @Trim()
   @IsString()

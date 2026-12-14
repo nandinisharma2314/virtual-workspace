@@ -23,7 +23,7 @@ export class SprintsService {
     private readonly workspacesService: WorkspacesService,
   ) {}
 
-  /** Sprints of a workspace, including older sprints linked only through their project. */
+  /** Lists sprints assigned to the workspace directly or through a project. */
   private inWorkspace(workspaceId: number) {
     const workspaceProjects = this.dbService.db
       .select({ id: schema.projects.id })

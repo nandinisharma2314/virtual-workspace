@@ -72,7 +72,6 @@ export default function InviteModal({ isOpen, onClose, channelId, channelName, o
           <X size={20} />
         </button>
 
-        {/* Top Illustration Area */}
         <div className="h-[180px] sm:h-[220px] bg-[#FDF5EC] relative flex items-center justify-center w-full border-b border-gray-100">
           <div className="relative w-full h-full max-w-[280px]">
              <Image
@@ -85,7 +84,6 @@ export default function InviteModal({ isOpen, onClose, channelId, channelName, o
           </div>
         </div>
 
-        {/* Content Area */}
         <div className="p-6 sm:p-8 pb-4 flex-1 flex flex-col">
           <h2 className="text-[22px] font-black text-gray-900 mb-3 tracking-tight">
             Invite people{channelName ? ` to ${channelName}` : ""}
@@ -110,7 +108,6 @@ export default function InviteModal({ isOpen, onClose, channelId, channelName, o
           {error && <p className="mt-2 text-[13px] font-semibold text-red-600">{error}</p>}
         </div>
 
-        {/* Footer */}
         <div className="px-6 sm:px-8 pb-8 pt-2 flex items-center justify-end mt-auto">
           <button
             onClick={handleInvite}

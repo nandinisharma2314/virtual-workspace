@@ -143,7 +143,6 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
 
   return (
     <div className="flex-1 min-h-0 flex flex-col bg-[#FAFBFC] overflow-hidden select-none w-full">
-      {/* Board Toolbar */}
       <div className="h-12 border-b border-gray-100 px-5 bg-white flex items-center justify-between shrink-0">
         {canCreateTask ? (
           <button
@@ -182,7 +181,6 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                 }}
                 className="flex flex-col justify-between rounded-2xl border border-gray-200/80 bg-[#F4F6F8]/60 p-2.5 sm:p-3 shadow-2xs overflow-hidden min-h-[240px] xl:h-full xl:min-h-0"
               >
-                {/* Column Header */}
                 <div className="flex items-center justify-between shrink-0 mb-2 px-1">
                   <div className="flex items-center gap-2 min-w-0">
                     <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${col.dotClass}`} />
@@ -201,7 +199,6 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
                   )}
                 </div>
 
-                {/* Column Tasks Container */}
                 <div className="flex-1 min-h-0 overflow-y-auto space-y-2 p-0.5">
                   {colTasks.length > 0 ? (
                     colTasks.map((task) => (
@@ -299,7 +296,6 @@ export default function ProjectBoard({ projectId }: { projectId?: string }) {
         onTaskUpdated={reload}
       />
 
-      {/* Add Task Modal */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
           <div ref={addTaskDialogRef} role="dialog" aria-modal="true" aria-labelledby="project-add-task-dialog-title" tabIndex={-1} onKeyDown={handleAddTaskDialogKeyDown} className="bg-white rounded-2xl w-full max-w-md overflow-hidden shadow-2xl animate-in fade-in zoom-in-95 duration-200">

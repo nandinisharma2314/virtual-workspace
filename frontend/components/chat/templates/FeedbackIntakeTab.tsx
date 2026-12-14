@@ -21,7 +21,7 @@ type TriageIssue = {
   status: string;
   author: string;
   createdAt?: string;
-  /** Free-text time from older versions ("Just now"). */
+  /** Free-text time used when a timestamp is unavailable. */
   time?: string;
 };
 
@@ -110,7 +110,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
     return (
       <div className="flex-1 overflow-y-auto bg-gray-50/50 p-6">
         <div className="max-w-5xl mx-auto space-y-6">
-          {/* Header */}
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-xl font-extrabold text-gray-900 flex items-center gap-2">
@@ -128,7 +127,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
             </div>
           </div>
 
-          {/* Filter Pills */}
           <div className="flex items-center gap-2 overflow-x-auto pb-1">
             {['all', 'Bug', 'Feature', 'Enhancement', 'UX', 'Incoming', 'Investigating', 'Triaged', 'Resolved'].map((type) => (
               <button
@@ -143,7 +141,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
             ))}
           </div>
 
-          {/* Issue Cards */}
           <div className="space-y-3">
             {filteredIssues.length > 0 ? (
               filteredIssues.map((issue) => (
@@ -180,7 +177,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
                     </div>
                   </div>
 
-                  {/* Status Dropdown */}
                   <div className="flex items-center gap-2 self-end sm:self-center">
                     <select
                       value={issue.status}
@@ -304,7 +300,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
   return (
     <div className="flex-1 overflow-y-auto bg-gray-50/50 p-8">
       <div className="max-w-4xl mx-auto space-y-6">
-        {/* Hero Card */}
         <div className="bg-gradient-to-r from-blue-700 via-indigo-800 to-purple-900 rounded-2xl p-8 text-white shadow-md relative overflow-hidden">
           <div className="relative z-10">
             <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold uppercase tracking-wider mb-3">
@@ -331,7 +326,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
           </div>
         </div>
 
-        {/* Action Card */}
         <div className="bg-[#E8F2FA] rounded-2xl border border-blue-200/80 p-6 flex items-center justify-between">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shadow-sm">
@@ -350,7 +344,6 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
           </button>
         </div>
 
-        {/* 3 Steps */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <div className="bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
             <div className="w-8 h-8 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center font-bold mb-3 text-xs">1</div>

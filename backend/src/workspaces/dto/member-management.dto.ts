@@ -20,7 +20,7 @@ export class InviteMemberDto {
   @IsNotEmpty()
   email: string;
 
-  /** Optional: invitees can join without a role; the owner assigns custom roles later. */
+  /** A missing role allows the invitee to join with default permissions. */
   @IsOptional()
   @IsInt()
   @Min(1)
@@ -47,27 +47,6 @@ export class UpdateMemberDto {
   status?: (typeof MEMBER_STATUSES)[number];
 }
 
-/** A signed-out visitor asks to join a workspace by its URL slug. */
-export class RequestJoinDto {
-  @Trim()
-  @IsEmail()
-  @IsNotEmpty()
-  @MaxLength(255)
-  email: string;
-
-  @IsOptional()
-  @Trim()
-  @IsString()
-  @MaxLength(255)
-  name?: string;
-
-  @IsOptional()
-  @Trim()
-  @IsString()
-  @MaxLength(500)
-  message?: string;
-}
-
 /** The caller's own per-workspace handle (@name). */
 export class UpdateUsernameDto {
   @Trim()
@@ -79,14 +58,6 @@ export class UpdateUsernameDto {
       'usernames start with a letter or number and may contain letters, numbers, periods, underscores, and hyphens',
   })
   username: string;
-}
-
-/** Approving a join request optionally carries the role to invite them with. */
-export class DecideJoinRequestDto {
-  @IsOptional()
-  @IsInt()
-  @Min(1)
-  roleId?: number;
 }
 
 export class AcceptInviteDto {

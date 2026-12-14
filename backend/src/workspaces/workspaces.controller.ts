@@ -25,9 +25,7 @@ import {
 import { CreateRoleDto, UpdateRoleDto } from './dto/create-role.dto.js';
 import {
   AcceptInviteDto,
-  DecideJoinRequestDto,
   InviteMemberDto,
-  RequestJoinDto,
   TransferOwnershipDto,
   UpdateMemberDto,
   UpdateUsernameDto,
@@ -77,18 +75,6 @@ export class PublicWorkspacesController {
     res.redirect(302, redirectUrl);
   }
 
-  /** Signed-out join request for the workspace at this slug (Slack's domain join). */
-  @UseGuards(ThrottlerGuard)
-  @Throttle({ default: { limit: 10, ttl: 60_000 } })
-  @Post(':slug/join-requests')
-  requestJoin(@Param('slug') slug: string, @Body() dto: RequestJoinDto) {
-    return this.workspacesService.requestJoinWorkspace(
-      slug,
-      dto.email,
-      dto.name,
-      dto.message,
-    );
-  }
 }
 
 @Controller('workspaces')
@@ -144,58 +130,6 @@ export class WorkspacesController {
     return this.workspacesService.getMyInvites(req.user.sub);
   }
 
-  /** Join requests: incoming (for workspaces the caller can invite to) + own outgoing. */
-  @Get('join-requests/mine')
-  getMyJoinRequests(@Req() req: AuthenticatedRequest) {
-    return this.workspacesService.getMyJoinRequests(req.user.sub);
-  }
-
-  @Get(':id/join-requests')
-  getWorkspaceJoinRequests(
-    @Req() req: AuthenticatedRequest,
-    @Param('id', ParseIdPipe) id: number,
-  ) {
-    return this.workspacesService.getWorkspaceJoinRequests(id, req.user.sub);
-  }
-
-  @Get(':id/join-requests/mine')
-  getJoinRequestStatus(
-    @Req() req: AuthenticatedRequest,
-    @Param('id', ParseIdPipe) id: number,
-  ) {
-    return this.workspacesService.getJoinRequestStatus(id, req.user.sub);
-  }
-
-  @Post(':id/join-requests/:requestId/accept')
-  acceptJoinRequest(
-    @Req() req: AuthenticatedRequest,
-    @Param('id', ParseIdPipe) id: number,
-    @Param('requestId', ParseIdPipe) requestId: number,
-    @Body() dto: DecideJoinRequestDto,
-  ) {
-    return this.workspacesService.decideJoinRequest(
-      id,
-      requestId,
-      req.user.sub,
-      true,
-      dto?.roleId,
-    );
-  }
-
-  @Post(':id/join-requests/:requestId/decline')
-  declineJoinRequest(
-    @Req() req: AuthenticatedRequest,
-    @Param('id', ParseIdPipe) id: number,
-    @Param('requestId', ParseIdPipe) requestId: number,
-  ) {
-    return this.workspacesService.decideJoinRequest(
-      id,
-      requestId,
-      req.user.sub,
-      false,
-    );
-  }
-
   @Get(':id')
   getWorkspace(
     @Req() req: AuthenticatedRequest,
@@ -245,7 +179,6 @@ export class WorkspacesController {
     );
   }
 
-  // --- Roles Management ---
 
   @Get(':id/roles')
   getRoles(
@@ -286,7 +219,6 @@ export class WorkspacesController {
     return this.workspacesService.deleteRole(id, roleId, userId);
   }
 
-  // --- Members Management ---
 
   @Get(':id/members')
   getMembers(
@@ -336,7 +268,6 @@ export class WorkspacesController {
     return this.workspacesService.removeMember(id, targetUserId, currentUserId);
   }
 
-  // --- Invitations ---
 
   @Get(':id/invites')
   getInvites(

@@ -56,7 +56,7 @@ export default function ChatView() {
     }
   }
 
-  // Links such as /chat?channel=<id> select that channel (also when the link changes later).
+  // The channel query parameter controls the selected conversation.
   const [handledChannelParam, setHandledChannelParam] = useState(channelParam);
   if (channelParam !== handledChannelParam) {
     setHandledChannelParam(channelParam);

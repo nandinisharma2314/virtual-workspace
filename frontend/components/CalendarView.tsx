@@ -319,7 +319,6 @@ export default function CalendarView() {
   return (
     <div data-calendar-page className="flex-1 min-h-0 bg-white rounded-2xl border border-gray-200/80 shadow-2xs overflow-hidden flex select-none">
 
-      {/* Sidebar */}
       <div className="hidden md:flex w-[220px] shrink-0 border-r border-gray-200/80 bg-[#FAFBFC] flex-col">
         {canScheduleMeetings && (
           <div className="p-4 border-b border-gray-200/80">
@@ -338,7 +337,6 @@ export default function CalendarView() {
         )}
 
         <div className="p-4 flex-1 overflow-y-auto">
-          {/* Mini calendar */}
           <div className="mb-6">
             <div className="flex items-center justify-between mb-3 text-gray-800 font-black text-[13px]">
               <span>{monthYearLabel}</span>
@@ -388,10 +386,8 @@ export default function CalendarView() {
         </div>
       </div>
 
-      {/* Main Calendar Area */}
       <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-white">
 
-        {/* Header Toolbar */}
         <div className="min-h-[60px] border-b border-gray-100 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 sm:gap-4">
             <h2 className="text-[17px] sm:text-[20px] font-black text-gray-900 flex items-center gap-2">
@@ -438,7 +434,6 @@ export default function CalendarView() {
           </div>
         </div>
 
-        {/* Days of Week Header */}
         <div className="grid grid-cols-7 border-b border-gray-100 bg-gray-50/30 shrink-0">
           {calendarWeekdays.map(day => (
             <div key={day} className="py-2.5 text-center text-[10px] sm:text-[12px] font-black text-gray-500 border-r border-gray-100 last:border-r-0 uppercase tracking-wider">
@@ -457,7 +452,6 @@ export default function CalendarView() {
           </div>
         )}
 
-        {/* Grid */}
         <div aria-label={`${monthYearLabel} calendar events`} role="region" className="flex-1 min-h-0 grid grid-cols-7 bg-gray-50/50 overflow-y-auto" style={{ gridTemplateRows: `repeat(${gridWeeks.length}, minmax(90px, 1fr))` }}>
           {gridWeeks.flat().map((cell) => {
             const isToday = cell.key === todayKey;
@@ -516,7 +510,6 @@ export default function CalendarView() {
         </div>
       </div>
 
-      {/* Meeting details */}
       {selectedMeeting && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-gray-900/30 backdrop-blur-sm p-4" onClick={() => setSelectedMeeting(null)}>
           <div ref={meetingDialogRef} className="w-full max-w-md rounded-2xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true" aria-labelledby="calendar-meeting-title">

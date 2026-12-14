@@ -1,7 +1,4 @@
 /**
- * Regression tests for the launch-readiness fixes: invitations, live-chat access, profile
- * photos, time zones, input validation, sprints, meetings, unread counts and file/document rules.
- *
  * Run against a dedicated database only:
  *   DATABASE_URL=postgresql://user:pass@localhost:5432/workflow_test npm run test:e2e
  */
@@ -92,7 +89,7 @@ describe('Launch readiness (e2e)', () => {
     };
   }
 
-  // Workspaces no longer seed built-in roles; tests create the roles they need on demand.
+  // Each test workspace provisions the roles it needs.
   const roleFixtures: Record<string, string[]> = {
     Manager: [
       'members:invite', 'members:assign_role', 'projects:create', 'projects:read_all',
@@ -359,49 +356,41 @@ describe('Launch readiness (e2e)', () => {
       });
     });
 
-    it('keeps request status private and commits only one admin decision before delivery', async () => {
-      const owner = await register('joinowner');
-      const applicant = await register('joinapplicant');
-      const other = await register('joinother');
-      const role = await roleId(owner, 'Normal Employee');
-      const [workspace] = await db.select({ slug: schema.workspaces.slug }).from(schema.workspaces)
-        .where(eq(schema.workspaces.id, owner.workspaceId));
-      const endpoint = `/workspaces/public/${workspace.slug}/join-requests`;
-      const submit = () => api().post(endpoint).send({ email: applicant.email }).expect(201);
-      expect(responseObject((await submit()).body).alreadyRequested).toBe(false);
-      expect(responseObject((await submit()).body).alreadyRequested).toBe(true);
-      const statusPath = `/workspaces/${owner.workspaceId}/join-requests/mine`;
-      await api().get(statusPath).expect(401);
-      expect(responseObject((await api().get(statusPath).set(auth(applicant)).expect(200)).body)).toMatchObject({
-        request: null, inviteToken: null, emailVerified: false,
-      });
-      await db.update(schema.users).set({ emailVerifiedAt: new Date() })
-        .where(sql`${schema.users.id} in (${applicant.id}, ${other.id})`);
-      expect(responseObject((await api().get(statusPath).set(auth(other)).expect(200)).body).request).toBeNull();
-      const pending = responseObject((await api().get(statusPath).set(auth(applicant)).expect(200)).body);
-      const requestId = responseId(responseObject(pending.request).id);
-      expect(responseObject(pending.request).status).toBe('pending');
-      const decision = `/workspaces/${owner.workspaceId}/join-requests/${requestId}`;
-      await api().post(`${decision}/accept`).set(auth(owner)).send({}).expect(400);
+    it('removes workspace access requests and preserves email invitations', async () => {
+      const owner = await register('invitationowner');
+      const recipient = await register('invitationrecipient');
+      const [workspace] = await db.select({ slug: schema.workspaces.slug })
+        .from(schema.workspaces).where(eq(schema.workspaces.id, owner.workspaceId));
+      await api().post(`/workspaces/public/${workspace.slug}/join-requests`)
+        .send({ email: recipient.email }).expect(404);
+      await api().get(`/workspaces/${owner.workspaceId}/join-requests`)
+        .set(auth(owner)).expect(404);
+      await join(owner, recipient);
+    });
 
-      const deliver = jest.spyOn(app.get(MailService), 'sendWorkspaceInvitation')
-        .mockRejectedValue(new Error('mail unavailable'));
-      try {
-        const approve = () => api().post(`${decision}/accept`).set(auth(owner)).send({ roleId: role });
-        const results = await Promise.all([approve(), approve()]);
-        expect(results.map(({ status }) => status).sort()).toEqual([201, 404]);
-        expect(responseObject(results.find(({ status }) => status === 201)?.body).invitationDelivery).toBe('failed');
-        expect(deliver).toHaveBeenCalledTimes(1);
-        await api().post(`${decision}/decline`).set(auth(owner)).send({}).expect(404);
-        const approved = responseObject((await api().get(statusPath).set(auth(applicant)).expect(200)).body);
-        expect(responseObject(approved.request).status).toBe('accepted');
-        const token = responseText(approved.inviteToken);
-        const [invitation] = await db.select().from(schema.workspaceInvites).where(eq(schema.workspaceInvites.token, token));
-        expect(invitation.roleId).toBe(role);
-        expect(responseObject((await api().get(statusPath).set(auth(other)).expect(200)).body).inviteToken).toBeNull();
-      } finally {
-        deliver.mockRestore();
-      }
+    it('separates channel invitations from workspace invitations in the overview', async () => {
+      const owner = await register('channeloverviewowner');
+      const member = await register('channeloverviewmember');
+      const outsider = await register('channeloverviewoutsider');
+      await join(owner, member);
+      const created = await api().post('/chat/channels').set(inWs(owner)).send({ name: 'Overview channel' }).expect(201);
+      const channelId = responseText(responseObject(created.body).id);
+      const listed = await api().get('/chat/channels').set(inWs(owner)).expect(200);
+      expect(responseObjects(listed.body)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: channelId, canInvite: true }),
+        expect.objectContaining({ id: general(owner), canInvite: false }),
+      ]));
+      await api().post(`/chat/members/${channelId}`).set(inWs(owner))
+        .send({ email: outsider.email, workspaceMembersOnly: true }).expect(400);
+      const pendingWorkspaceInvites = await db.select().from(schema.workspaceInvites).where(eq(schema.workspaceInvites.email, outsider.email));
+      expect(pendingWorkspaceInvites).toEqual([]);
+      await api().post(`/chat/members/${channelId}`).set(inWs(owner))
+        .send({ email: member.email, workspaceMembersOnly: true }).expect(201);
+      await api().post(`/chat/invitations/${channelId}/accept`).set(inWs(member, owner.workspaceId)).expect(201);
+      const memberChannels = await api().get('/chat/channels').set(inWs(member, owner.workspaceId)).expect(200);
+      expect(responseObjects(memberChannels.body)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: channelId, canInvite: false }),
+      ]));
     });
 
     it('refuses a bad link before creating the account', async () => {
@@ -2190,12 +2179,15 @@ describe('Launch readiness (e2e)', () => {
     ]);
     const check = async (scope: 'mine' | 'workspace', todayTotal: number) => {
       const summary = await api().get('/dashboard').query({ roadmap: 'paged', scope }).set(inWs(owner)).expect(200);
-      expect(responseObjects(responseObject(summary.body).stats)).toEqual(expect.arrayContaining([
+      const stats = responseObjects(responseObject(summary.body).stats);
+      expect(stats).toEqual(expect.arrayContaining([
         expect.objectContaining({ filter: 'today', value: String(todayTotal) }),
         expect.objectContaining({ filter: 'overdue', value: '1' }),
         expect.objectContaining({ filter: 'inProgress', value: '1' }),
         expect.objectContaining({ filter: 'completed', value: '1' }),
       ]));
+      const section = await api().get('/dashboard/sections/stats').query({ scope }).set(inWs(owner)).expect(200);
+      expect(section.body).toEqual({ stats, taskCount: todayTotal + 2 });
       const list = (filter: string, before?: number) => api().get('/dashboard/tasks')
         .query({ filter, scope, ...(before ? { before } : {}) }).set(inWs(owner)).expect(200);
       const first = responseObject((await list('today')).body);
@@ -2209,7 +2201,7 @@ describe('Launch readiness (e2e)', () => {
     };
     await check('mine', 27);
     await check('workspace', 28);
-    for (const path of ['/dashboard', '/dashboard/roadmap', '/dashboard/tasks']) {
+    for (const path of ['/dashboard', '/dashboard/roadmap', '/dashboard/tasks', '/dashboard/sections/stats', '/dashboard/calendar']) {
       await api().get(path).query({ filter: 'today', scope: 'workspace' }).set(inWs(member, workspaceId)).expect(403);
     }
   });
@@ -2281,6 +2273,30 @@ describe('Launch readiness (e2e)', () => {
     expect(responseObjects(restricted.events)).toEqual([
       expect.objectContaining({ id: `1:${first.id}` }),
     ]);
+    const upcomingDay = new Date(Date.now() + 2 * 86_400_000).toISOString().slice(0, 10);
+    const [upcomingTask] = await db.insert(schema.tasks).values({
+      workspaceId,
+      title: 'Upcoming deadline',
+      dueDate: new Date(`${upcomingDay}T00:00:00Z`),
+      creatorId: member.id,
+      assigneeId: member.id,
+    }).returning({ id: schema.tasks.id });
+    const [upcomingMeeting] = await db.insert(schema.meetings).values({
+      workspaceId,
+      title: 'Upcoming planning',
+      organizerId: member.id,
+      startTime: new Date(`${upcomingDay}T10:00:00Z`),
+      endTime: new Date(`${upcomingDay}T10:30:00Z`),
+    }).returning({ id: schema.meetings.id });
+    const upcoming = responseObject((await get(member).query({ scope: 'mine' }).expect(200)).body);
+    const dayEvents = responseObjects(upcoming.events).filter((event) => event.day === upcomingDay);
+    expect(dayEvents).toEqual([
+      expect.objectContaining({ entityId: upcomingMeeting.id, kind: 'meeting', day: upcomingDay }),
+      expect.objectContaining({ entityId: upcomingTask.id, kind: 'task', day: upcomingDay }),
+    ]);
+    const scoped = responseObject((await get().query({ ...query, scope: 'mine' }).expect(200)).body);
+    expect(responseObjects(scoped.events)).not.toContainEqual(expect.objectContaining({ entityId: first.id, kind: 'task' }));
+    await get().query({ ...query, scope: 'mine', cursor }).expect(400);
     await get(member)
       .query({ ...query, cursor })
       .expect(400);

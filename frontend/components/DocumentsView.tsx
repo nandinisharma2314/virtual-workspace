@@ -428,9 +428,7 @@ function WorkspaceDocumentsView() {
 
   return (
     <div className="flex w-full h-full min-h-0 overflow-hidden bg-white">
-      {/* Left Sidebar: Document List */}
       <div className={`${selectedDoc && !showListOnMobile ? "hidden md:flex" : "flex"} w-full md:w-[280px] shrink-0 border-r border-gray-200/80 bg-[#FAFBFC] flex-col h-full overflow-hidden`}>
-        {/* Header */}
         <div className="p-4 border-b border-gray-100 shrink-0">
           <div className="flex items-center justify-between mb-3">
             <div className="flex items-center gap-2">
@@ -462,7 +460,6 @@ function WorkspaceDocumentsView() {
           </div>
         </div>
 
-        {/* Document items list */}
         <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
           {isLoading ? (
             <div className="p-4 text-center text-xs text-gray-400">Loading documents...</div>
@@ -507,13 +504,10 @@ function WorkspaceDocumentsView() {
         </div>
       </div>
 
-      {/* Main Content: Document Editor */}
       <div className={`${!selectedDoc || showListOnMobile ? "hidden md:flex" : "flex"} flex-1 min-w-0 flex-col h-full overflow-hidden bg-white`}>
         {selectedDoc ? (
           <>
-            {/* Top Toolbar */}
             <div className="px-4 sm:px-6 py-3 border-b border-gray-100 shrink-0 flex flex-wrap items-center justify-between gap-2 bg-white">
-              {/* Document status info */}
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   onClick={() => setShowListOnMobile(true)}
@@ -552,7 +546,6 @@ function WorkspaceDocumentsView() {
                 </span>
               </div>
 
-              {/* Action Buttons */}
               <div className="flex items-center gap-2">
                 <button
                   onClick={() => setIsPreview(!isPreview)}
@@ -643,7 +636,6 @@ function WorkspaceDocumentsView() {
               </div>
             )}
 
-            {/* Markdown Formatting Bar (when not previewing) */}
             {canEdit && !isPreview && (
               <div className="px-6 py-2 border-b border-gray-100 flex items-center gap-1 bg-gray-50/50 shrink-0">
                 <button
@@ -707,9 +699,7 @@ function WorkspaceDocumentsView() {
               </div>
             )}
 
-            {/* Document Body Area */}
             <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-8 max-w-4xl mx-auto w-full">
-              {/* Document Title Input */}
               <input
                 type="text"
                 value={title}
@@ -721,7 +711,6 @@ function WorkspaceDocumentsView() {
                 className={`w-full text-2xl sm:text-3xl font-black text-gray-900 border-none outline-none tracking-tight mb-6 bg-transparent placeholder-gray-300 ${!canEdit ? 'cursor-default' : ''}`}
               />
 
-              {/* Editor or Preview */}
               {isPreview ? (
                 <div className="prose prose-indigo max-w-none text-gray-800 leading-relaxed space-y-4">
                   {content.split("\n").map((line, idx) => {

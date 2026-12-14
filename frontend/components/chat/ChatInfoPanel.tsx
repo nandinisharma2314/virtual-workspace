@@ -354,7 +354,6 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
 
   return (
     <div className="fixed inset-y-0 right-0 z-40 w-full max-w-[340px] shadow-2xl lg:shadow-none lg:static lg:z-auto lg:w-[325px] xl:w-[340px] shrink-0 bg-[#FAFBFC] flex flex-col h-full overflow-hidden border-l border-gray-200/80 text-[#111827] select-none">
-      {/* Header Bar */}
       <div className="h-12 shrink-0 border-b border-gray-200/80 px-4 flex items-center justify-between bg-white z-10">
         <h2 className="text-[14px] font-bold text-gray-900">
           {isDirectMessage ? "Conversation info" : "Channel info"}
@@ -371,7 +370,6 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
 
       <div className="flex-1 min-h-0 px-3.5 py-3.5 flex flex-col overflow-y-auto gap-3">
 
-        {/* Channel / Profile Card */}
         {isEditing ? (
           <div className="shrink-0 flex flex-col gap-2 p-3.5 bg-white rounded-2xl border border-gray-200/90 shadow-2xs">
             <input
@@ -471,7 +469,6 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
               </div>
             </div>
 
-            {/* Action Toolbar Row */}
             <div className="mt-3 pt-3 border-t border-gray-100 grid grid-flow-col auto-cols-fr gap-1.5">
               {canInvite && (
                 <button
@@ -675,7 +672,6 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
           </div>
         )}
 
-        {/* Members Section */}
         <div className="shrink-0 rounded-2xl border border-gray-200/80 bg-white p-3.5 flex flex-col gap-2 shadow-2xs">
           {showSearch && (
             <div className="pb-1">
@@ -824,7 +820,6 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
           )}
         </div>
 
-        {/* Tasks Section */}
         {!isDirectMessage && (
           <div className="shrink-0 rounded-2xl border border-gray-200/80 bg-white p-3.5 shadow-2xs">
               <div className="flex items-center justify-between mb-1.5">
@@ -865,7 +860,6 @@ export default function ChatInfoPanel({ onClose, channelId, onUpdate }: Props) {
             </div>
         )}
 
-        {/* Files Section */}
         <div className="shrink-0 rounded-2xl border border-gray-200/80 bg-white p-3.5 shadow-2xs pb-3">
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-[12px] font-bold text-gray-900">

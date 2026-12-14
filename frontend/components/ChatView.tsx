@@ -18,11 +18,6 @@ const subscribeToWidth = (onChange: () => void) => {
   return () => query.removeEventListener("change", onChange);
 };
 
-/** Show or hide the channel details panel (dispatched by the chat header). */
-export function toggleChatInfoPanel() {
-  window.dispatchEvent(new CustomEvent("toggle-chat-info"));
-}
-
 export default function ChatView() {
   const searchParams = useSearchParams();
   const { currentWorkspace } = useWorkspace();

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { CreateMeetingDto } from './dto/create-meeting.dto.js';
 import { UpdateMeetingDto } from './dto/update-meeting.dto.js';
+import { RealtimeService } from '../common/realtime.js';
 import { DatabaseService } from '../database/database.service.js';
 import { NotificationsService } from '../notifications/notifications.service.js';
 import { WorkspacesService } from '../workspaces/workspaces.service.js';
@@ -15,7 +16,7 @@ import {
   hasPermission,
 } from '../workspaces/workspace-access.js';
 import { meetings, users, meetingAttendees } from '../database/schema.js';
-import { eq, and, inArray, gte, lte, notInArray, or } from 'drizzle-orm';
+import { eq, and, inArray, gte, lte, or } from 'drizzle-orm';
 
 type MeetingRow = typeof meetings.$inferSelect;
 
@@ -46,6 +47,7 @@ export class MeetingsService {
     private readonly dbService: DatabaseService,
     private readonly notificationsService: NotificationsService,
     private readonly workspacesService: WorkspacesService,
+    private readonly realtime: RealtimeService,
   ) {}
 
   private attendeeColumns() {
@@ -162,6 +164,12 @@ export class MeetingsService {
       return newMeeting.id;
     });
 
+    this.realtime.emitResourceChange({
+      kind: 'meeting',
+      action: 'created',
+      workspaceId: access.id,
+      id: meetingId,
+    });
     await this.notifyInvitees(attendeeIds, userId, dto.title, access.id);
     return this.findOne(meetingId);
   }
@@ -295,49 +303,22 @@ export class MeetingsService {
 
   async update(id: number, dto: UpdateMeetingDto, userId: number) {
     const { meeting } = await this.getManageableMeeting(id, userId);
-    const { start, end } = parseTimes(dto.startTime, dto.endTime, meeting);
-
-    let newAttendeeIds: number[] = [];
-    if (dto.attendeeIds) {
+    const wanted = dto.attendeeIds
+      ? [
+          ...new Set(
+            dto.attendeeIds.filter(
+              (attendeeId) => attendeeId !== meeting.organizerId,
+            ),
+          ),
+        ]
+      : undefined;
+    if (wanted) {
       if (!meeting.workspaceId) {
         throw new BadRequestException(
           'Attendees can only be changed on workspace meetings',
         );
       }
-      const wanted = [
-        ...new Set(dto.attendeeIds.filter((a) => a !== meeting.organizerId)),
-      ];
       await this.workspacesService.assertMembers(meeting.workspaceId, wanted);
-      const current = await this.dbService.db
-        .select({ userId: meetingAttendees.userId })
-        .from(meetingAttendees)
-        .where(eq(meetingAttendees.meetingId, id));
-      const currentIds = new Set(current.map((a) => a.userId));
-      newAttendeeIds = wanted.filter((a) => !currentIds.has(a));
-
-      await this.dbService.db.transaction(async (tx) => {
-        // Keep the organizer and existing responses; drop people no longer invited.
-        await tx
-          .delete(meetingAttendees)
-          .where(
-            and(
-              eq(meetingAttendees.meetingId, id),
-              notInArray(meetingAttendees.userId, [
-                ...wanted,
-                meeting.organizerId ?? 0,
-              ]),
-            ),
-          );
-        if (newAttendeeIds.length > 0) {
-          await tx.insert(meetingAttendees).values(
-            newAttendeeIds.map((attendeeId) => ({
-              meetingId: id,
-              userId: attendeeId,
-              status: 'pending',
-            })),
-          );
-        }
-      });
     }
     if (dto.teamId !== undefined && meeting.workspaceId) {
       await this.workspacesService.assertReferencesInWorkspace(
@@ -346,22 +327,75 @@ export class MeetingsService {
       );
     }
 
-    await this.dbService.db
-      .update(meetings)
-      .set({
-        ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
-        ...(dto.description !== undefined
-          ? { description: dto.description || null }
-          : {}),
-        ...(dto.teamId !== undefined ? { teamId: dto.teamId || null } : {}),
-        startTime: start,
-        endTime: end,
-      })
-      .where(eq(meetings.id, id));
+    const added = await this.dbService.db.transaction(async (tx) => {
+      const [current] = await tx
+        .select()
+        .from(meetings)
+        .where(eq(meetings.id, id))
+        .for('update');
+      if (!current) throw new NotFoundException('Meeting not found');
+      const { start, end } = parseTimes(dto.startTime, dto.endTime, current);
+      const added: number[] = [];
+      if (wanted) {
+        const existing = await tx
+          .select({ userId: meetingAttendees.userId })
+          .from(meetingAttendees)
+          .where(eq(meetingAttendees.meetingId, id));
+        const existingIds = new Set(existing.map(({ userId }) => userId));
+        added.push(
+          ...wanted.filter((attendeeId) => !existingIds.has(attendeeId)),
+        );
+        const removed = existing
+          .map(({ userId }) => userId)
+          .filter(
+            (attendeeId) =>
+              attendeeId !== current.organizerId &&
+              !wanted.includes(attendeeId),
+          );
+        if (removed.length) {
+          await tx
+            .delete(meetingAttendees)
+            .where(
+              and(
+                eq(meetingAttendees.meetingId, id),
+                inArray(meetingAttendees.userId, removed),
+              ),
+            );
+        }
+        if (added.length) {
+          await tx.insert(meetingAttendees).values(
+            added.map((attendeeId) => ({
+              meetingId: id,
+              userId: attendeeId,
+              status: 'pending',
+            })),
+          );
+        }
+      }
+      await tx
+        .update(meetings)
+        .set({
+          ...(dto.title !== undefined ? { title: dto.title.trim() } : {}),
+          ...(dto.description !== undefined
+            ? { description: dto.description || null }
+            : {}),
+          ...(dto.teamId !== undefined ? { teamId: dto.teamId || null } : {}),
+          startTime: start,
+          endTime: end,
+        })
+        .where(eq(meetings.id, id));
+      return added;
+    });
 
     if (meeting.workspaceId) {
+      this.realtime.emitResourceChange({
+        kind: 'meeting',
+        action: 'updated',
+        workspaceId: meeting.workspaceId,
+        id,
+      });
       await this.notifyInvitees(
-        newAttendeeIds,
+        added,
         userId,
         dto.title ?? meeting.title,
         meeting.workspaceId,
@@ -372,11 +406,20 @@ export class MeetingsService {
 
   async remove(id: number, userId: number) {
     await this.getManageableMeeting(id, userId);
-    // attendees cascade
     const [deleted] = await this.dbService.db
       .delete(meetings)
       .where(eq(meetings.id, id))
       .returning();
+    if (!deleted) throw new NotFoundException('Meeting not found');
+    if (deleted.workspaceId) {
+      this.realtime.emitResourceChange({
+        kind: 'meeting',
+        action: 'deleted',
+        workspaceId: deleted.workspaceId,
+        id,
+        deletedOrganizerId: deleted.organizerId,
+      });
+    }
     return deleted;
   }
 }

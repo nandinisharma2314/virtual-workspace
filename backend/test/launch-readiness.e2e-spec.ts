@@ -938,6 +938,73 @@ describe('Launch readiness (e2e)', () => {
       expect(targetAccount?.role).toBe('Member');
     });
 
+    it('refreshes the calendar for meeting changes across replicas', async () => {
+      const owner = await register('calendarowner');
+      const previous = await register('calendarprevious');
+      const invited = await register('calendarinvited');
+      await join(owner, previous);
+      await join(owner, invited);
+      const workspaceId = owner.workspaceId;
+      const replica = await startInstance();
+      const sockets: Socket[] = [];
+      const day = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+      const calendar = async (user: TestUser, selectedDay?: string) => {
+        const { body } = await api()
+          .get('/dashboard/calendar')
+          .set(inWs(user, workspaceId))
+          .query(selectedDay ? { day: selectedDay } : {})
+          .expect(200);
+        return responseObjects(responseObject(body).events).map(({ title }) => title);
+      };
+      try {
+        const address = instanceUrl(replica);
+        const previousSocket = await connect(previous, address);
+        sockets.push(previousSocket);
+        const invitedSocket = await connect(invited, address);
+        sockets.push(invitedSocket);
+        const created = next(previousSocket, 'meeting_changed');
+        const hidden = next(invitedSocket, 'meeting_changed');
+        const meeting = await api()
+          .post('/meetings')
+          .set(inWs(owner))
+          .send({
+            title: 'Planning',
+            startTime: `${day}T00:00:00Z`,
+            endTime: `${day}T00:30:00Z`,
+            attendeeIds: [previous.id],
+          })
+          .expect(201);
+        const meetingPath = `/meetings/${responseId(responseObject(meeting.body).id)}`;
+        expect(await created).toEqual({ workspaceId });
+        expect(await hidden).toBeNull();
+        expect(await calendar(previous, day)).toContain('Planning');
+        expect(await calendar(invited)).not.toContain('Planning');
+
+        const lost = next(previousSocket, 'disconnect');
+        const gained = next(invitedSocket, 'meeting_changed');
+        await api()
+          .patch(meetingPath)
+          .set(inWs(owner))
+          .send({ title: 'Planning updated', attendeeIds: [invited.id] })
+          .expect(200);
+        expect(await lost).toBe('io server disconnect');
+        expect(await gained).toEqual({ workspaceId });
+        sockets.push(await connect(previous, address));
+        expect(await calendar(previous, day)).not.toContain('Planning updated');
+        expect(await calendar(invited, day)).toContain('Planning updated');
+        expect(await calendar(invited)).toContain('Planning updated');
+
+        const deleted = next(invitedSocket, 'disconnect');
+        await api().delete(meetingPath).set(inWs(owner)).expect(200);
+        expect(await deleted).toBe('io server disconnect');
+        sockets.push(await connect(invited, address));
+        expect(await calendar(invited)).not.toContain('Planning updated');
+      } finally {
+        sockets.forEach((socket) => socket.disconnect());
+        await replica.close();
+      }
+    });
+
     it('scopes task and board events across replicas, including access loss', async () => {
       const owner = await register('resourceowner');
       const previous = await register('resourceprevious');

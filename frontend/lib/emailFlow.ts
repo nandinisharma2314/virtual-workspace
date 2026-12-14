@@ -163,27 +163,6 @@ export function loginWithCode(
   );
 }
 
-/** Whether a workspace URL slug can still be claimed. */
-export async function checkSlugAvailable(
-  slug: string,
-): Promise<{ slug: string; available: boolean }> {
-  const res = await fetch(
-    `${API_URL}/workspaces/public/${encodeURIComponent(slug)}/check`,
-    { signal: AbortSignal.timeout(8_000) },
-  );
-  if (!res.ok) throw new Error(await readApiError(res, "Slug check failed."));
-  return (await res.json()) as { slug: string; available: boolean };
-}
-
-/** "Acme HQ" -> "acme-hq" (URL-slug form of a workspace name). */
-export function slugify(input: string): string {
-  return input
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 64);
-}
-
 /** Public identity of a workspace by its URL slug, for pre-sign-in pages. */
 export async function fetchWorkspaceBySlug(slug: string, signal?: AbortSignal): Promise<WorkspaceSummary> {
   const timeout = AbortSignal.timeout(8_000);

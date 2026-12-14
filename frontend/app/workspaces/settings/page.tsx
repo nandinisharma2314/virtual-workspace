@@ -24,6 +24,13 @@ import {
   } from "lucide-react";
 import { useRouter } from "next/navigation";
 import TeamsTab from "@/components/workspaces/TeamsTab";
+import {
+  SettingsEmpty,
+  SettingsLoading,
+  SettingsPanelHeading,
+  settingsAction,
+  settingsCard,
+} from "@/components/workspaces/SettingsPanel";
 
 interface PermissionDef {
   key: string;
@@ -760,291 +767,228 @@ export default function WorkspaceSettingsPage() {
       tabs.push({ id: "teams", label: "Teams", icon: Building });
     }
     if (canInvite) {
-      tabs.push({ id: "invites", label: "Invitations", icon: Mail, count: workspaceInvites.length });
+      tabs.push({ id: "invites", label: "Invitations", icon: Mail, count: pendingInvites.length });
     }
     if (canManageWorkspace) {
       tabs.push({ id: "general", label: "General", icon: SettingsIcon });
     }
     return tabs;
-  }, [canManageRoles, canViewMembers, canManageTeams, canInvite, canManageWorkspace, workspaceRoles.length, workspaceMembers.length, workspaceInvites.length]);
+  }, [canManageRoles, canViewMembers, canManageTeams, canInvite, canManageWorkspace, workspaceRoles.length, workspaceMembers.length, pendingInvites.length]);
 
   const activeTab = availableTabs.some((tab) => tab.id === preferredTab)
     ? preferredTab
     : availableTabs[0]?.id;
 
-  if (!currentWorkspace) {
+  if (!currentWorkspace || (!wsLoading && !hasAnyAccess)) {
     return (
-      <div className="flex h-screen w-full bg-gray-50 overflow-hidden">
+      <div className="flex h-screen w-full overflow-hidden bg-[#FAFBFC]">
         <Sidebar />
-        <div className="flex flex-1 flex-col overflow-hidden">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <Topbar />
-          <div className="flex flex-1 items-center justify-center p-8">
-            <div className="text-center max-w-md">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 mb-4">
-                <Building size={28} />
-              </div>
-              <h2 className="text-xl font-bold text-gray-900">No Active Workspace</h2>
-              <p className="text-sm text-gray-500 mt-2">
-                Please create or select a workspace to configure roles, permissions, and members.
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
-
-  if (!wsLoading && !hasAnyAccess) {
-    return (
-      <div className="flex h-screen w-full bg-[#f8fafc] overflow-hidden">
-        <Sidebar />
-        <div className="flex flex-1 flex-col overflow-hidden">
-          <Topbar />
-          <div className="flex flex-1 items-center justify-center p-8">
-            <div className="text-center max-w-md bg-white p-8 rounded-3xl border border-gray-200 shadow-sm">
-              <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-amber-50 text-amber-600 mb-4">
-                <Lock size={28} />
-              </div>
-              <h2 className="text-xl font-bold text-gray-900">Access Restricted</h2>
-              <p className="text-sm text-gray-500 mt-2">
-                You do not have administrative permissions to manage roles, members, teams, or settings in this workspace.
-              </p>
-              <button
-                onClick={() => router.push("/workspaces")}
-                className="mt-6 inline-flex items-center gap-2 px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition shadow-xs cursor-pointer"
-              >
-                Return to Workspaces
-              </button>
-            </div>
-          </div>
+          <main className="w-full min-w-0 flex-1 overflow-y-auto px-3 py-4 sm:px-5">
+            <h1 className="mb-4 text-lg font-bold tracking-tight text-gray-900">Workspace settings</h1>
+            {wsLoading ? (
+              <SettingsLoading label="Loading workspace settings" />
+            ) : currentWorkspace ? (
+              <>
+                <SettingsEmpty
+                  icon={Lock}
+                  title="Access restricted"
+                  description="Your workspace role does not have access to these settings."
+                />
+                <button type="button" onClick={() => router.push("/workspaces")} className={`${settingsAction} mt-3`}>
+                  Return to Workspaces
+                </button>
+              </>
+            ) : (
+              <SettingsEmpty
+                icon={Building}
+                title="No active workspace"
+                description="Create or select a workspace to manage its settings."
+              />
+            )}
+          </main>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="flex h-screen w-full bg-[#f8fafc] overflow-hidden">
+    <div className="flex h-screen w-full overflow-hidden bg-[#FAFBFC]">
       <Sidebar />
-      <div className="flex flex-1 flex-col overflow-hidden">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
         <Topbar />
 
-        <div className="flex-1 overflow-y-auto px-6 py-6 md:px-10 md:py-8">
-          <div className="relative overflow-hidden rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 p-7 text-white shadow-xl mb-8 border border-indigo-900/30">
-            <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
-              <div className="flex items-center gap-4">
-                <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-tr from-indigo-500 to-violet-500 text-2xl font-black text-white shadow-lg ring-4 ring-white/10">
-                  {currentWorkspace.name[0].toUpperCase()}
+        <main className="w-full min-w-0 flex-1 space-y-4 overflow-y-auto px-3 py-4 sm:px-5">
+          <header className="space-y-3">
+            <div className="flex min-w-0 items-start gap-3">
+              <span aria-hidden="true" className="grid size-10 shrink-0 place-items-center rounded-xl border border-violet-200 bg-violet-100 text-base font-bold text-violet-700">
+                {currentWorkspace.name.charAt(0).toUpperCase()}
+              </span>
+              <div className="min-w-0">
+                <h1 className="text-lg font-bold leading-tight tracking-tight text-gray-900">Workspace settings</h1>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <span className="min-w-0 break-words text-xs font-semibold text-slate-700">{currentWorkspace.name}</span>
+                  <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
+                    {currentWorkspace.isOwner ? "Workspace Owner" : currentWorkspace.currentMember?.customRoleLabel || currentWorkspace.currentMember?.roleName || "Member"}
+                  </span>
                 </div>
-                <div>
-                  <div className="flex items-center gap-2.5">
-                    <h1 className="text-2xl font-black tracking-tight text-white">
-                      {currentWorkspace.name}
-                    </h1>
-                    <span className="rounded-full bg-indigo-500/20 border border-indigo-400/30 px-2.5 py-0.5 text-xs font-bold text-indigo-300">
-                      {currentWorkspace.isOwner ? "Workspace Owner" : "Active Member"}
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-indigo-200/80 max-w-xl font-medium">
-                    {currentWorkspace.description ||
-                      "Workspace access control, custom roles, permissions matrix, and team member management."}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 rounded-2xl bg-white/10 backdrop-blur-md p-1.5 border border-white/10 self-start md:self-auto">
-                {availableTabs.map((tab) => {
-                  const Icon = tab.icon;
-                  const isActive = activeTab === tab.id;
-                  return (
-                    <button
-                      key={tab.id}
-                      onClick={() => setActiveTab(tab.id)}
-                      type="button"
-                      aria-pressed={isActive}
-                      className={`flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-bold transition-all cursor-pointer ${
-                        isActive
-                          ? "bg-white text-indigo-950 shadow-md"
-                          : "text-white/80 hover:text-white hover:bg-white/5"
-                      }`}
-                    >
-                      <Icon size={14} className={isActive ? "text-indigo-600" : ""} />
-                      <span>{tab.label}</span>
-                      {tab.count !== undefined && tab.count > 0 && (
-                        <span
-                          className={`ml-1 rounded-md px-1.5 py-0.2 text-[10px] font-black ${
-                            tab.id === "invites"
-                              ? "bg-amber-400 text-slate-900"
-                              : "bg-indigo-100/20 text-white"
-                          }`}
-                        >
-                          {tab.count}
-                        </span>
-                      )}
-                    </button>
-                  );
-                })}
               </div>
             </div>
 
-            <div className="absolute -right-16 -top-16 h-64 w-64 rounded-full bg-indigo-500/10 blur-3xl pointer-events-none" />
-            <div className="absolute -left-16 -bottom-16 h-64 w-64 rounded-full bg-violet-500/10 blur-3xl pointer-events-none" />
-          </div>
+            <div role="group" aria-label="Workspace settings sections" className={`${settingsCard} flex flex-wrap items-center gap-1 p-1`}>
+              {availableTabs.map(({ id, label, icon: Icon, count }) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setActiveTab(id)}
+                  aria-pressed={activeTab === id}
+                  className="inline-flex min-h-10 min-w-0 items-center gap-1.5 rounded-lg px-2.5 text-left text-xs font-semibold text-slate-700 transition-colors hover:bg-slate-50 focus-visible:outline-indigo-600 aria-pressed:bg-indigo-50 aria-pressed:text-indigo-700 sm:gap-2 sm:px-3"
+                >
+                  <Icon size={15} className="shrink-0" aria-hidden="true" />
+                  <span>{label}</span>
+                  {Boolean(count) && (
+                    <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-600">{count}</span>
+                  )}
+                </button>
+              ))}
+            </div>
+          </header>
 
           {!workspaceDataCurrent && (
-            <div className="mb-6 rounded-2xl border border-gray-200 bg-white p-5" role={workspaceDataError ? "alert" : "status"}>
-              {workspaceDataError ? (
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <p className="text-sm text-rose-700">Workspace settings could not be loaded. Your previous workspace data is hidden.</p>
-                  <button type="button" onClick={() => void loadWorkspaceData()} className="rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">
-                    Retry
-                  </button>
-                </div>
-              ) : (
-                <p className="text-sm text-gray-600">{isLoadingWorkspaceData ? "Loading workspace settings…" : "Workspace settings are unavailable."}</p>
-              )}
-            </div>
+            workspaceDataError ? (
+              <div className={`${settingsCard} flex flex-wrap items-center justify-between gap-3 p-4`} role="alert">
+                <p className="text-sm text-rose-700">Workspace settings could not be loaded.</p>
+                <button type="button" onClick={() => void loadWorkspaceData()} className="rounded-lg border border-gray-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                  Retry
+                </button>
+              </div>
+            ) : isLoadingWorkspaceData ? <SettingsLoading label="Loading workspace settings" /> : (
+              <p className={`${settingsCard} p-4 text-sm text-slate-600`} role="status">Workspace settings are unavailable.</p>
+            )
           )}
 
           {workspaceDataCurrent && activeTab === "roles" && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
-                <div>
-                  <h2 className="text-base font-black text-gray-900 tracking-tight">
-                    Workspace Roles & Permission Matrices
-                  </h2>
-                  <p className="text-xs text-gray-500 font-medium mt-0.5">
-                    Define custom roles, assign specific capability matrices, and manage custom display labels.
-                  </p>
-                </div>
-
-                {canManageRoles && (
-                  <button
-                    onClick={() => handleOpenRoleModal()}
-                    className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition-all cursor-pointer self-start sm:self-auto group"
-                  >
-                    <Plus size={15} className="group-hover:rotate-90 transition-transform" />
-                    <span>Create Custom Role</span>
-                  </button>
-                )}
+            <section className="space-y-3">
+              <div className={`${settingsCard} p-4`}>
+                <SettingsPanelHeading
+                  icon={Shield}
+                  title="Roles & permissions"
+                  description="Create roles and choose what members can do in this workspace."
+                  action={canManageRoles && (
+                    <button type="button" onClick={() => handleOpenRoleModal()} className={settingsAction}>
+                      <Plus size={15} aria-hidden="true" />
+                      Create Custom Role
+                    </button>
+                  )}
+                />
               </div>
 
               {workspaceRoles.length === 0 && (
-                <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-6 text-center">
-                  <p className="text-sm font-bold text-gray-800">No roles yet</p>
-                  <p className="mt-1 text-xs font-medium text-gray-500">
-                    The workspace owner has full access. Create roles (Manager, Lead, or any
-                    designation you need) and assign them to members to control what each
-                    role can do — members without a role have access to chat and their
-                    assigned work only.
-                  </p>
+                <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_270px]">
+                  <SettingsEmpty
+                    icon={Shield}
+                    title="No roles yet"
+                    description="Start with a role such as Manager or Team Lead, then assign it to members."
+                  />
+                  <aside className="rounded-xl border border-violet-200/60 bg-violet-50/70 p-4 shadow-2xs">
+                    <h3 className="flex items-center gap-2 text-sm font-bold text-gray-900">
+                      <Lock size={15} className="text-violet-600" aria-hidden="true" />
+                      Default access
+                    </h3>
+                    <dl className="mt-3 space-y-2 text-xs">
+                      <div className="rounded-lg border border-violet-100 bg-white/85 p-2.5">
+                        <dt className="font-semibold text-gray-900">Workspace owner</dt>
+                        <dd className="mt-0.5 text-slate-600">Full workspace access</dd>
+                      </div>
+                      <div className="rounded-lg border border-violet-100 bg-white/85 p-2.5">
+                        <dt className="font-semibold text-gray-900">Members without a role</dt>
+                        <dd className="mt-0.5 text-slate-600">Chat and assigned work</dd>
+                      </div>
+                    </dl>
+                  </aside>
                 </div>
               )}
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-                {workspaceRoles.map((role) => {
-                  const permCount = role.permissions?.length || 0;
-                  const badgeColor = "bg-emerald-50 text-emerald-700 border-emerald-200";
+              {workspaceRoles.length > 0 && (
+                <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+                  {workspaceRoles.map((role) => {
+                    const permCount = role.permissions?.length || 0;
 
-                  return (
-                    <div
-                      key={role.id}
-                      className="group relative flex flex-col justify-between rounded-2xl border border-gray-200/90 bg-white p-5 shadow-2xs hover:shadow-md hover:border-indigo-200 transition-all duration-200"
-                    >
-                      <div>
-                        <div className="flex items-center justify-between gap-2 mb-2.5">
-                          <span
-                            className={`inline-flex items-center rounded-lg border px-2.5 py-0.5 text-[10px] font-black uppercase tracking-wider ${badgeColor}`}
-                          >
-                            {"Custom Role"}
-                          </span>
-                          <span className="text-[11px] font-bold text-gray-400">
-                            {permCount} {permCount === 1 ? "Permission" : "Permissions"}
-                          </span>
-                        </div>
-
-                        <h3 className="text-base font-extrabold text-gray-900 group-hover:text-indigo-600 transition-colors">
-                          {role.name}
-                        </h3>
-
-                        <p className="mt-1 text-xs text-gray-500 font-medium leading-relaxed min-h-[36px]">
-                          {role.description || "Custom defined role for workspace operations."}
-                        </p>
-
-                        <div className="mt-4 pt-3 border-t border-gray-100">
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-gray-400 mb-2">
-                            Key Capabilities:
+                    return (
+                      <div
+                        key={role.id}
+                        className={`${settingsCard} flex flex-col justify-between p-4 transition-colors hover:border-indigo-200`}
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h3 className="min-w-0 break-words text-sm font-bold text-gray-900">{role.name}</h3>
+                            <span className="rounded-md bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700">
+                              {permCount} {permCount === 1 ? "permission" : "permissions"}
+                            </span>
                           </div>
-                          <div className="flex flex-wrap gap-1">
-                            {role.permissions?.slice(0, 4).map((p) => (
-                              <span
-                                key={p}
-                                className="inline-flex items-center rounded-md bg-gray-50 border border-gray-200/70 px-2 py-0.5 text-[10.5px] font-semibold text-gray-700"
-                              >
-                                {p.replace(":", " → ")}
-                              </span>
-                            ))}
-                            {permCount > 4 && (
-                              <span className="inline-flex items-center rounded-md bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                                +{permCount - 4} more
-                              </span>
-                            )}
+                          {role.description && (
+                            <p className="mt-2 break-words text-xs leading-relaxed text-slate-600">{role.description}</p>
+                          )}
+                          <div className="mt-3 border-t border-gray-100 pt-3">
+                            <div className="flex flex-wrap gap-1">
+                              {role.permissions?.slice(0, 4).map((p) => (
+                                <span
+                                  key={p}
+                                  className="inline-flex items-center rounded-md bg-gray-50 border border-gray-200/70 px-2 py-0.5 text-[10.5px] font-semibold text-gray-700"
+                                >
+                                  {permissionsList.find(({ key }) => key === p)?.label ?? p.replace(":", " → ")}
+                                </span>
+                              ))}
+                              {permCount > 4 && (
+                                <span className="inline-flex items-center rounded-md bg-indigo-50 border border-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                  +{permCount - 4} more
+                                </span>
+                              )}
+                            </div>
                           </div>
                         </div>
-                      </div>
 
-                      <div className="mt-5 pt-3 border-t border-gray-100 flex items-center justify-between">
-                        <button
-                          onClick={() => handleOpenRoleModal(role)}
-                          className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
-                        >
-                          <Edit3 size={13} />
-                          <span>{canManageRoles ? "Edit Role" : "View Matrix"}</span>
-                        </button>
-
-                        {canManageRoles && (
+                        <div className="mt-5 pt-3 border-t border-gray-100 flex items-center justify-between">
                           <button
-                            onClick={() => handleDeleteRole(role)}
-                            className="flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 transition-colors cursor-pointer p-1 rounded-lg hover:bg-rose-50"
-                            title="Delete custom role"
+                            onClick={() => handleOpenRoleModal(role)}
+                            className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
                           >
-                            <Trash2 size={14} />
+                            <Edit3 size={13} />
+                            <span>{canManageRoles ? "Edit Role" : "View Matrix"}</span>
                           </button>
-                        )}
+
+                          {canManageRoles && (
+                            <button
+                              onClick={() => handleDeleteRole(role)}
+                              className="flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 transition-colors cursor-pointer p-1 rounded-lg hover:bg-rose-50"
+                              title="Delete custom role"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
           )}
 
           {workspaceDataCurrent && activeTab === "members" && (
-            <div className="space-y-4">
-              <div className="rounded-2xl border border-gray-200/80 bg-white p-5 shadow-2xs space-y-4">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2.5">
-                      <h2 className="text-base font-black text-gray-900 tracking-tight">
-                        Workspace Members
-                      </h2>
-                      <span className="rounded-full bg-indigo-50 border border-indigo-100 px-2.5 py-0.5 text-[11px] font-extrabold text-indigo-700">
-                        {workspaceMembers.length}
-                      </span>
-                    </div>
-                    <p className="text-xs text-gray-500 font-medium mt-0.5">
-                      Organized by workspace hierarchy — Admins, Managers, Team Leads, and Employees.
-                    </p>
-                  </div>
-
-                  {canInvite && (
-                    <button
-                      onClick={handleOpenInviteModal}
-                      className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition-all cursor-pointer self-start sm:self-auto shrink-0"
-                    >
-                      <Mail size={15} />
-                      <span>Invite New Member</span>
+            <div className="space-y-3">
+              <div className={`${settingsCard} space-y-3 p-4`}>
+                <SettingsPanelHeading
+                  icon={Users}
+                  title="Workspace Members"
+                  description="Find members and manage their workspace roles."
+                  action={canInvite && (
+                    <button type="button" onClick={handleOpenInviteModal} className={settingsAction}>
+                      <Mail size={15} aria-hidden="true" />
+                      Invite New Member
                     </button>
                   )}
-                </div>
+                />
 
                 <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-gray-100">
                   <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter members by role">
@@ -1053,12 +997,12 @@ export default function WorkspaceSettingsPage() {
                       onClick={() => setRoleFilter("all")}
                       className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer ${
                         roleFilter === "all"
-                          ? "bg-gray-900 text-white shadow-2xs"
+                          ? "bg-indigo-50 text-indigo-700"
                           : "bg-gray-100/80 text-gray-600 hover:bg-gray-200/70 hover:text-gray-900"
                       }`}
                     >
                       <span>All</span>
-                      <span className={`text-[10px] font-extrabold ${roleFilter === "all" ? "text-gray-300" : "text-gray-400"}`}>
+                      <span className={`text-[10px] font-extrabold ${roleFilter === "all" ? "text-indigo-600" : "text-slate-500"}`}>
                         {workspaceMembers.length}
                       </span>
                     </button>
@@ -1073,12 +1017,12 @@ export default function WorkspaceSettingsPage() {
                           onClick={() => setRoleFilter(String(r.id))}
                           className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-bold transition-all cursor-pointer ${
                             isActive
-                              ? "bg-indigo-600 text-white shadow-2xs"
+                              ? "bg-indigo-50 text-indigo-700"
                               : "bg-gray-100/80 text-gray-600 hover:bg-gray-200/70 hover:text-gray-900"
                           }`}
                         >
                           <span>{r.name}</span>
-                          <span className={`text-[10px] font-extrabold ${isActive ? "text-indigo-200" : "text-gray-400"}`}>
+                          <span className={`text-[10px] font-extrabold ${isActive ? "text-indigo-600" : "text-slate-500"}`}>
                             {count}
                           </span>
                         </button>
@@ -1113,7 +1057,7 @@ export default function WorkspaceSettingsPage() {
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-2xl border border-gray-200/80 bg-white shadow-2xs">
+              <div role="region" aria-label="Workspace members list" tabIndex={0} className={`${settingsCard} overflow-x-auto focus-visible:outline-indigo-600`}>
                 {filteredMembers.length === 0 ? (
                   <div className="p-12 text-center">
                     <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl bg-gray-100 text-gray-400 mb-3">
@@ -1137,7 +1081,7 @@ export default function WorkspaceSettingsPage() {
                     )}
                   </div>
                 ) : (
-                  <table className="w-full text-left border-collapse">
+                  <table className="w-full min-w-[570px] border-collapse text-left">
                     <thead>
                       <tr className="border-b border-gray-200 bg-gray-50/80 text-[11px] font-black uppercase tracking-wider text-gray-400">
                         <th className="py-3 px-5 w-[44%]">Member</th>
@@ -1275,49 +1219,30 @@ export default function WorkspaceSettingsPage() {
           )}
 
           {workspaceDataCurrent && activeTab === "invites" && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
-                <div>
-                  <h2 className="text-base font-black text-gray-900 tracking-tight">
-                    Pending Workspace Invitations
-                  </h2>
-                  <p className="text-xs text-gray-500 font-medium mt-0.5">
-                    Invite new colleagues by email with pre-configured roles and custom titles.
-                  </p>
-                </div>
-
-                {canInvite && (
-                  <button
-                    onClick={handleOpenInviteModal}
-                    className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition-all cursor-pointer self-start sm:self-auto"
-                  >
-                    <Plus size={15} />
-                    <span>Send New Invitation</span>
-                  </button>
-                )}
+            <div className="space-y-3">
+              <div className={`${settingsCard} p-4`}>
+                <SettingsPanelHeading
+                  icon={Mail}
+                  title="Pending Workspace Invitations"
+                  description="Invite people by email and choose their workspace role."
+                  action={canInvite && (
+                    <button type="button" onClick={handleOpenInviteModal} className={settingsAction}>
+                      <Plus size={15} aria-hidden="true" />
+                      Send New Invitation
+                    </button>
+                  )}
+                />
               </div>
 
               {pendingInvites.length === 0 ? (
-                <div className="rounded-2xl border border-dashed border-gray-300 bg-white p-12 text-center">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 mb-3">
-                    <Mail size={24} />
-                  </div>
-                  <h3 className="text-sm font-bold text-gray-800">No Pending Invitations</h3>
-                  <p className="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
-                    All invited team members have joined or you have not sent any invites yet.
-                  </p>
-                  {canInvite && (
-                    <button
-                      onClick={handleOpenInviteModal}
-                      className="mt-4 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition-all cursor-pointer"
-                    >
-                      Invite Colleague
-                    </button>
-                  )}
-                </div>
+                <SettingsEmpty
+                  icon={Mail}
+                  title="No pending invitations"
+                  description="New invitations will appear here until they are accepted, revoked, or expired."
+                />
               ) : (
-                <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xs">
-                  <table className="w-full text-left border-collapse">
+                <div role="region" aria-label="Pending invitations list" tabIndex={0} className={`${settingsCard} overflow-x-auto focus-visible:outline-indigo-600`}>
+                  <table className="w-full min-w-[650px] border-collapse text-left">
                     <thead>
                       <tr className="border-b border-gray-200 bg-gray-50/70 text-[11px] font-black uppercase tracking-wider text-gray-400">
                         <th className="py-3 px-5">Recipient Email</th>
@@ -1373,168 +1298,169 @@ export default function WorkspaceSettingsPage() {
           )}
 
           {workspaceDataCurrent && activeTab === "general" && (
-            <div className="max-w-2xl bg-white p-7 rounded-3xl border border-gray-200 shadow-2xs">
-              <h2 className="text-base font-black text-gray-900 tracking-tight">
-                General Workspace Details
-              </h2>
-              <p className="text-xs text-gray-500 font-medium mt-0.5">
-                Update the workspace name, slug, and general metadata.
-              </p>
+            <div className="grid items-start gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(280px,0.65fr)]">
+              <section className={`${settingsCard} p-4 sm:p-5`}>
+                <SettingsPanelHeading
+                  icon={SettingsIcon}
+                  title="General Workspace Details"
+                  description="Manage the workspace name and description."
+                />
 
-              <form onSubmit={handleSaveGeneral} className="mt-6 space-y-5">
-                <div>
-                  <label htmlFor="workspace-name" className="block text-xs font-bold text-gray-700 mb-1.5">
-                    Workspace Name <span className="text-rose-500">*</span>
-                  </label>
-                  <input
-                    type="text"
-                    id="workspace-name"
-                    required
-                    disabled={!canManageWorkspace}
-                    value={wsName}
-                    onChange={(e) => setWsName(e.target.value)}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 transition-all font-semibold"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="workspace-slug" className="block text-xs font-bold text-gray-700 mb-1.5">
-                    Workspace Slug <span className="text-gray-400 font-normal">(Read-only)</span>
-                  </label>
-                  <input
-                    type="text"
-                    id="workspace-slug"
-                    readOnly
-                    value={currentWorkspace.slug}
-                    className="w-full rounded-xl border border-gray-200 bg-gray-100 px-3.5 py-2.5 text-sm text-gray-500 cursor-not-allowed font-mono"
-                  />
-                </div>
-
-                <div>
-                  <label htmlFor="workspace-description" className="block text-xs font-bold text-gray-700 mb-1.5">
-                    Description
-                  </label>
-                  <textarea
-                    rows={3}
-                    id="workspace-description"
-                    disabled={!canManageWorkspace}
-                    value={wsDesc}
-                    onChange={(e) => setWsDesc(e.target.value)}
-                    placeholder="Briefly describe this workspace's purpose..."
-                    className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 transition-all resize-none"
-                  />
-                </div>
-
-                {canManageWorkspace ? (
-                  <div className="pt-4 border-t border-gray-100 flex justify-end">
-                    <button
-                      type="submit"
-                      disabled={isSavingGeneral || !wsName.trim()}
-                      className="rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 transition-all cursor-pointer flex items-center gap-2"
-                    >
-                      {isSavingGeneral ? "Saving Changes..." : "Save Changes"}
-                    </button>
+                <form onSubmit={handleSaveGeneral} className="mt-6 space-y-5">
+                  <div>
+                    <label htmlFor="workspace-name" className="block text-xs font-bold text-gray-700 mb-1.5">
+                      Workspace Name <span className="text-rose-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      id="workspace-name"
+                      required
+                      disabled={!canManageWorkspace}
+                      value={wsName}
+                      onChange={(e) => setWsName(e.target.value)}
+                      className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 transition-all font-semibold"
+                    />
                   </div>
-                ) : (
-                  <div className="pt-4 border-t border-gray-100 text-xs text-gray-500 font-medium">
-                    Only workspace managers can edit workspace settings.
+
+                  <div>
+                    <label htmlFor="workspace-slug" className="block text-xs font-bold text-gray-700 mb-1.5">
+                      Workspace Slug <span className="text-gray-400 font-normal">(Read-only)</span>
+                    </label>
+                    <input
+                      type="text"
+                      id="workspace-slug"
+                      readOnly
+                      value={currentWorkspace.slug}
+                      className="w-full rounded-xl border border-gray-200 bg-gray-100 px-3.5 py-2.5 text-sm text-gray-500 cursor-not-allowed font-mono"
+                    />
+                  </div>
+
+                  <div>
+                    <label htmlFor="workspace-description" className="block text-xs font-bold text-gray-700 mb-1.5">
+                      Description
+                    </label>
+                    <textarea
+                      rows={3}
+                      id="workspace-description"
+                      disabled={!canManageWorkspace}
+                      value={wsDesc}
+                      onChange={(e) => setWsDesc(e.target.value)}
+                      placeholder="Briefly describe this workspace's purpose..."
+                      className="w-full rounded-xl border border-gray-200 bg-gray-50/50 px-3.5 py-2.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-indigo-100 disabled:opacity-60 transition-all resize-none"
+                    />
+                  </div>
+
+                  {canManageWorkspace ? (
+                    <div className="pt-4 border-t border-gray-100 flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={isSavingGeneral || !wsName.trim()}
+                        className="rounded-xl bg-indigo-600 px-5 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 disabled:opacity-50 transition-all cursor-pointer flex items-center gap-2"
+                      >
+                        {isSavingGeneral ? "Saving Changes..." : "Save Changes"}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="pt-4 border-t border-gray-100 text-xs text-gray-500 font-medium">
+                      Only workspace managers can edit workspace settings.
+                    </div>
+                  )}
+                </form>
+              </section>
+              <div className="space-y-3">
+                {currentWorkspace.isOwner && (
+                  <div className={`${settingsCard} p-4 sm:p-5`}>
+                    <h3 className="text-sm font-black text-gray-900 tracking-tight flex items-center gap-2">
+                      <UserCheck size={16} className="text-indigo-600" /> Transfer ownership
+                    </h3>
+                    <p className="text-xs text-gray-500 font-medium mt-1">
+                      Hand this workspace to another active member. You&apos;ll stay on as an Admin.
+                    </p>
+                    {(() => {
+                      const candidates = workspaceMembers.filter((m) => m.status === "active" && m.userId !== currentUserId);
+                      return candidates.length === 0 ? (
+                        <p className="mt-3 text-xs text-gray-400 font-medium">
+                          Invite a member before transferring ownership.
+                        </p>
+                      ) : (
+                        <div className="mt-3 flex flex-col sm:flex-row gap-2">
+                          <select
+                            value={newOwnerId}
+                            onChange={(e) => setNewOwnerId(e.target.value ? Number(e.target.value) : "")}
+                            aria-label="New owner"
+                            className="flex-1 min-w-0 rounded-xl border border-gray-200 bg-gray-50/50 px-3 py-2 text-xs font-semibold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
+                          >
+                            <option value="">Choose the new owner…</option>
+                            {candidates.map((m) => (
+                              <option key={m.userId} value={m.userId}>
+                                {m.name} ({m.email})
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={handleTransferOwnership}
+                            disabled={newOwnerId === "" || isTransferring}
+                            className="shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 transition-all cursor-pointer"
+                          >
+                            {isTransferring ? "Transferring…" : "Transfer ownership"}
+                          </button>
+                        </div>
+                      );
+                    })()}
                   </div>
                 )}
-              </form>
 
-              {currentWorkspace.isOwner && (
-                <div className="mt-8 pt-6 border-t border-gray-100">
-                  <h3 className="text-sm font-black text-gray-900 tracking-tight flex items-center gap-2">
-                    <UserCheck size={16} className="text-indigo-600" /> Transfer ownership
-                  </h3>
-                  <p className="text-xs text-gray-500 font-medium mt-1">
-                    Hand this workspace to another active member. You&apos;ll stay on as an Admin.
-                  </p>
-                  {(() => {
-                    const candidates = workspaceMembers.filter((m) => m.status === "active" && m.userId !== currentUserId);
-                    return candidates.length === 0 ? (
-                      <p className="mt-3 text-xs text-gray-400 font-medium">
-                        Invite someone first: ownership can only go to an active member.
-                      </p>
-                    ) : (
-                      <div className="mt-3 flex flex-col sm:flex-row gap-2">
-                        <select
-                          value={newOwnerId}
-                          onChange={(e) => setNewOwnerId(e.target.value ? Number(e.target.value) : "")}
-                          aria-label="New owner"
-                          className="flex-1 min-w-0 rounded-xl border border-gray-200 bg-gray-50/50 px-3 py-2 text-xs font-semibold text-gray-800 focus:border-indigo-500 focus:outline-none focus:ring-2 focus:ring-indigo-100"
-                        >
-                          <option value="">Choose the new owner…</option>
-                          {candidates.map((m) => (
-                            <option key={m.userId} value={m.userId}>
-                              {m.name} ({m.email})
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={handleTransferOwnership}
-                          disabled={newOwnerId === "" || isTransferring}
-                          className="shrink-0 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2 text-xs font-bold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 transition-all cursor-pointer"
-                        >
-                          {isTransferring ? "Transferring…" : "Transfer ownership"}
-                        </button>
+                {!currentWorkspace.isOwner && (
+                  <div className={`${settingsCard} p-4 sm:p-5`}>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-rose-50/60 border border-rose-200">
+                      <div>
+                        <div className="text-xs font-bold text-gray-900">Leave this workspace</div>
+                        <div className="text-[11px] text-gray-500">You&apos;ll lose access until someone invites you again.</div>
                       </div>
-                    );
-                  })()}
-                </div>
-              )}
-
-              {!currentWorkspace.isOwner && (
-                <div className="mt-8 pt-6 border-t border-rose-100">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl bg-rose-50/60 border border-rose-200">
-                    <div>
-                      <div className="text-xs font-bold text-gray-900">Leave this workspace</div>
-                      <div className="text-[11px] text-gray-500">You&apos;ll lose access until someone invites you again.</div>
+                      <button
+                        type="button"
+                        onClick={handleLeaveWorkspace}
+                        className="shrink-0 px-4 py-2 rounded-xl bg-white border border-rose-300 text-rose-600 hover:bg-rose-100 text-xs font-bold transition-all cursor-pointer"
+                      >
+                        Leave workspace
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleLeaveWorkspace}
-                      className="shrink-0 px-4 py-2 rounded-xl bg-white border border-rose-300 text-rose-600 hover:bg-rose-100 text-xs font-bold transition-all cursor-pointer"
-                    >
-                      Leave workspace
-                    </button>
                   </div>
-                </div>
-              )}
+                )}
 
-              {currentWorkspace.isOwner && (
-                <div className="mt-8 pt-6 border-t border-rose-100">
-                  <h3 className="text-sm font-black text-rose-600 tracking-tight flex items-center gap-2">
-                    <Trash2 size={16} /> Danger Zone
-                  </h3>
-                  <p className="text-xs text-gray-500 font-medium mt-1">
-                    Permanently delete this workspace and all associated projects, tasks, sprints, channels, and team files. This action cannot be undone.
-                  </p>
-                  <div className="mt-4 flex items-center justify-between p-4 rounded-2xl bg-rose-50/60 border border-rose-200">
-                    <div>
-                      <div className="text-xs font-bold text-gray-900">Delete this workspace</div>
-                      <div className="text-[11px] text-gray-500">Once deleted, all data will be permanently wiped.</div>
+                {currentWorkspace.isOwner && (
+                  <div className={`${settingsCard} p-4 sm:p-5`}>
+                    <h3 className="text-sm font-black text-rose-600 tracking-tight flex items-center gap-2">
+                      <Trash2 size={16} /> Danger Zone
+                    </h3>
+                    <p className="text-xs text-gray-500 font-medium mt-1">
+                      Permanently delete this workspace and all associated projects, tasks, sprints, channels, and team files. This action cannot be undone.
+                    </p>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-rose-100 bg-rose-50/60 p-3">
+                      <div>
+                        <div className="text-xs font-bold text-gray-900">Delete this workspace</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleDeleteWorkspace}
+                        className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Trash2 size={14} />
+                        <span>Delete Workspace</span>
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleDeleteWorkspace}
-                      className="px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition-all shadow-xs cursor-pointer flex items-center gap-1.5"
-                    >
-                      <Trash2 size={14} />
-                      <span>Delete Workspace</span>
-                    </button>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
-        </div>
+        </main>
       </div>
 
       {workspaceDataCurrent && isRoleModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4 overflow-y-auto">
-          <div ref={roleModalRef} role="dialog" aria-modal="true" aria-labelledby="workspace-role-dialog-title" tabIndex={-1} className="w-full max-w-3xl rounded-3xl bg-white p-6 md:p-8 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100 my-8">
+        <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto bg-slate-950/35 p-3 backdrop-blur-xs sm:p-4">
+          <div ref={roleModalRef} role="dialog" aria-modal="true" aria-labelledby="workspace-role-dialog-title" tabIndex={-1} className="w-full max-w-3xl rounded-2xl bg-white p-4 sm:p-6 shadow-xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100 my-auto shrink-0">
             <div className="flex items-center justify-between pb-4 border-b border-gray-100">
               <div className="flex items-center gap-3">
                 <span className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600 shadow-xs">
@@ -1731,14 +1657,14 @@ export default function WorkspaceSettingsPage() {
       )}
 
       {workspaceDataCurrent && editingMember && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+        <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto bg-slate-950/35 p-3 backdrop-blur-xs sm:p-4">
           <div
             ref={editMemberModalRef}
             role="dialog"
             aria-modal="true"
             aria-labelledby="workspace-edit-member-role-title"
             tabIndex={-1}
-            className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100"
+            className="my-auto w-full max-w-md rounded-2xl bg-white p-4 sm:p-6 shadow-xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100"
           >
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <div className="flex items-center gap-2.5">
@@ -1836,8 +1762,8 @@ export default function WorkspaceSettingsPage() {
       )}
 
       {workspaceDataCurrent && isInviteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-          <div ref={inviteModalRef} role="dialog" aria-modal="true" aria-labelledby="workspace-invite-dialog-title" tabIndex={-1} className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100">
+        <div className="fixed inset-0 z-50 flex justify-center overflow-y-auto bg-slate-950/35 p-3 backdrop-blur-xs sm:p-4">
+          <div ref={inviteModalRef} role="dialog" aria-modal="true" aria-labelledby="workspace-invite-dialog-title" tabIndex={-1} className="my-auto w-full max-w-md rounded-2xl bg-white p-4 sm:p-6 shadow-xl animate-in fade-in zoom-in-95 duration-200 border border-gray-100">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <div className="flex items-center gap-2.5">
                 <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600">

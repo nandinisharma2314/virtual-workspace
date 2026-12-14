@@ -6,21 +6,6 @@ export type ChatChannel = {
   isGeneral?: boolean;
 };
 
-export type ChatDirectMessage = {
-  id: string;
-  person: string;
-  name: string;
-  status: "online" | "offline" | "busy" | "away";
-  unreadCount?: number;
-};
-
-export type ChatTeam = {
-  id: string;
-  name: string;
-  badgeText: string;
-  badgeBg: string;
-};
-
 export type ChatAttachment = {
   name: string;
   size?: string | number;

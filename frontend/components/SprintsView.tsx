@@ -386,26 +386,26 @@ export default function SprintsView() {
   };
 
   return (
-    <div data-sprints-page className="w-full h-full flex flex-col bg-white overflow-hidden p-5">
-      <div className="flex flex-wrap items-center justify-between gap-4 mb-5 shrink-0 border-b border-gray-100 pb-4">
-        <div className="flex items-center gap-4">
+    <div data-sprints-page className="flex h-full w-full min-w-0 flex-col overflow-hidden bg-[#FAFBFC] px-3 py-4 sm:px-5">
+      <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200/80 bg-white p-3 shadow-2xs">
+        <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
               <Zap size={18} />
             </div>
             <div>
-              <h2 className="text-base font-black text-gray-900 tracking-tight">Sprints</h2>
+              <h2 className="text-sm font-extrabold text-gray-900 tracking-tight">Sprints</h2>
               <p className="text-[11px] text-gray-600 font-medium">Plan sprints and manage the backlog</p>
             </div>
           </div>
 
-          <div role="group" aria-label="Sprint views" className="flex items-center bg-gray-100/80 p-0.5 rounded-xl ml-4">
+          <div role="group" aria-label="Sprint views" className="flex flex-wrap items-center gap-1 rounded-lg border border-gray-200/80 bg-slate-50 p-1">
             <button
               type="button"
               aria-pressed={activeTab === "board"}
               onClick={() => setActiveTab("board")}
               className={`flex items-center gap-1.5 px-3 py-1 text-xs font-bold rounded-lg transition ${
-                activeTab === "board" ? "bg-white text-gray-900 shadow-xs" : "text-gray-700 hover:text-gray-900"
+                activeTab === "board" ? "bg-indigo-50 text-indigo-700" : "text-gray-700 hover:text-gray-900"
               }`}
             >
               <LayoutGrid size={13} /> Sprint Board

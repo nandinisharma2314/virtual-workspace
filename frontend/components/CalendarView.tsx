@@ -317,7 +317,7 @@ export default function CalendarView() {
   };
 
   return (
-    <div data-calendar-page className="flex-1 min-h-0 bg-white rounded-2xl border border-gray-200/80 shadow-2xs overflow-hidden flex select-none">
+    <div data-calendar-page className="flex-1 min-h-0 bg-white rounded-xl border border-gray-200/80 shadow-2xs overflow-hidden flex select-none">
 
       <div className="hidden md:flex w-[220px] shrink-0 border-r border-gray-200/80 bg-[#FAFBFC] flex-col">
         {canScheduleMeetings && (
@@ -388,9 +388,9 @@ export default function CalendarView() {
 
       <div className="flex-1 flex flex-col min-h-0 min-w-0 bg-white">
 
-        <div className="min-h-[60px] border-b border-gray-100 px-3 sm:px-5 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
+        <div className="min-h-12 border-b border-gray-100 px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2 sm:gap-4">
-            <h2 className="text-[17px] sm:text-[20px] font-black text-gray-900 flex items-center gap-2">
+            <h2 className="flex items-center gap-2 text-base font-bold tracking-tight text-gray-900">
               <CalendarIcon size={22} className="text-indigo-600 hidden sm:block" />
               {monthYearLabel}
             </h2>

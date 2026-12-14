@@ -3,12 +3,13 @@
 import { useState, useEffect, useId, useRef } from "react";
 import Link from "next/link";
 import {
-  Search, Plus, Bell, ChevronDown, Folder, Users, FileText, CheckCircle2, Command, User, Settings, LogOut, Hash, Menu, RotateCcw,
+  Search, Plus, Bell, ChevronDown, Folder, Users, FileText, CheckCircle2, Command, Settings, LogOut, Hash, Menu, RotateCcw,
   Home, Inbox, MessageSquare, LayoutGrid, Zap, Calendar, Video, FolderOpen, BarChart3, Layers,
 } from "lucide-react";
 import Avatar from "./Avatar";
 import { useRouter } from "next/navigation";
-import { publishWorkspaceTaskChange } from "@/lib/workspaceTaskChanges";
+import { publishWorkspaceMeetingChange, publishWorkspaceTaskChange } from "@/lib/workspaceTaskChanges";
+import { invalidateDashboardResources } from "@/lib/useDashboardResource";
 import { openSocket } from "@/lib/socket";
 import { API_URL, getAuthHeaders, getAuthToken, logout, subscribeToProfileChanges } from "@/lib/apis";
 import { toggleMobileSidebar } from "./Sidebar";
@@ -23,7 +24,6 @@ import type { DbNotification } from "@/lib/inboxTypes";
 type NavigationAction = { name: string; path: string; icon: typeof Plus; isChannel?: boolean };
 
 const profileMenuItems = [
-  { name: "My Profile", icon: User, path: "/settings?tab=profile" },
   { name: "Account Settings", icon: Settings, path: "/settings" },
   { name: "Log out", icon: LogOut, action: logout, textClass: "text-rose-600 hover:text-rose-700", bgClass: "group-hover:bg-rose-50", iconClass: "text-rose-500 group-hover:text-rose-600" },
 ];
@@ -183,14 +183,18 @@ export default function Topbar({ user }: { user?: TopbarUser | null }) {
     const socket = openSocket();
     let hasConnected = false;
     socket.on("connect", () => {
-      // Task updates are not replayed after a transport loss.
-      if (hasConnected && workspaceId) publishWorkspaceTaskChange(workspaceId);
+      // The task refresh also reloads the calendar after a reconnect.
+      if (hasConnected && workspaceId) {
+        invalidateDashboardResources();
+        publishWorkspaceTaskChange(workspaceId);
+      }
       hasConnected = true;
     });
     socket.on("task_changed", (change: { workspaceId: number }) => {
-      if (workspaceId && change.workspaceId === workspaceId) {
-        publishWorkspaceTaskChange(workspaceId);
-      }
+      publishWorkspaceTaskChange(change.workspaceId);
+    });
+    socket.on("meeting_changed", (change: { workspaceId: number }) => {
+      publishWorkspaceMeetingChange(change.workspaceId);
     });
     socket.on("new_notification", (notification) => {
       if (!belongsHere(notification)) return;

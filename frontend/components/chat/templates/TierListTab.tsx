@@ -83,8 +83,8 @@ export default function TierListTab({ template }: TierListTabProps) {
   };
 
   return (
-    <div className="flex-1 overflow-y-auto bg-gray-50/50 p-6">
-      <div className="max-w-5xl mx-auto space-y-6">
+    <div className="flex-1 overflow-y-auto bg-[#FAFBFC] px-3 py-4 sm:px-5">
+      <div className="w-full min-w-0 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h2 className="text-xl font-black text-gray-900 flex items-center gap-2">

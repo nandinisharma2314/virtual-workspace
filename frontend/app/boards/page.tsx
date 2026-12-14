@@ -154,12 +154,12 @@ function BoardsPageContent() {
       <div className="flex min-w-0 flex-1 flex-col h-full overflow-hidden">
         <Topbar />
 
-        <main className="flex-1 min-h-0 overflow-hidden flex flex-col p-4 bg-[#FAFBFC]">
-          <div className="flex items-center justify-between gap-3 mb-3 shrink-0">
+        <main className="flex-1 min-h-0 overflow-hidden flex flex-col bg-[#FAFBFC] px-3 py-4 sm:px-5">
+          <div className="mb-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-xl border border-gray-200/80 bg-white p-2">
             <div className="relative min-w-0">
               <button
                 onClick={() => setIsBoardDropdownOpen(!isBoardDropdownOpen)}
-                className="flex max-w-[60vw] sm:max-w-md items-center gap-2 px-3 py-1.5 bg-white border border-gray-200/80 rounded-xl shadow-xs hover:bg-gray-50 transition"
+                className="flex max-w-[60vw] sm:max-w-md items-center gap-2 px-3 py-1.5 bg-white border border-gray-200/80 rounded-lg shadow-2xs hover:bg-gray-50 transition"
                 title={activeBoard?.title}
               >
                 <div

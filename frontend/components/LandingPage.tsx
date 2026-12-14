@@ -475,7 +475,7 @@ export default function LandingPage() {
 
       <footer className="border-t border-[#e2e4f4]">
         <div className={`${shell} flex flex-wrap items-center justify-between gap-4 py-5`}>
-          <BrandLogo size="sm" priority={false} />
+          <BrandLogo size="sm" preload={false} />
           <nav
             aria-label="Footer"
             className="flex flex-wrap gap-x-5 gap-y-2 text-sm font-semibold text-[#4d5173]"

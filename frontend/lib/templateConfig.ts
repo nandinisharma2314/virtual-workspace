@@ -854,12 +854,8 @@ export const channelTemplates: ChannelTemplate[] = [
   }
 ];
 
-export function getTemplateById(id: string): ChannelTemplate | undefined {
-  return channelTemplates.find(t => t.id === id);
-}
-
 /** Fills the fields the UI relies on; admin-created templates only carry the basics. */
-export function normalizeTemplate(value: unknown): ChannelTemplate {
+function normalizeTemplate(value: unknown): ChannelTemplate {
   const raw = value && typeof value === "object"
     ? value as Partial<Omit<ChannelTemplate, "id">> & { id?: string | number }
     : {};

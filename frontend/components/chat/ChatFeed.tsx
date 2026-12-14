@@ -1144,7 +1144,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
                   size={38}
                 />
               ) : isGeneralChannel ? (
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 via-indigo-600 to-violet-600 text-white shadow-sm ring-1 ring-indigo-500/20">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-indigo-100 bg-indigo-50 text-indigo-700">
                   <Users size={18} strokeWidth={2.3} />
                 </div>
               ) : (
@@ -1155,13 +1155,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
 
               <div className="min-w-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <h2
-                    className={
-                      isGeneralChannel
-                        ? "text-[17px] font-extrabold tracking-tight bg-gradient-to-r from-gray-950 via-indigo-950 to-indigo-700 bg-clip-text text-transparent truncate"
-                        : "text-[16px] font-black tracking-tight text-gray-900 truncate"
-                    }
-                  >
+                  <h2 className="truncate text-base font-bold tracking-tight text-gray-900">
                     {channelLabel}
                   </h2>
                   {isDirectMessage && dmRole && (
@@ -1885,8 +1879,8 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         )}
 
         {activeTab === "Files" && (
-          <div className="flex-1 min-h-0 px-6 py-6 bg-[#FAFBFC] overflow-y-auto [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-            <div className="max-w-5xl mx-auto">
+          <div className="flex-1 min-h-0 overflow-y-auto bg-[#FAFBFC] px-3 py-4 sm:px-5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+            <div className="w-full min-w-0">
               <div className="flex items-center justify-between mb-6">
                 <h2 className="text-[18px] font-black tracking-tight text-gray-900">
                   {isDirectMessage ? "Shared files" : "Shared files in this channel"}
@@ -1894,7 +1888,7 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
               </div>
 
               {sharedFiles.length === 0 ? (
-                <div className="flex flex-col items-center justify-center h-56 border-2 border-dashed border-gray-200/80 rounded-3xl bg-white shadow-2xs">
+                <div className="flex flex-col items-center justify-center min-h-48 rounded-xl border border-gray-200/80 bg-white p-4 text-center shadow-2xs">
                   <div className="h-14 w-14 bg-gray-100 rounded-full flex items-center justify-center mb-3">
                     <Paperclip size={24} className="text-gray-400" />
                   </div>
@@ -1937,8 +1931,8 @@ export default function ChatFeed({ channelId = "c-general", refreshTrigger = 0 }
         )}
 
         {activeTab === "Tasks" && (
-          <div className="flex-1 overflow-y-auto bg-gray-50/50 p-6 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-            <div className="max-w-4xl mx-auto space-y-4">
+          <div className="flex-1 overflow-y-auto bg-[#FAFBFC] px-3 py-4 sm:px-5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+            <div className="w-full min-w-0 space-y-3">
               <div className="flex items-center justify-between mb-6">
                 <div>
                   <h2 className="text-[20px] font-black text-gray-900 flex items-center gap-2">

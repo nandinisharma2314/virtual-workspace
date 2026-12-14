@@ -176,7 +176,7 @@ export default function ProjectHeader({
 
   return (
     <div className="shrink-0 border-b border-gray-200/80 bg-white flex flex-col select-none">
-      <div className="px-5 pt-3 pb-1 flex flex-col justify-between">
+      <div className="flex flex-col justify-between px-3 py-3 sm:px-5">
         <div className="flex items-center gap-1 text-[11.5px] font-semibold text-gray-600 mb-1">
           <Link href="/projects" className="hover:text-gray-700 hover:underline">Projects</Link>
           <span>&gt;</span>
@@ -185,7 +185,7 @@ export default function ProjectHeader({
 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <h1 className="text-[20px] sm:text-[22px] font-black text-gray-900 tracking-tight leading-tight truncate">
+            <h1 className="truncate text-lg font-bold leading-tight tracking-tight text-gray-900">
               {projectName}
             </h1>
             <span className={`shrink-0 font-black text-[11px] px-2.5 py-0.5 rounded-lg border uppercase tracking-wide ml-1 ${projectStatusBadge(project.status)}`}>
@@ -234,7 +234,7 @@ export default function ProjectHeader({
           <p className="text-[12px] text-gray-500 font-medium mt-1">{projectDesc}</p>
         )}
 
-        <div aria-label="Project views" className="flex items-center gap-6 mt-3 -mb-px overflow-x-auto [scrollbar-width:none]">
+        <div aria-label="Project views" className="mt-3 flex items-center gap-1 overflow-x-auto rounded-xl border border-gray-200/80 bg-slate-50 p-1">
           {tabs.map((tab) => {
             const isActive = activeTab === tab;
             return (
@@ -243,10 +243,10 @@ export default function ProjectHeader({
                 type="button"
                 aria-pressed={isActive}
                 onClick={() => setActiveTab(tab)}
-                className={`pb-2 text-[13px] font-bold border-b-2 transition-all whitespace-nowrap cursor-pointer ${
+                className={`min-h-9 whitespace-nowrap rounded-lg px-3 text-xs font-semibold transition-colors ${
                   isActive
-                    ? "border-[#2563EB] text-[#2563EB] font-extrabold"
-                    : "border-transparent text-gray-500 hover:text-gray-800"
+                    ? "bg-indigo-50 text-indigo-700"
+                    : "text-slate-700 hover:bg-white"
                 }`}
               >
                 {tab}

@@ -1,12 +1,10 @@
 import type { DashboardSchedule } from "@/lib/dashboardTypes";
-import { CalendarClock, Video } from "lucide-react";
+import { CalendarClock, CalendarDays, Video } from "lucide-react";
 import Link from "next/link";
 import type { ReactNode } from "react";
 
 const rowClass =
-  "flex min-h-12 w-full items-center gap-3 rounded-lg px-2 py-2 text-left hover:bg-indigo-50 focus-visible:outline-indigo-600";
-const shortcut =
-  "min-h-9 rounded-lg px-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 focus-visible:outline-indigo-600";
+  "flex min-h-10 w-full min-w-0 items-center gap-2.5 rounded-xl px-1 py-2 text-left hover:bg-gray-50 focus-visible:outline-indigo-600";
 const eventTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 
 function formatDay(day: string) {
@@ -17,40 +15,26 @@ function formatDay(day: string) {
   });
 }
 
-export default function UpcomingListCard({
+export function ScheduleList({
   data,
-  selectedDay,
-  onClearDay,
   onOpenTask,
   onLoadMore,
   busy,
   feedback,
+  showDay = true,
 }: {
   data?: DashboardSchedule;
-  selectedDay?: string;
-  onClearDay: () => void;
   onOpenTask: (id: number) => void;
-  onLoadMore: (cursor: string) => void;
-  busy: boolean;
+  onLoadMore?: (cursor: string) => void;
+  busy?: boolean;
   feedback?: ReactNode;
+  showDay?: boolean;
 }) {
+  const cursor = data?.nextCursor;
   return (
-    <section aria-label="Upcoming" className="h-full rounded-2xl border border-slate-200 bg-white p-4">
-      <div className="flex flex-wrap items-center justify-between gap-1">
-        <h2 className="font-bold text-slate-900">Upcoming</h2>
-        {selectedDay && (
-          <button type="button" className={shortcut} onClick={onClearDay}>
-            Clear date filter
-          </button>
-        )}
-      </div>
-      {selectedDay && (
-        <p className="mb-2 text-sm font-medium text-slate-600" aria-live="polite">
-          {formatDay(selectedDay)}
-        </p>
-      )}
+    <div className="min-h-0 flex-1 overflow-y-auto">
       {data?.events.length ? (
-        <ul className="divide-y divide-slate-100">
+        <ul className="divide-y divide-gray-100">
           {data.events.map((item) => {
             const meeting = item.kind === "meeting";
             const Icon = meeting ? Video : CalendarClock;
@@ -58,17 +42,27 @@ export default function UpcomingListCard({
               meeting && item.startsAt && item.endsAt
                 ? `${eventTime.format(new Date(item.startsAt))} – ${eventTime.format(new Date(item.endsAt))}`
                 : item.time;
-            const detail = [!selectedDay && formatDay(item.day), time].filter(Boolean).join(" · ");
+            const detail = showDay ? `${formatDay(item.day)} · ${time}` : time;
             const contents = (
               <>
                 <span
-                  className={`grid size-8 shrink-0 place-items-center rounded-lg ${meeting ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}
+                  className={`grid size-8 shrink-0 place-items-center rounded-xl text-white shadow-2xs ${meeting ? "bg-emerald-600" : "bg-violet-600"}`}
                 >
                   <Icon size={16} aria-hidden="true" />
                 </span>
-                <span className="min-w-0">
-                  <span className="block break-words text-sm font-semibold text-slate-900">{item.title}</span>
-                  <span className="block text-xs text-slate-600">{detail}</span>
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block truncate text-[13px] font-bold leading-tight text-gray-900"
+                    title={item.title}
+                  >
+                    {item.title}
+                  </span>
+                  <span
+                    className="mt-0.5 block truncate text-[11px] font-medium text-gray-500"
+                    title={detail}
+                  >
+                    {detail}
+                  </span>
                 </span>
               </>
             );
@@ -89,24 +83,46 @@ export default function UpcomingListCard({
         </ul>
       ) : (
         data && (
-          <p className="py-6 text-center text-sm text-slate-600">
-            {selectedDay ? "No events scheduled for this day." : "No upcoming meetings or deadlines."}
-          </p>
+          <div className="grid h-full min-h-16 place-content-center justify-items-center gap-1 p-2 text-center text-xs text-gray-500">
+            <CalendarDays size={21} className="text-gray-400" aria-hidden="true" />
+            <p>{showDay ? "No upcoming events" : "No events scheduled for this day"}</p>
+          </div>
         )
       )}
       {feedback}
-      {data?.nextCursor && !feedback && (
+      {cursor && onLoadMore && !feedback && (
         <button
           type="button"
-          className={shortcut}
-          onClick={() => {
-            if (data.nextCursor) onLoadMore(data.nextCursor);
-          }}
+          className="min-h-8 px-2 text-xs font-semibold text-indigo-700 hover:underline"
+          onClick={() => onLoadMore(cursor)}
           disabled={busy}
         >
           {busy ? "Loading events…" : "Load more events"}
         </button>
       )}
+    </div>
+  );
+}
+
+export default function UpcomingListCard({
+  data,
+  onOpenTask,
+}: {
+  data: DashboardSchedule;
+  onOpenTask: (id: number) => void;
+}) {
+  return (
+    <section
+      aria-label="Upcoming"
+      className="flex h-full min-h-0 flex-col rounded-2xl border border-gray-200/80 bg-white p-4 shadow-2xs"
+    >
+      <div className="mb-2 flex shrink-0 items-center justify-between gap-2 px-0.5">
+        <h2 className="text-[15px] font-extrabold tracking-tight text-gray-900">Upcoming</h2>
+        <Link href="/calendar" className="text-xs font-bold text-indigo-600 hover:underline">
+          View all
+        </Link>
+      </div>
+      <ScheduleList data={data} onOpenTask={onOpenTask} />
     </section>
   );
 }

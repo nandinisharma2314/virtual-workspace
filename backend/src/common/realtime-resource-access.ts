@@ -10,6 +10,10 @@ export type ResourceChange = {
       deletedAssigneeId?: number | null;
     }
   | {
+      kind: 'meeting';
+      deletedOrganizerId?: number | null;
+    }
+  | {
       kind: 'board';
       becamePrivate?: boolean;
       deletedWasPublic?: boolean;
@@ -19,9 +23,7 @@ export type ResourceChange = {
     }
 );
 
-// Mirror the workspace join in getUserPermissionsInWorkspace and the resource
-// predicates in getTaskAccess and getBoardAccess. Resolve current resource rows
-// and durable sessions in the same snapshot.
+// Resolve workspace membership, resource visibility, and session validity in one snapshot.
 export const RESOURCE_RECIPIENTS_SQL = `
 with audience as (
   select job, session.id as session_id, session.user_id,
@@ -50,6 +52,11 @@ visibility as (
       when change->>'kind' = 'task' and change->>'action' = 'deleted' then
         owner or permissions ? 'tasks:read_all'
           or user_id in ((change->>'deletedCreatorId')::int, (change->>'deletedAssigneeId')::int)
+      when change->>'kind' = 'meeting' then
+        owner or permissions ? 'workspace:manage' or meeting.organizer_id = user_id
+          or exists (select 1 from meeting_attendees attendee
+            where attendee.meeting_id = meeting.id and attendee.user_id = audience.user_id)
+          or (change->>'deletedOrganizerId')::int = user_id
       when board.id is not null then
         owner or permissions ? 'boards:read_all'
           or not board.is_private or board.creator_id = user_id
@@ -66,6 +73,8 @@ visibility as (
   from audience
   left join tasks task on change->>'kind' = 'task'
     and task.id = (change->>'id')::int and task.workspace_id = (change->>'workspaceId')::int
+  left join meetings meeting on change->>'kind' = 'meeting'
+    and meeting.id = (change->>'id')::int and meeting.workspace_id = (change->>'workspaceId')::int
   left join boards board on change->>'kind' = 'board'
     and board.id = (change->>'id')::int and board.workspace_id = (change->>'workspaceId')::int
 )

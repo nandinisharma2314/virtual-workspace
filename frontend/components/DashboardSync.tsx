@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Building2, Plus, RefreshCw } from "lucide-react";
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import type {
@@ -10,9 +10,16 @@ import type {
   DashboardTaskFilter,
 } from "@/lib/dashboardTypes";
 import { useDashboardResource } from "@/lib/useDashboardResource";
-import { useWorkspaceTaskChanges } from "@/lib/workspaceTaskChanges";
+import {
+  publishWorkspaceMeetingChange,
+  publishWorkspaceTaskChange,
+  useWorkspaceMeetingChanges,
+  useWorkspaceTaskChanges,
+} from "@/lib/workspaceTaskChanges";
+import { decodeToken, getAuthToken, subscribeToSession } from "@/lib/apis";
+import { readDashboardPreference, writeDashboardPreference } from "@/lib/dashboardPreferences";
 import ActivityFeedCard from "./ActivityFeedCard";
-import CalendarCard from "./CalendarCard";
+import CalendarCard, { calendarDateKey } from "./CalendarCard";
 import CardDetailModal from "./boards/CardDetailModal";
 import { DashboardCreateTask, DashboardTaskList } from "./DashboardTaskDialog";
 import ErrorState from "./ErrorState";
@@ -24,7 +31,7 @@ import RoadmapBoard from "./RoadmapBoard";
 import StatCards from "./StatCards";
 import TasksOverview from "./TasksOverview";
 import TeamWorkload from "./TeamWorkload";
-import UpcomingListCard from "./UpcomingListCard";
+import UpcomingListCard, { ScheduleList } from "./UpcomingListCard";
 import CreateWorkspaceDialog from "./workspaces/CreateWorkspaceDialog";
 
 type Panel =
@@ -33,13 +40,6 @@ type Panel =
   | { kind: "createTask" }
   | { kind: "meeting" };
 
-const dateFormat = new Intl.DateTimeFormat("en", {
-  weekday: "long",
-  month: "long",
-  day: "numeric",
-  year: "numeric",
-  timeZone: "UTC",
-});
 const cardStyle = "h-full rounded-2xl border border-slate-200 bg-white";
 const primary =
   "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700 focus-visible:outline-indigo-600";
@@ -128,7 +128,10 @@ export default function DashboardSync({
   initialOffset: number;
 }) {
   const { currentWorkspace, loadError, isLoading, refreshWorkspaces } = useWorkspace();
-  const [clock, setClock] = useState(() => ({ now: initialTime, offset: initialOffset }));
+  const [clock, setClock] = useState(() => ({
+    now: initialTime,
+    offset: initialOffset,
+  }));
   useEffect(() => {
     const tick = () => setClock({ now: Date.now(), offset: -new Date().getTimezoneOffset() });
     const initial = setTimeout(tick, 0);
@@ -145,21 +148,14 @@ export default function DashboardSync({
 
   return (
     <div className="space-y-3">
-      <header>
-        <time dateTime={date.toISOString().slice(0, 10)} className="block text-xs font-medium text-slate-600">
-          {dateFormat.format(date)}
-        </time>
-        <h1 className="mt-0.5 text-xl font-bold tracking-tight text-slate-900">
+      <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <h1 className="text-lg font-bold leading-tight tracking-tight text-gray-900">
           {greeting}, {firstName}!
         </h1>
-        {currentWorkspace && (
-          <p className="mt-0.5 break-words text-sm font-semibold text-slate-700">
-            Workspace · {currentWorkspace.name}
-          </p>
-        )}
+        <p className="hidden text-xs text-gray-500 sm:block">Here’s what’s happening with your team today.</p>
       </header>
       {currentWorkspace ? (
-        <WorkspaceDashboard
+        <DashboardContent
           key={currentWorkspace.id}
           workspaceId={String(currentWorkspace.id)}
           now={clock.now}
@@ -182,72 +178,12 @@ export default function DashboardSync({
   );
 }
 
-function WorkspaceDashboard({
-  workspaceId,
-  now,
-  offset,
-}: {
-  workspaceId: string;
-  now: number;
-  offset: number;
-}) {
-  const { can } = useWorkspace();
-  const key = `nannex:dashboard-scope:${workspaceId}`;
-  const [preference, setPreference] = useState<DashboardScope>(() => {
-    try {
-      return localStorage.getItem(key) === "workspace" ? "workspace" : "mine";
-    } catch {
-      return "mine";
-    }
-  });
-  const canReadWorkspace = can("tasks:read_all");
-  const scope = canReadWorkspace ? preference : "mine";
-  const changeScope = (next: DashboardScope) => {
-    setPreference(next);
-    try {
-      localStorage.setItem(key, next);
-    } catch {
-      /* The selected scope stays in memory. */
-    }
-  };
-
-  return (
-    <div className="space-y-3">
-      <div role="group" aria-label="Task scope" className="flex flex-wrap items-center gap-2">
-        <span className="text-xs font-semibold text-slate-700">Task scope</span>
-        {canReadWorkspace ? (
-          <div className="flex rounded-xl border border-slate-200 bg-white p-0.5">
-            {(
-              [
-                ["mine", "My work"],
-                ["workspace", "Workspace"],
-              ] as const
-            ).map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={scope === value}
-                onClick={() => changeScope(value)}
-                className="min-h-10 rounded-lg px-3 text-sm font-semibold text-slate-700 hover:bg-slate-100 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-900"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <span className="rounded-lg bg-indigo-100 px-3 py-1.5 text-sm font-semibold text-indigo-900">
-            My work
-          </span>
-        )}
-      </div>
-      <DashboardContent key={scope} workspaceId={workspaceId} scope={scope} now={now} offset={offset} />
-    </div>
-  );
-}
-
 function mergeEvents(current: DashboardSchedule, next: DashboardSchedule): DashboardSchedule {
   const seen = new Set(current.events.map((event) => event.id));
-  return { ...next, events: [...current.events, ...next.events.filter((event) => !seen.has(event.id))] };
+  return {
+    ...next,
+    events: [...current.events, ...next.events.filter((event) => !seen.has(event.id))],
+  };
 }
 
 function relativeUpdate(updatedAt: number, now: number) {
@@ -260,92 +196,143 @@ function relativeUpdate(updatedAt: number, now: number) {
 
 function DashboardContent({
   workspaceId,
-  scope,
   now,
   offset,
 }: {
   workspaceId: string;
-  scope: DashboardScope;
   now: number;
   offset: number;
 }) {
-  const { can } = useWorkspace();
+  const { can, currentWorkspace } = useWorkspace();
+  const token = useSyncExternalStore(subscribeToSession, getAuthToken, () => null);
+  const session = decodeToken(token);
+  const today = calendarDateKey(new Date(now));
+  const cacheScope =
+    session?.sid && (session.exp ?? 0) * 1000 > now
+      ? JSON.stringify([
+          session.sid,
+          currentWorkspace?.isOwner,
+          currentWorkspace?.currentMember?.permissions,
+          today,
+        ])
+      : "";
+  const workspaceNumber = Number(workspaceId);
+  const preferenceKey = `nannex:dashboard:${session?.sub ?? ""}:${workspaceId}`;
   const [panel, setPanel] = useState<Panel>();
-  const [selectedDay, setSelectedDay] = useState<string>();
-  const query = new URLSearchParams({ scope, tzOffset: String(offset) });
-  const calendarQuery = new URLSearchParams(query);
-  if (selectedDay) {
-    const day = new Date(`${selectedDay}T00:00:00`);
-    const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
-    calendarQuery.set("day", selectedDay);
-    calendarQuery.set("tzOffset", String(-day.getTimezoneOffset()));
-    calendarQuery.set("endOffset", String(-next.getTimezoneOffset()));
-  }
-
-  const stats = useDashboardResource<{ stats: DashboardData["stats"]; taskCount: number }>(
-    workspaceId,
-    `/dashboard/sections/stats?${query}`,
-    "task statistics",
+  const scopeKey = `nannex:dashboard-scope:${workspaceId}`;
+  const [preference, setPreference] = useState<DashboardScope>(() =>
+    readDashboardPreference(scopeKey) === "workspace" ? "workspace" : "mine",
   );
+  const canReadWorkspace = can("tasks:read_all");
+  const scope = canReadWorkspace ? preference : "mine";
+  const changeScope = (next: DashboardScope) => {
+    if (scope === next) return;
+    setPanel(undefined);
+    setPreference(next);
+    writeDashboardPreference(scopeKey, next);
+  };
+  const calendarKey = `${preferenceKey}:calendar-day`;
+  const [selectedDay, setSelectedDay] = useState(() => {
+    const savedDay = readDashboardPreference(calendarKey);
+    if (savedDay && /^\d{4}-\d{2}-\d{2}$/.test(savedDay) && !savedDay.startsWith("0000")) {
+      const date = new Date(`${savedDay}T00:00:00`);
+      if (calendarDateKey(date) === savedDay) return savedDay;
+    }
+  });
+  const selectDay = (day: string) => {
+    setSelectedDay(day);
+    writeDashboardPreference(calendarKey, day);
+  };
+  const query = new URLSearchParams({ scope, tzOffset: String(offset) });
+  const calendarDay = selectedDay ?? today;
+  const day = new Date(`${calendarDay}T00:00:00`);
+  const next = new Date(day.getFullYear(), day.getMonth(), day.getDate() + 1);
+  const calendarQuery = new URLSearchParams({
+    scope,
+    day: calendarDay,
+    tzOffset: String(-day.getTimezoneOffset()),
+    endOffset: String(-next.getTimezoneOffset()),
+  });
+
+  const stats = useDashboardResource<{
+    stats: DashboardData["stats"];
+    taskCount: number;
+  }>(workspaceId, cacheScope, `/dashboard/sections/stats?${query}`, "task statistics");
   const progress = useDashboardResource<DashboardData["projectProgress"]>(
     workspaceId,
+    cacheScope,
     `/dashboard/sections/progress?${query}`,
     "project progress",
   );
   const trend = useDashboardResource<DashboardData["tasksOverview"]>(
     workspaceId,
+    cacheScope,
     `/dashboard/sections/task-trend?${query}`,
     "tasks overview",
   );
   const roadmap = useDashboardResource<DashboardData["roadmap"]>(
     workspaceId,
+    cacheScope,
     `/dashboard/roadmap?scope=${scope}`,
     "roadmap",
   );
   const workload = useDashboardResource<DashboardData["teamWorkload"]>(
     workspaceId,
+    cacheScope,
     "/dashboard/sections/workload",
     "team workload",
   );
   const files = useDashboardResource<DashboardData["recentFiles"]>(
     workspaceId,
+    cacheScope,
     `/dashboard/sections/files?${query}`,
     "recent files",
   );
   const activity = useDashboardResource<DashboardData["activityFeed"]>(
     workspaceId,
+    cacheScope,
     "/dashboard/sections/activity",
     "activity",
   );
   const schedule = useDashboardResource<DashboardSchedule>(
     workspaceId,
+    cacheScope,
     `/dashboard/calendar?${calendarQuery}`,
-    "schedule",
+    "selected day’s schedule",
     mergeEvents,
   );
-
-  const { load: loadStats } = stats;
-  const { load: loadProgress } = progress;
-  const { load: loadTrend } = trend;
-  const { load: loadRoadmap } = roadmap;
-  const { load: loadWorkload } = workload;
-  const { load: loadFiles } = files;
-  const { load: loadActivity } = activity;
-  const { load: loadSchedule } = schedule;
-  const refreshTasks = useCallback(
-    () =>
-      Promise.all([
-        loadStats(),
-        loadProgress(),
-        loadTrend(),
-        loadRoadmap(),
-        loadWorkload(),
-        loadActivity(),
-        loadSchedule(),
-      ]),
-    [loadStats, loadProgress, loadTrend, loadRoadmap, loadWorkload, loadActivity, loadSchedule],
+  const upcoming = useDashboardResource<DashboardSchedule>(
+    workspaceId,
+    cacheScope,
+    `/dashboard/calendar?${query}`,
+    "upcoming events",
   );
-  useWorkspaceTaskChanges(Number(workspaceId), refreshTasks);
+
+  const refreshMeetings = () => Promise.all([schedule.revalidate(), upcoming.revalidate()]);
+  useWorkspaceMeetingChanges(workspaceNumber, refreshMeetings);
+  useWorkspaceTaskChanges(workspaceNumber, () =>
+    Promise.all([
+      stats.revalidate(),
+      progress.revalidate(),
+      trend.revalidate(),
+      roadmap.revalidate(),
+      workload.revalidate(),
+      activity.revalidate(),
+      refreshMeetings(),
+    ]),
+  );
+  const refreshAll = () =>
+    Promise.all([
+      stats.load(),
+      progress.load(),
+      trend.load(),
+      roadmap.load(),
+      workload.load(),
+      files.load(),
+      activity.load(),
+      schedule.load(),
+      upcoming.load(),
+    ]);
 
   const states = [
     stats.state,
@@ -356,6 +343,7 @@ function DashboardContent({
     files.state,
     activity.state,
     schedule.state,
+    upcoming.state,
   ];
   const updating = states.some((state) => !state || state.status === "loading");
   const stale = states.some((state) => state?.status === "error");
@@ -372,7 +360,7 @@ function DashboardContent({
     scheduleState?.status === "error" ? (
       <ErrorState
         message={scheduleState.error ?? "Could not load the schedule."}
-        onRetry={() => loadSchedule(scheduleState.cursor)}
+        onRetry={() => schedule.load(scheduleState.cursor)}
         className="mt-2 rounded-xl border border-slate-200 !p-3"
       />
     ) : loadingSchedule && !scheduledEvents ? (
@@ -380,26 +368,33 @@ function DashboardContent({
     ) : undefined;
 
   return (
-    <div className="space-y-3">
-      <Card resource={stats} label="Task statistics" placeholder={<StatsSkeleton />}>
-        {(data) => (
-          <StatCards
-            stats={data.stats}
-            onSelect={(filter) => {
-              const stat = data.stats.find((item) => item.filter === filter);
-              if (stat) setPanel({ kind: "list", filter, title: stat.label });
-            }}
-          />
+    <div className="space-y-2.5">
+      <div className="flex min-h-8 flex-wrap items-center justify-end gap-2">
+        {canReadWorkspace && (
+          <div
+            role="group"
+            aria-label="Dashboard task scope"
+            className="mr-auto flex w-fit rounded-lg border border-slate-200 bg-white p-0.5"
+          >
+            {(
+              [
+                ["mine", "My work"],
+                ["workspace", "Workspace"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={scope === value}
+                onClick={() => changeScope(value)}
+                className="min-h-8 rounded-md px-2.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 aria-pressed:bg-indigo-100 aria-pressed:text-indigo-900"
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         )}
-      </Card>
-      <QuickActionsCard
-        empty={stats.state?.status === "ready" && stats.state.data?.taskCount === 0}
-        onCreateTask={() => setPanel({ kind: "createTask" })}
-        onSchedule={() => setPanel({ kind: "meeting" })}
-      />
-
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className={`text-xs ${stale ? "font-semibold text-amber-800" : "text-slate-600"}`}>
+        <p className={`text-xs ${stale ? "font-semibold text-amber-800" : "text-slate-500"}`}>
           {updatedAt > 0 && (
             <>
               Updated{" "}
@@ -412,69 +407,120 @@ function DashboardContent({
         <button
           type="button"
           disabled={updating}
-          onClick={() => void Promise.all([refreshTasks(), loadFiles()])}
-          className="flex min-h-10 items-center gap-2 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-60"
+          onClick={() => void refreshAll()}
+          className="flex min-h-8 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 text-xs font-semibold text-gray-700 hover:bg-gray-50 disabled:opacity-60"
         >
-          <RefreshCw size={15} aria-hidden="true" className={updating ? "motion-safe:animate-spin" : ""} />{" "}
+          <RefreshCw size={13} aria-hidden="true" className={updating ? "motion-safe:animate-spin" : ""} />
           {updating ? "Refreshing" : "Refresh"}
         </button>
       </div>
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-12">
-        <div className="xl:col-span-4">
-          <CalendarCard selectedDay={selectedDay} onSelectDay={setSelectedDay} />
+      <div className="grid grid-cols-1 items-stretch gap-3.5 xl:grid-cols-[minmax(0,1fr)_315px]">
+        <div className="flex min-w-0 flex-col gap-3.5">
+          <div className="grid grid-cols-1 items-stretch gap-3.5 lg:grid-cols-[minmax(0,1fr)_270px]">
+            <div className="flex min-w-0 flex-col gap-3.5">
+              <Card resource={stats} label="Task statistics" placeholder={<StatsSkeleton />}>
+                {(data) => (
+                  <StatCards
+                    stats={data.stats}
+                    onSelect={(filter) => {
+                      const stat = data.stats.find((item) => item.filter === filter);
+                      if (stat) setPanel({ kind: "list", filter, title: stat.label });
+                    }}
+                  />
+                )}
+              </Card>
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                <div className="h-[215px] min-w-0">
+                  <Card resource={progress} label="Project progress">
+                    {(data) => <ProjectProgress projectProgress={data} />}
+                  </Card>
+                </div>
+                <div className="h-[215px] min-w-0">
+                  <Card resource={trend} label="Tasks overview">
+                    {(data) => <TasksOverview tasksOverview={data} />}
+                  </Card>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-3.5 md:grid-cols-2">
+                <div className="h-[170px] min-w-0">
+                  <Card resource={workload} label="Team workload">
+                    {(data) => <TeamWorkload teamWorkload={data} />}
+                  </Card>
+                </div>
+                <div className="min-w-0 md:h-[170px]">
+                  <QuickActionsCard
+                    stats={stats.state?.status === "ready" ? stats.state.data?.stats : undefined}
+                    onCreateTask={() => setPanel({ kind: "createTask" })}
+                    onSchedule={() => setPanel({ kind: "meeting" })}
+                  />
+                </div>
+              </div>
+            </div>
+            <div className="h-[380px] min-w-0 lg:relative lg:h-auto">
+              <div className="h-full lg:absolute lg:inset-0">
+                <CalendarCard selectedDay={calendarDay} onSelectDay={selectDay}>
+                  <ScheduleList
+                    data={scheduledEvents}
+                    onOpenTask={openTask}
+                    onLoadMore={schedule.load}
+                    busy={loadingSchedule}
+                    feedback={scheduleFeedback}
+                    showDay={false}
+                  />
+                </CalendarCard>
+              </div>
+            </div>
+          </div>
+
+          <div className="h-[245px] min-w-0">
+            <Card resource={roadmap} label="Roadmap">
+              {(data) => (
+                <RoadmapBoard
+                  roadmap={data}
+                  roadmapWorkspaceId={workspaceId}
+                  roadmapScope={scope}
+                  preferenceKey={preferenceKey}
+                  compactRoadmap
+                  onOpenTask={openTask}
+                />
+              )}
+            </Card>
+          </div>
         </div>
-        <div className="xl:col-span-8">
-          <UpcomingListCard
-            data={scheduledEvents}
-            selectedDay={selectedDay}
-            onClearDay={() => setSelectedDay(undefined)}
-            onOpenTask={openTask}
-            onLoadMore={loadSchedule}
-            busy={loadingSchedule}
-            feedback={scheduleFeedback}
-          />
-        </div>
-        <div className="h-[27rem] min-w-0 md:col-span-2 xl:col-span-8">
-          <Card resource={roadmap} label="Roadmap">
-            {(data) => (
-              <RoadmapBoard
-                roadmap={data}
-                roadmapWorkspaceId={workspaceId}
-                roadmapScope={scope}
-                boardTitle="Roadmap"
-                onOpenTask={openTask}
-              />
-            )}
-          </Card>
-        </div>
-        <div className="min-h-52 xl:col-span-4">
-          <Card resource={files} label="Recent files">
-            {(data) => <RecentFilesCard recentFiles={data} />}
-          </Card>
-        </div>
-        <div className="h-56 xl:col-span-4">
-          <Card resource={progress} label="Project progress">
-            {(data) => <ProjectProgress projectProgress={data} />}
-          </Card>
-        </div>
-        <div className="h-56 xl:col-span-4">
-          <Card resource={trend} label="Tasks overview">
-            {(data) => <TasksOverview tasksOverview={data} />}
-          </Card>
-        </div>
-        <div className="h-56 xl:col-span-4">
-          <Card resource={workload} label="Team workload">
-            {(data) => <TeamWorkload teamWorkload={data} />}
-          </Card>
-        </div>
-        <div className="min-h-52 xl:col-span-12">
-          <Card resource={activity} label="Activity">
-            {(data) => (
-              <ActivityFeedCard activityFeed={data} onOpenTask={openTask} showReports={can("reports:view")} />
-            )}
-          </Card>
-        </div>
+
+        <aside
+          aria-label="Dashboard activity"
+          className="grid min-w-0 grid-cols-1 gap-3.5 md:grid-cols-3 xl:grid-cols-1 xl:grid-rows-[1fr_1fr_1.1fr]"
+        >
+          <div className="min-h-[200px] min-w-0 xl:relative">
+            <div className="h-full xl:absolute xl:inset-0">
+              <Card resource={upcoming} label="Upcoming">
+                {(data) => <UpcomingListCard data={data} onOpenTask={openTask} />}
+              </Card>
+            </div>
+          </div>
+          <div className="min-h-[200px] min-w-0 xl:relative">
+            <div className="h-full xl:absolute xl:inset-0">
+              <Card resource={files} label="Recent files">
+                {(data) => <RecentFilesCard recentFiles={data} />}
+              </Card>
+            </div>
+          </div>
+          <div className="min-h-[200px] min-w-0 xl:relative">
+            <div className="h-full xl:absolute xl:inset-0">
+              <Card resource={activity} label="Activity">
+                {(data) => (
+                  <ActivityFeedCard
+                    activityFeed={data}
+                    onOpenTask={openTask}
+                    showReports={can("reports:view")}
+                  />
+                )}
+              </Card>
+            </div>
+          </div>
+        </aside>
       </div>
 
       {panel?.kind === "list" && (
@@ -493,7 +539,7 @@ function DashboardContent({
           taskId={panel.id}
           isOpen
           onClose={closePanel}
-          onTaskUpdated={() => void refreshTasks()}
+          onTaskUpdated={() => publishWorkspaceTaskChange(workspaceNumber)}
           showBoardLink
         />
       )}
@@ -503,7 +549,7 @@ function DashboardContent({
           onClose={closePanel}
           onCreated={(id) => {
             openTask(id);
-            void refreshTasks();
+            publishWorkspaceTaskChange(workspaceNumber);
           }}
         />
       )}
@@ -511,9 +557,7 @@ function DashboardContent({
         <MeetingFormModal
           isOpen
           onClose={closePanel}
-          onSaved={() => {
-            void loadSchedule();
-          }}
+          onSaved={() => publishWorkspaceMeetingChange(workspaceNumber)}
         />
       )}
     </div>

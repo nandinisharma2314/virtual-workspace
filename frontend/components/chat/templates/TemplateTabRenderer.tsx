@@ -42,9 +42,7 @@ function TemplateTabContent({
     return (
       <MyTasksBoard
         template={template}
-        subTab="board"
         onAddTask={onAddTask}
-        onSwitchTab={onSwitchTab}
         onBackToDashboard={onBackToDashboard}
         onSwitchTemplate={onSwitchTemplate}
       />
@@ -121,9 +119,7 @@ function TemplateTabContent({
   return (
     <MyTasksBoard
       template={template}
-      subTab="board"
       onAddTask={onAddTask}
-      onSwitchTab={onSwitchTab}
       onBackToDashboard={onBackToDashboard}
       onSwitchTemplate={onSwitchTemplate}
     />

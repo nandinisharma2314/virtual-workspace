@@ -58,31 +58,31 @@ export default function NewHireOnboardingTab({ template, onSwitchTab }: NewHireO
   const progressPercent = totalItems > 0 ? Math.round((completedItems / totalItems) * 100) : 0;
 
   return (
-    <div className="flex-1 overflow-y-auto bg-gray-50/50 p-8">
-      <div className="max-w-4xl mx-auto space-y-6">
-        <div className="bg-gradient-to-r from-emerald-600 via-teal-700 to-cyan-800 rounded-2xl p-8 text-white shadow-md relative overflow-hidden">
+    <div className="flex-1 overflow-y-auto bg-[#FAFBFC] px-3 py-4 sm:px-5">
+      <div className="w-full min-w-0 space-y-3">
+        <div className="rounded-xl border border-gray-200/80 bg-white p-4 text-slate-900 shadow-2xs">
           <div className="relative z-10">
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold uppercase tracking-wider mb-3">
+            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-indigo-50 text-xs font-semibold text-indigo-700 mb-2">
               <Compass size={14} /> Onboarding Portal
             </span>
-            <h1 className="text-3xl font-extrabold tracking-tight">Welcome to the Team!</h1>
-            <p className="mt-2 text-white/90 text-sm max-w-xl leading-relaxed">
+            <h1 className="text-lg font-bold tracking-tight">Welcome to the Team!</h1>
+            <p className="mt-2 text-slate-600 text-sm max-w-xl leading-relaxed">
               Your first 30 days are designed for learning, connecting with teammates, and getting up to speed smoothly.
             </p>
 
             {/* Progress across the checklist below */}
-            <div className="mt-6 bg-black/20 backdrop-blur-md p-4 rounded-xl max-w-md border border-white/20">
+            <div className="mt-3 rounded-xl border border-violet-100 bg-violet-50/60 p-3">
               <div className="flex items-center justify-between text-xs font-bold mb-2">
                 <span>Onboarding Progress</span>
                 <span>{completedItems} of {totalItems} completed ({progressPercent}%)</span>
               </div>
-              <div className="w-full bg-white/20 rounded-full h-2.5 overflow-hidden">
+              <div className="h-2 w-full overflow-hidden rounded-full bg-violet-100">
                 <div 
-                  className="bg-emerald-300 h-full rounded-full transition-all duration-500 ease-out" 
+                  className="bg-violet-600 h-full rounded-full transition-all duration-500 ease-out"
                   style={{ width: `${progressPercent}%` }}
                 />
               </div>
-              <p className="mt-2 text-[11px] text-white/70">Checklist progress is saved on this device.</p>
+              <p className="mt-2 text-[11px] text-slate-600">Checklist progress is saved on this device.</p>
             </div>
           </div>
         </div>

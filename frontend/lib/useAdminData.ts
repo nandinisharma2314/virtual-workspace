@@ -83,7 +83,7 @@ export const DEFAULT_BOARD_GRADIENTS = [
   },
 ];
 
-export const DEFAULT_BOARD_BACKGROUNDS = [
+const DEFAULT_BOARD_BACKGROUNDS = [
   { id: 'cosmic', name: 'Deep Space Galaxy', image: '/cosmic_board_bg.jpg', desc: 'Nebula galaxy and stars (My Tasks)' },
   { id: 'moon', name: 'Crescent Moon Night', image: '/crescent_moon_night_bg.jpg', desc: 'Starry sky over mountains (Feedback & Triage)' },
   { id: 'track', name: 'Athletic Sprint Track', image: '/track_sprint_bg.jpg', desc: 'Vivid blue stadium lanes (Tier List)' },

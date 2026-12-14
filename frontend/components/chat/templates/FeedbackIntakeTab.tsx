@@ -108,8 +108,8 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
 
   if (subTab === 'triage-queue') {
     return (
-      <div className="flex-1 overflow-y-auto bg-gray-50/50 p-6">
-        <div className="max-w-5xl mx-auto space-y-6">
+      <div className="flex-1 overflow-y-auto bg-[#FAFBFC] px-3 py-4 sm:px-5">
+        <div className="w-full min-w-0 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h2 className="text-xl font-extrabold text-gray-900 flex items-center gap-2">
@@ -298,27 +298,27 @@ export default function FeedbackIntakeTab({ template, subTab = 'feedback-instruc
   }
 
   return (
-    <div className="flex-1 overflow-y-auto bg-gray-50/50 p-8">
-      <div className="max-w-4xl mx-auto space-y-6">
-        <div className="bg-gradient-to-r from-blue-700 via-indigo-800 to-purple-900 rounded-2xl p-8 text-white shadow-md relative overflow-hidden">
+    <div className="flex-1 overflow-y-auto bg-[#FAFBFC] px-3 py-4 sm:px-5">
+      <div className="w-full min-w-0 space-y-3">
+        <div className="rounded-xl border border-gray-200/80 bg-white p-4 text-slate-900 shadow-2xs">
           <div className="relative z-10">
-            <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-white/20 backdrop-blur-md text-xs font-bold uppercase tracking-wider mb-3">
+            <span className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-indigo-50 text-xs font-semibold text-indigo-700 mb-2">
               <ShieldAlert size={14} /> Triage Portal
             </span>
-            <h1 className="text-3xl font-extrabold tracking-tight">Feedback Instructions & Workflow</h1>
-            <p className="mt-2 text-white/90 text-sm max-w-xl leading-relaxed">
+            <h1 className="text-lg font-bold tracking-tight">Feedback Instructions & Workflow</h1>
+            <p className="mt-2 text-slate-600 text-sm max-w-xl leading-relaxed">
               Looking to submit or manage customer requests and bug tickets? Welcome! You&apos;re in the right place.
             </p>
-            <div className="mt-6 flex flex-wrap gap-4">
+            <div className="mt-3 flex flex-wrap gap-2">
               <button
                 onClick={() => setIsSubmitModalOpen(true)}
-                className="px-5 py-2.5 rounded-xl bg-white text-blue-700 font-bold text-sm shadow-sm hover:bg-blue-50 transition-all flex items-center gap-2"
+                className="px-5 py-2.5 rounded-xl bg-indigo-600 text-white text-xs font-semibold hover:bg-indigo-700 transition-all flex items-center gap-2"
               >
                 <Plus size={16} /> Submit New Feedback
               </button>
               <button
                 onClick={() => onSwitchTab && onSwitchTab('Triage Queue')}
-                className="px-5 py-2.5 rounded-xl bg-white/20 hover:bg-white/30 backdrop-blur-md text-white font-bold text-sm transition-all flex items-center gap-2"
+                className="px-5 py-2.5 rounded-xl border border-indigo-100 bg-indigo-50 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-all flex items-center gap-2"
               >
                 <AlertCircle size={16} /> View Triage Queue ({triageIssues.length})
               </button>

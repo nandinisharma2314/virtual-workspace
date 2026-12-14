@@ -315,9 +315,9 @@ export default function MeetingsView() {
   return (
     <div className="flex w-full h-full min-h-0 flex-col bg-[#FAFBFC] overflow-hidden relative selection:bg-indigo-500/20">
 
-      <header className="flex min-h-[72px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 bg-white/80 backdrop-blur-xl px-4 sm:px-8 py-3 z-10">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 bg-white px-3 py-3 sm:px-5">
         <div className="flex items-center gap-4 sm:gap-6">
-          <h1 className="text-[20px] font-bold tracking-tight text-gray-900">Meetings</h1>
+          <h1 className="text-lg font-bold tracking-tight text-gray-900">Meetings</h1>
           <div className="hidden sm:block h-5 w-[1px] bg-gray-200"></div>
           <div className={`hidden sm:flex items-center gap-2 rounded-full px-3 py-1.5 text-[12px] font-semibold border ${liveCount > 0 ? "bg-emerald-50 text-emerald-700 border-emerald-100" : "bg-gray-50 text-gray-500 border-gray-200"}`}>
             {liveCount > 0 && <div className="h-1.5 w-1.5 rounded-full bg-emerald-600 animate-pulse" aria-hidden="true"></div>}
@@ -325,8 +325,8 @@ export default function MeetingsView() {
           </div>
         </div>
 
-        <div className="flex items-center gap-3 sm:gap-4">
-          <div className="relative group">
+        <div className="flex w-full items-center gap-2 sm:w-auto">
+          <div className="group relative min-w-0 flex-1">
             <Search
               size={16}
               className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-indigo-500 transition-colors"
@@ -337,7 +337,7 @@ export default function MeetingsView() {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search meetings..."
               aria-label="Search meetings"
-              className="h-10 w-40 sm:w-72 rounded-full border border-gray-200 bg-gray-50/80 pl-10 pr-4 text-[14px] text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 shadow-sm"
+              className="h-10 w-full rounded-lg sm:w-64 border border-gray-200 bg-gray-50/80 pl-10 pr-4 text-[14px] text-gray-900 outline-none transition-all placeholder:text-gray-400 focus:border-indigo-500 focus:bg-white focus:ring-2 focus:ring-indigo-500/20 shadow-sm"
             />
           </div>
           {canScheduleMeetings && (
@@ -345,7 +345,7 @@ export default function MeetingsView() {
               whileHover={{ scale: 1.02 }}
               whileTap={{ scale: 0.98 }}
               onClick={() => setFormState({ open: true, meeting: null })}
-              className="flex h-10 items-center justify-center gap-2 rounded-full bg-indigo-600 px-4 sm:px-5 text-[13px] font-bold text-white transition-all shadow-md shadow-indigo-600/20 hover:bg-indigo-700"
+              className="flex h-10 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               <Plus size={16} strokeWidth={2.5} />
               <span>Schedule</span>
@@ -355,20 +355,14 @@ export default function MeetingsView() {
       </header>
 
       <main className="flex-1 overflow-y-auto">
-        <div className="p-4 sm:p-8 mx-auto max-w-[1400px] space-y-8 sm:space-y-10 relative z-10">
+        <div className="w-full min-w-0 space-y-3 px-3 py-4 sm:px-5">
 
           <section>
-            <motion.div
-              initial={{ opacity: 0, y: 20 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}
-              className="relative overflow-hidden rounded-[32px] bg-white border border-gray-100 shadow-[0_8px_30px_rgb(0,0,0,0.04)]"
-            >
-              <div className="absolute inset-0 bg-gradient-to-br from-indigo-50 via-purple-50 to-pink-50 opacity-80"></div>
+            <div className="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-2xs">
 
               {activeMeeting ? (
-                <div className="relative z-10 flex flex-col lg:flex-row items-center gap-8 lg:gap-10 p-6 sm:p-10 lg:p-14">
-                  <div className="flex-1 space-y-6 w-full">
+                <div className="flex flex-col items-start gap-4 p-4 lg:flex-row lg:items-center">
+                  <div className="w-full min-w-0 flex-1 space-y-3">
                     <div className="flex flex-wrap items-center gap-3">
                       <div className={`flex items-center gap-2 rounded-full px-3 py-1 text-[12px] font-black uppercase tracking-widest border ${activeMeeting.isNow ? "bg-rose-50 text-rose-700 border-rose-200 shadow-sm" : "bg-indigo-50 text-indigo-600 border-indigo-200"}`}>
                         {activeMeeting.isNow && <div className="w-1.5 h-1.5 rounded-full bg-rose-700 animate-pulse" aria-hidden="true"></div>}
@@ -380,12 +374,14 @@ export default function MeetingsView() {
                     </div>
 
                     <div>
-                      <h3 ref={selectedMeeting ? selectedHeading : undefined} tabIndex={selectedMeeting ? -1 : undefined} className="text-3xl lg:text-5xl font-black text-gray-900 tracking-tight mb-4 break-words">
+                      <h3 ref={selectedMeeting ? selectedHeading : undefined} tabIndex={selectedMeeting ? -1 : undefined} className="break-words text-lg font-bold tracking-tight text-gray-900">
                         {activeMeeting.title}
                       </h3>
-                      <p className="text-[16px] text-gray-600 font-medium max-w-2xl leading-relaxed">
-                        {activeMeeting.description || "No description provided."}
-                      </p>
+                      {activeMeeting.description && (
+                        <p className="mt-1 max-w-2xl text-sm leading-relaxed text-slate-600">
+                          {activeMeeting.description}
+                        </p>
+                      )}
                     </div>
 
                     <div className="flex items-center gap-6 pt-2">
@@ -409,12 +405,12 @@ export default function MeetingsView() {
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 w-full lg:w-auto flex-col items-center gap-4 bg-white/60 backdrop-blur-xl p-6 rounded-3xl border border-gray-100 shadow-sm">
+                  <div className="flex w-full shrink-0 flex-col gap-2 rounded-xl border border-violet-100 bg-violet-50/60 p-3 lg:w-auto">
                     <motion.button
                       whileHover={{ scale: 1.03 }}
                       whileTap={{ scale: 0.97 }}
                       onClick={() => setCallingMeeting({ id: activeMeeting.id, title: activeMeeting.title })}
-                      className={`flex h-14 w-full items-center justify-center gap-3 rounded-2xl px-10 text-[15px] font-bold text-white transition-all ${activeMeeting.isNow ? "bg-[#4F46E5] shadow-[0_8px_20px_rgba(79,70,229,0.25)] hover:bg-indigo-700" : "bg-gray-800 hover:bg-gray-900 shadow-md"}`}
+                      className="flex min-h-10 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
                     >
                       <Video size={20} strokeWidth={2.5} />
                       <span>{activeMeeting.isNow ? "Join Meeting" : "Open Meeting Room"}</span>
@@ -436,7 +432,7 @@ export default function MeetingsView() {
                   <button type="button" className="text-sm font-semibold text-indigo-700 hover:underline" onClick={() => router.replace("/meetings")}>Show all meetings</button>
                 </div>
               ) : (
-                <div className="relative z-10 flex flex-col items-center justify-center p-12 text-center">
+                <div className="flex min-h-48 flex-col items-center justify-center px-4 py-6 text-center">
                   <div className="w-14 h-14 rounded-2xl bg-indigo-50 border border-indigo-100 flex items-center justify-center text-indigo-500 mb-3">
                     <Video size={24} />
                   </div>
@@ -453,17 +449,17 @@ export default function MeetingsView() {
                   )}
                 </div>
               )}
-            </motion.div>
+            </div>
           </section>
 
-          <section className="bg-gradient-to-br from-indigo-50/40 via-white to-purple-50/40 p-4 sm:p-8 rounded-[32px] border border-indigo-100/60 shadow-sm relative overflow-hidden">
-            <div className="relative z-10 mb-6 sm:mb-8 flex flex-wrap items-center justify-between gap-3">
+          <section className="rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-100 text-indigo-600 shadow-inner">
                   <Calendar size={18} />
                 </div>
                 <div>
-                  <h2 className="text-[20px] font-bold text-gray-900 tracking-tight">Upcoming</h2>
+                  <h2 className="text-sm font-extrabold tracking-tight text-gray-900">Upcoming</h2>
                   <p className="text-[13px] font-medium text-gray-500">Live and scheduled meetings in this workspace</p>
                 </div>
               </div>
@@ -479,7 +475,7 @@ export default function MeetingsView() {
               variants={containerVariants}
               initial="hidden"
               animate="show"
-              className="relative z-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5"
+              className="relative z-10 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3"
             >
               {filteredCards.length > 0 ? (
                 filteredCards.map((meeting) => {
@@ -488,10 +484,10 @@ export default function MeetingsView() {
                     <motion.div
                       variants={itemVariants}
                       key={meeting.id}
-                      className={`group relative flex flex-col justify-between rounded-[24px] border p-6 transition-all duration-300 ${
+                      className={`group relative flex flex-col justify-between rounded-xl border p-4 transition-colors ${
                         meeting.isNow
-                          ? "border-indigo-300 bg-gradient-to-br from-indigo-100 to-indigo-50 shadow-[0_8px_30px_rgba(79,70,229,0.15)]"
-                          : "border-purple-100 bg-gradient-to-br from-purple-50/80 to-pink-50/50 hover:border-purple-300 hover:shadow-[0_12px_40px_rgba(168,85,247,0.12)]"
+                          ? "border-indigo-200 bg-indigo-50/80"
+                          : "border-gray-200 bg-white hover:border-indigo-200 hover:bg-indigo-50/40"
                       }`}
                     >
                       <div>

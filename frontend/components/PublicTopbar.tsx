@@ -13,7 +13,7 @@ export default function PublicTopbar({
 }) {
   return (
     <header className="mx-auto flex w-full max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
-      <BrandLogo href="/" size="md" />
+      <BrandLogo size="md" />
       <nav className="flex items-center gap-2 sm:gap-3" aria-label="Account">
         {showSignIn && (
           <Link

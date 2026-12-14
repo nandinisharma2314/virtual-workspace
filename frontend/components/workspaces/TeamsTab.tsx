@@ -4,8 +4,9 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import Avatar from "@/components/Avatar";
 import { API_URL, decodeToken, getAuthHeaders, getAuthToken, readApiError } from "@/lib/apis";
 import { toast, confirmDialog } from "@/lib/toast";
-import { Plus, Trash2, Edit3, X, UserPlus } from "lucide-react";
+import { Plus, Trash2, Edit3, X, UserPlus, Building } from "lucide-react";
 import { useWorkspace } from "@/lib/WorkspaceContext";
+import { SettingsEmpty, SettingsLoading, SettingsPanelHeading, settingsAction, settingsCard } from "./SettingsPanel";
 
 interface TeamMember {
   userId: number;
@@ -273,16 +274,18 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
     });
   };
 
-  if (loading || loadedWorkspaceId !== workspaceId) {
-    return <div role="status" className="p-8 text-center text-gray-500">Loading teams...</div>;
-  }
   if (loadError) {
     return (
-      <div className="rounded-2xl border border-rose-200 bg-white p-8 text-center" role="alert">
+      <div className={`${settingsCard} flex flex-wrap items-center justify-between gap-3 p-4`} role="alert">
         <p className="text-sm text-rose-700">Teams could not be loaded.</p>
-        <button type="button" onClick={() => void loadTeams()} className="mt-3 rounded-lg border border-gray-300 px-3 py-2 text-sm font-semibold text-gray-700 hover:bg-gray-50">Retry</button>
+        <button type="button" onClick={() => void loadTeams()} className="rounded-lg border border-gray-200 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+          Retry
+        </button>
       </div>
     );
+  }
+  if (loading || loadedWorkspaceId !== workspaceId) {
+    return <SettingsLoading label="Loading teams" />;
   }
 
   const fieldClass =
@@ -298,96 +301,98 @@ export default function TeamsTab({ members }: { members: WorkspaceMember[] }) {
     : employeeMembers.filter((m) => !selectedEmployeeIds.includes(m.userId));
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-2xl border border-gray-200/80 shadow-2xs">
-        <div>
-          <h2 className="text-base font-black text-gray-900 tracking-tight">Teams Management</h2>
-          <p className="text-xs text-gray-500 font-medium mt-0.5">
-            Assign a Reporting Manager, choose a Team Lead under them, and group employees under each Team Lead.
-          </p>
-        </div>
-        {canManageTeams && (
-          <button
-            onClick={() => handleOpenModal()}
-            className="flex items-center gap-2 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 transition-all cursor-pointer"
-          >
-            <Plus size={15} />
-            <span>Create Team</span>
-          </button>
-        )}
+    <div className="space-y-3">
+      <div className={`${settingsCard} p-4`}>
+        <SettingsPanelHeading
+          icon={Building}
+          title="Teams Management"
+          description="Organize members into teams and assign a reporting manager and team lead."
+          action={canManageTeams && (
+            <button type="button" onClick={() => handleOpenModal()} className={settingsAction}>
+              <Plus size={15} aria-hidden="true" />
+              Create Team
+            </button>
+          )}
+        />
       </div>
 
-      {teams.length === 0 && <p className="text-center text-sm text-gray-500 py-8">No teams yet.</p>}
+      {teams.length === 0 ? (
+        <SettingsEmpty
+          icon={Building}
+          title="No teams yet"
+          description="Create a team to group members who work together."
+        />
+      ) : (
+        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {teams.map((team) => {
+            const lead = members.find((m) => m.userId === team.leadId);
+            const manager = members.find((m) => m.userId === team.managerId);
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {teams.map((team) => {
-          const lead = members.find((m) => m.userId === team.leadId);
-          const manager = members.find((m) => m.userId === team.managerId);
+            return (
+              <div
+                key={team.id}
+                className={`${settingsCard} flex flex-col justify-between p-4 transition-colors hover:border-indigo-200`}
+              >
+                <div>
+                  <h3 className="text-base font-extrabold text-gray-900">{team.name}</h3>
+                  {team.description && <p className="mt-1 break-words text-xs leading-relaxed text-slate-600">{team.description}</p>}
 
-          return (
-            <div
-              key={team.id}
-              className="group relative flex flex-col justify-between rounded-2xl border border-gray-200/90 bg-white p-5 shadow-2xs hover:shadow-md hover:border-indigo-200 transition-all duration-200"
-            >
-              <div>
-                <h3 className="text-base font-extrabold text-gray-900">{team.name}</h3>
-                <p className="mt-1 text-xs text-gray-500 font-medium leading-relaxed min-h-[36px]">{team.description || "No description provided."}</p>
-
-                <div className="mt-4 pt-3 border-t border-gray-100 flex flex-col gap-2">
-                  <div className="flex justify-between items-center text-xs gap-2">
-                    <span className="text-gray-400 font-bold">Reporting Manager:</span>
-                    <span className="font-semibold text-gray-800 truncate">
-                      {manager ? `${manager.name}${roleLabel(manager)}` : "Unassigned"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center text-xs gap-2">
-                    <span className="text-gray-400 font-bold">Team Lead:</span>
-                    <span className="font-semibold text-indigo-700 truncate">
-                      {lead ? `${lead.name}${roleLabel(lead)}` : "Unassigned"}
-                    </span>
-                  </div>
-                  <div className="flex justify-between items-center text-xs">
-                    <span className="text-gray-400 font-bold">Team Members:</span>
-                    <span className="flex items-center -space-x-1.5">
-                      {team.members.slice(0, 5).map((m) => (
-                        <span key={m.userId} title={m.name}>
-                          <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} ring />
-                        </span>
-                      ))}
-                      {team.memberCount === 0 && <span className="font-semibold text-gray-800">None yet</span>}
-                      {team.memberCount > 5 && <span className="pl-2.5 font-bold text-gray-500">+{team.memberCount - 5}</span>}
-                    </span>
+                  <div className="mt-4 pt-3 border-t border-gray-100 flex flex-col gap-2">
+                    <div className="flex justify-between items-center text-xs gap-2">
+                      <span className="text-gray-400 font-bold">Reporting Manager:</span>
+                      <span className="font-semibold text-gray-800 truncate">
+                        {manager ? `${manager.name}${roleLabel(manager)}` : "Unassigned"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs gap-2">
+                      <span className="text-gray-400 font-bold">Team Lead:</span>
+                      <span className="font-semibold text-indigo-700 truncate">
+                        {lead ? `${lead.name}${roleLabel(lead)}` : "Unassigned"}
+                      </span>
+                    </div>
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-gray-400 font-bold">Team Members:</span>
+                      <span className="flex items-center -space-x-1.5">
+                        {team.members.slice(0, 5).map((m) => (
+                          <span key={m.userId} title={m.name}>
+                            <Avatar name={m.name} avatar={m.avatar ?? undefined} size={22} ring />
+                          </span>
+                        ))}
+                        {team.memberCount === 0 && <span className="font-semibold text-gray-800">None yet</span>}
+                        {team.memberCount > 5 && <span className="pl-2.5 font-bold text-gray-500">+{team.memberCount - 5}</span>}
+                      </span>
+                    </div>
                   </div>
                 </div>
+
+                {canManageTeamRecord(team) ? (
+                  <div className="mt-5 pt-3 border-t border-gray-100 flex items-center justify-between">
+                    <button
+                      onClick={() => handleOpenModal(team)}
+                      className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
+                    >
+                      <Edit3 size={13} />
+                      <span>Edit Team</span>
+                    </button>
+                    <button
+                      onClick={() => handleDelete(team)}
+                      className="flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 transition-colors cursor-pointer p-1 rounded-lg hover:bg-rose-50"
+                      title="Delete team"
+                      aria-label={`Delete ${team.name}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ) : null}
               </div>
-
-              {canManageTeamRecord(team) ? (
-                <div className="mt-5 pt-3 border-t border-gray-100 flex items-center justify-between">
-                  <button
-                    onClick={() => handleOpenModal(team)}
-                    className="flex items-center gap-1.5 text-xs font-bold text-indigo-600 hover:text-indigo-800 transition-colors cursor-pointer"
-                  >
-                    <Edit3 size={13} />
-                    <span>Edit Team</span>
-                  </button>
-                  <button
-                    onClick={() => handleDelete(team)}
-                    className="flex items-center gap-1 text-xs font-bold text-rose-500 hover:text-rose-700 transition-colors cursor-pointer p-1 rounded-lg hover:bg-rose-50"
-                    title="Delete team"
-                    aria-label={`Delete ${team.name}`}
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-sm">
-          <div ref={teamModalRef} role="dialog" aria-modal="true" aria-labelledby="team-dialog-title" tabIndex={-1} className="bg-white rounded-3xl shadow-2xl w-full max-w-md max-h-[92vh] overflow-hidden flex flex-col">
+          <div ref={teamModalRef} role="dialog" aria-modal="true" aria-labelledby="team-dialog-title" tabIndex={-1} className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[92vh] overflow-hidden flex flex-col">
             <div className="bg-gray-50 px-6 py-5 border-b border-gray-100 flex justify-between items-center shrink-0">
               <h3 id="team-dialog-title" className="text-lg font-black text-gray-900">{editingTeam ? "Edit Team" : "Create Team"}</h3>
               <button

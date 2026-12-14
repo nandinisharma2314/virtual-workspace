@@ -20,6 +20,7 @@ import { API_URL, decodeToken, getAuthHeaders, getAuthToken, readApiError } from
 import { useWorkspace } from "@/lib/WorkspaceContext";
 import { toast, confirmDialog } from "@/lib/toast";
 import { useDashboardRoadmap } from "@/lib/useDashboardRoadmap";
+import { readDashboardPreference, writeDashboardPreference } from "@/lib/dashboardPreferences";
 import type { DashboardRoadmapColumn, DashboardScope } from "@/lib/dashboardTypes";
 import type { BoardList, BoardRecord } from "@/lib/boardTypes";
 import { statusForListTitle } from "@/lib/tasks";
@@ -41,6 +42,8 @@ export default function RoadmapBoard({
   roadmap,
   roadmapWorkspaceId,
   roadmapScope,
+  compactRoadmap = false,
+  preferenceKey,
   onOpenTask,
   boardTitle = "Kanban Board",
   bgGradient,
@@ -50,6 +53,8 @@ export default function RoadmapBoard({
   roadmap?: DashboardRoadmapColumn[];
   roadmapWorkspaceId?: string;
   roadmapScope?: DashboardScope;
+  compactRoadmap?: boolean;
+  preferenceKey?: string;
   onOpenTask?: (id: number) => void;
   boardTitle?: string;
   bgGradient?: string;
@@ -70,8 +75,21 @@ export default function RoadmapBoard({
   const filterButtonId = useId();
   const searchInput = useRef<HTMLInputElement>(null);
   const columnsViewport = useRef<HTMLDivElement>(null);
-  const [tab, setTab] = useState("board");
-  const [filterQuery, setFilterQuery] = useState("");
+  const [tab, setTab] = useState(() => {
+    const savedTab = preferenceKey && readDashboardPreference(`${preferenceKey}:roadmap-view`);
+    return tabs.find(({ key }) => key === savedTab)?.key ?? "board";
+  });
+  const [filterQuery, setFilterQuery] = useState(() =>
+    preferenceKey ? readDashboardPreference(`${preferenceKey}:roadmap-filter`) ?? "" : "",
+  );
+  const selectTab = (value: string) => {
+    setTab(value);
+    if (preferenceKey) writeDashboardPreference(`${preferenceKey}:roadmap-view`, value);
+  };
+  const changeFilter = (value: string) => {
+    setFilterQuery(value);
+    if (preferenceKey) writeDashboardPreference(`${preferenceKey}:roadmap-filter`, value);
+  };
   const [isFilterOpen, setIsFilterOpen] = useState(false);
   const closeFilter = () => {
     setIsFilterOpen(false);
@@ -368,8 +386,8 @@ export default function RoadmapBoard({
         <button type="button" disabled={loading}
           onClick={() => void paging.requestPage(column)}
           aria-label={`Load more cards in ${column.title}`}
-          className="mt-1 min-h-9 w-full rounded-lg border border-indigo-200 bg-white px-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 focus-visible:outline-indigo-600 disabled:opacity-50">
-          {loading ? "Loading cards…" : error ? "Retry page" : `Load more · ${column.tasks.length} of ${column.count}`}
+          className={`w-full rounded-lg px-2 text-xs font-semibold text-indigo-700 hover:bg-indigo-50 focus-visible:outline-indigo-600 disabled:opacity-50 ${compactRoadmap ? "py-1" : "mt-1 min-h-9 border border-indigo-200 bg-white"}`}>
+          {loading ? "Loading cards…" : error ? "Retry page" : compactRoadmap ? "Load more" : `Load more · ${column.tasks.length} of ${column.count}`}
         </button>
       </div>
     );
@@ -406,7 +424,7 @@ export default function RoadmapBoard({
                   type="button"
                   aria-pressed={isActive}
                   aria-label={t.label}
-                  onClick={() => setTab(t.key)}
+                  onClick={() => selectTab(t.key)}
                   className={`flex items-center gap-1 rounded-lg px-1.5 py-1 text-xs font-semibold transition-all focus-visible:outline-2 focus-visible:outline-indigo-600 sm:gap-1.5 sm:px-2.5 ${isActive ? "bg-white text-gray-900 shadow-xs" : "text-gray-700 hover:text-gray-900"
                     }`}
                 >
@@ -450,13 +468,13 @@ export default function RoadmapBoard({
                       if (event.key === "Escape") closeFilter();
                     }}
                     value={filterQuery}
-                    onChange={(e) => setFilterQuery(e.target.value)}
+                    onChange={(e) => changeFilter(e.target.value)}
                     className="w-full text-xs font-medium text-gray-800 bg-gray-50 border border-gray-200 rounded-xl px-3 py-2 focus:outline-none focus:bg-white focus:ring-2 focus:ring-indigo-500"
                   />
                   {filterQuery && (
                     <button
                       onClick={() => {
-                        setFilterQuery("");
+                        changeFilter("");
                         closeFilter();
                       }}
                       className="text-xs font-bold text-gray-500 hover:text-rose-500 text-left px-1 transition"
@@ -525,7 +543,7 @@ export default function RoadmapBoard({
         </form>
       )}
 
-      {roadmap && tab === "board" && filteredLists.length > 1 && (
+      {roadmap && !compactRoadmap && tab === "board" && filteredLists.length > 1 && (
         <div role="group" aria-label="Jump to roadmap column" className="mb-2 flex shrink-0 flex-wrap items-center gap-1.5">
           <span className="mr-1 text-xs font-semibold text-slate-600">Jump to</span>
           {filteredLists.map((list) => (

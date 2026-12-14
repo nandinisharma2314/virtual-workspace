@@ -10,8 +10,9 @@
   },
   "dependencies": {
     "@tensorflow-models/body-pix": "^2.2.1",
-    "@tensorflow/tfjs": "^4.22.0",
     "@tensorflow/tfjs-backend-webgl": "^4.22.0",
+    "@tensorflow/tfjs-converter": "^4.22.0",
+    "@tensorflow/tfjs-core": "^4.22.0",
     "emoji-picker-react": "^4.19.1",
     "framer-motion": "^13.2.0",
     "lucide-react": "^1.27.0",

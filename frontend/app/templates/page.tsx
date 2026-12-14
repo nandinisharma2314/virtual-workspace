@@ -212,16 +212,12 @@ export default function TemplatesPage() {
 
           </div>
 
-          <div className="flex-1 min-w-0 overflow-y-auto px-6 lg:px-8 py-6 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
-            <div className="max-w-6xl mx-auto space-y-7">
+          <div className="flex-1 min-w-0 overflow-y-auto px-3 py-4 sm:px-5 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+            <div className="w-full min-w-0 space-y-4">
               
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-gray-200/70">
                 <div>
-                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-indigo-50 border border-indigo-100/80 text-indigo-700 text-xs font-bold mb-1.5 shadow-2xs">
-                    <Layers size={13} />
-                    <span>Templates Library</span>
-                  </div>
-                  <h1 className="text-xl sm:text-2xl font-black tracking-tight text-gray-900">
+                  <h1 className="text-lg font-bold tracking-tight text-gray-900">
                     {searchQuery 
                       ? `Search results for "${searchQuery}"`
                       : activeCategoryObj 
@@ -260,7 +256,7 @@ export default function TemplatesPage() {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [-ms-overflow-style:none] [&::-webkit-scrollbar]:hidden">
+              <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-gray-200/80 bg-white p-2 shadow-2xs">
                 <button
                   onClick={() => setActiveCategory(null)}
                   className={`px-3.5 py-1.5 rounded-full text-xs font-bold shrink-0 transition-all cursor-pointer ${

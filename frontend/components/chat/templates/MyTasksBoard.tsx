@@ -21,15 +21,11 @@ import Link from 'next/link';
 import Image from 'next/image';
 import { API_URL, getAuthHeaders, resolveAssetUrl } from '@/lib/apis';
 import { toast, confirmDialog } from '@/lib/toast';
-import { useBoardBackgrounds, DEFAULT_BOARD_BACKGROUNDS } from "@/lib/useAdminData";
-
-export const BOARD_BACKGROUNDS = DEFAULT_BOARD_BACKGROUNDS;
+import { useBoardBackgrounds } from "@/lib/useAdminData";
 
 interface MyTasksBoardProps {
   template: ChannelTemplate;
-  subTab?: 'board' | 'overview';
   onAddTask?: (task: TemplateTaskDraft) => void;
-  onSwitchTab?: (tab: string) => void;
   onBackToDashboard?: () => void;
   onSwitchTemplate?: (templateId: string) => void;
 }

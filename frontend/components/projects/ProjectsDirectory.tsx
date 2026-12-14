@@ -199,10 +199,10 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
 
   return (
     <div className="flex flex-col w-full h-full bg-[#FAFBFC] overflow-y-auto">
-      <div className="shrink-0 border-b border-gray-200/80 bg-white flex flex-col select-none px-6 py-5">
-        <div className="flex items-center justify-between gap-4">
+      <div className="flex shrink-0 flex-col border-b border-gray-200/80 bg-white px-3 py-4 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-2xl font-black text-gray-900 tracking-tight">Projects</h1>
+            <h1 className="text-lg font-bold tracking-tight text-gray-900">Projects</h1>
             <p className="text-[13px] text-gray-500 font-medium mt-1">
               Manage your active projects, track progress, and collaborate with your team.
             </p>
@@ -219,8 +219,8 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
           )}
         </div>
 
-        <div className="flex items-center justify-between mt-6">
-          <div className="relative w-64">
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+          <div className="relative w-full sm:w-64">
             <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400" />
             <input
               type="text"
@@ -255,7 +255,7 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
         </div>
       </div>
 
-      <div className="p-6">
+      <div className="px-3 py-4 sm:px-5">
         {loading ? (
           <div className="flex justify-center items-center py-20">
             <div className="h-7 w-7 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
@@ -263,7 +263,7 @@ export default function ProjectsDirectory({ openCreate = false }: { openCreate?:
         ) : loadError && visibleProjects.length === 0 ? (
           <ErrorState message={loadError} onRetry={fetchProjects} className="py-20" />
         ) : visibleProjects.length === 0 ? (
-          <div className="flex flex-col items-center justify-center py-20 text-center">
+          <div className="flex min-h-48 flex-col items-center justify-center rounded-xl border border-gray-200/80 bg-white p-5 text-center shadow-2xs">
             <div className="h-16 w-16 rounded-2xl bg-indigo-50 text-indigo-600 flex items-center justify-center mb-4">
               <FolderOpen size={32} />
             </div>

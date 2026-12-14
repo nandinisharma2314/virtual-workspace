@@ -78,7 +78,7 @@ export default function InboxDetail({ item, onClose, onToggleRead, onDelete }: P
         <span className={`${style.bg} ${style.text} border ${style.border} px-3 py-1 rounded-[8px] text-[12px] font-semibold inline-block`}>
           {item.category}
         </span>
-        <h2 className="mt-3 text-[20px] font-bold tracking-tight leading-snug">{item.title}</h2>
+        <h2 className="mt-3 text-lg font-bold tracking-tight leading-snug">{item.title}</h2>
         <p className="mt-1 flex items-center gap-1.5 text-[12.5px] text-gray-500">
           <Clock size={13} className="text-gray-400" />
           {created.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" })},{" "}
@@ -91,7 +91,7 @@ export default function InboxDetail({ item, onClose, onToggleRead, onDelete }: P
           {item.link && (
             <Link
               href={item.link.href}
-              className="flex items-center gap-2 rounded-xl bg-[#2563EB] hover:bg-blue-700 text-white px-3.5 py-2 text-[12.5px] font-semibold shadow-xs transition-all"
+              className="flex items-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-3.5 py-2 text-[12.5px] font-semibold shadow-xs transition-all"
             >
               <span>{item.link.label}</span>
               <ArrowRight size={14} strokeWidth={2.4} />

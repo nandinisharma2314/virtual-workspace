@@ -247,7 +247,9 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
           // Notices are produced by this service through the authenticated database pool.
           const change = JSON.parse(payload) as ResourceChange;
           if (
-            (change.kind === 'task' || change.kind === 'board') &&
+            (change.kind === 'task' ||
+              change.kind === 'board' ||
+              change.kind === 'meeting') &&
             Number.isSafeInteger(change.workspaceId) &&
             Number.isSafeInteger(change.id) &&
             ['created', 'updated', 'deleted'].includes(change.action)
@@ -520,6 +522,10 @@ export class RealtimeService implements OnModuleInit, OnModuleDestroy {
           )
             continue;
           const { workspaceId, kind, action, id } = change;
+          if (kind === 'meeting') {
+            socket.emit('meeting_changed', { workspaceId });
+            continue;
+          }
           socket.emit(
             kind === 'task' ? 'task_changed' : 'board_changed',
             recipient.visible

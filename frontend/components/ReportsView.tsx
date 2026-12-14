@@ -193,13 +193,13 @@ export default function ReportsView() {
 
   return (
     <div data-reports-view className="flex w-full h-full min-h-0 flex-col bg-transparent overflow-hidden">
-      <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-gray-200/80 bg-white px-4 py-2 sm:px-6 z-10">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 bg-white px-3 py-3 sm:px-5">
         <div className="flex flex-wrap items-center gap-2 sm:gap-4">
-          <h1 className="text-[17px] font-black tracking-tight text-gray-900">
+          <h1 className="text-lg font-bold tracking-tight text-gray-900">
             Analytics & Reports
           </h1>
           <div className="h-4 w-[1px] bg-gray-300"></div>
-          <div className="flex space-x-1" role="group" aria-label="Report views">
+          <div className="flex flex-wrap gap-1 rounded-lg border border-gray-200/80 bg-slate-50 p-1" role="group" aria-label="Report views">
             <button 
               onClick={() => setActiveTab("overview")}
               aria-pressed={activeTab === "overview"}
@@ -288,7 +288,7 @@ export default function ReportsView() {
       </header>
 
       <main className={`flex-1 overflow-y-auto bg-[#FAFBFC] transition-opacity duration-200 ${isLoading ? 'opacity-50 pointer-events-none' : 'opacity-100'}`}>
-        <div className="py-4 px-4 sm:px-6 space-y-4 w-full">
+        <div className="w-full space-y-3 px-3 py-4 sm:px-5">
           {isLoading && <p role="status" className="text-sm text-gray-500">Loading reports…</p>}
           {loadError && (
             <ErrorState message={loadError} onRetry={retry} className="rounded-2xl border border-gray-200/80 bg-white" />

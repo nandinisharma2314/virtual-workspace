@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { calendarWeekdays } from "@/lib/uiConstants";
@@ -13,11 +13,15 @@ export function calendarDateKey(date: Date) {
 export default function CalendarCard({
   selectedDay,
   onSelectDay,
+  children,
 }: {
   selectedDay?: string;
   onSelectDay: (day: string) => void;
+  children: ReactNode;
 }) {
-  const [month, setMonth] = useState(() => new Date());
+  const [month, setMonth] = useState(() =>
+    selectedDay ? new Date(`${selectedDay}T00:00:00`) : new Date(),
+  );
   const year = month.getFullYear();
   const monthIndex = month.getMonth();
   const firstDay = (new Date(year, monthIndex, 1).getDay() + 6) % 7;
@@ -32,19 +36,14 @@ export default function CalendarCard({
     onSelectDay(calendarDateKey(date));
   };
   const control =
-    "grid min-h-9 min-w-9 place-items-center rounded-lg border border-slate-200 px-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 focus-visible:outline-indigo-600";
+    "grid min-h-8 min-w-8 place-items-center rounded-lg border border-gray-200 px-1.5 text-[11px] font-semibold text-gray-700 hover:bg-gray-50 focus-visible:outline-indigo-600";
 
   return (
     <section
       aria-label="Dashboard calendar"
-      className="h-full rounded-2xl border border-slate-200 bg-white p-4"
+      className="flex h-full min-h-0 flex-col rounded-xl border border-gray-200/80 bg-white p-4 shadow-2xs"
     >
-      <div className="flex items-center justify-between gap-2">
-        <h2 className="font-bold text-slate-900">Calendar</h2>
-        <Link href="/calendar" className="text-xs font-semibold text-indigo-700 hover:underline">
-          Full calendar
-        </Link>
-      </div>
+      <h2 className="shrink-0 text-sm font-extrabold tracking-tight text-gray-900">Calendar</h2>
       <div className="my-3 flex flex-wrap items-center justify-between gap-2">
         <span className="text-sm font-semibold text-slate-900" aria-live="polite">
           {month.toLocaleDateString(undefined, { month: "long", year: "numeric" })}
@@ -71,7 +70,7 @@ export default function CalendarCard({
           </button>
         </div>
       </div>
-      <table className="w-full table-fixed text-center">
+      <table className="w-full shrink-0 table-fixed text-center">
         <thead>
           <tr>
             {calendarWeekdays.map((label) => (
@@ -94,7 +93,7 @@ export default function CalendarCard({
                       aria-current={key === today ? "date" : undefined}
                       aria-label={day.toLocaleDateString(undefined, { dateStyle: "full" })}
                       onClick={() => select(day)}
-                      className={`mx-auto grid min-h-9 w-full max-w-9 place-items-center rounded-lg text-xs hover:bg-slate-100 focus-visible:outline-indigo-600 aria-pressed:bg-indigo-600 aria-pressed:text-white ${day.getMonth() === monthIndex ? "font-semibold text-slate-900" : "text-slate-500"} ${key === today ? "ring-1 ring-inset ring-indigo-300" : ""}`}
+                      className={`mx-auto grid min-h-7 w-full max-w-8 place-items-center rounded-full text-xs hover:bg-slate-100 focus-visible:outline-indigo-600 aria-pressed:bg-indigo-600 aria-pressed:text-white ${day.getMonth() === monthIndex ? "font-semibold text-slate-900" : "text-slate-500"} ${key === today ? "ring-1 ring-inset ring-indigo-300" : ""}`}
                     >
                       {day.getDate()}
                     </button>
@@ -105,6 +104,18 @@ export default function CalendarCard({
           ))}
         </tbody>
       </table>
+      <div
+        className="mt-3 flex min-h-0 flex-1 flex-col border-y border-gray-100 pt-1"
+        aria-label="Selected day’s events"
+      >
+        {children}
+      </div>
+      <Link
+        href="/calendar"
+        className="mt-2 shrink-0 text-center text-xs font-bold text-indigo-600 hover:underline"
+      >
+        View full calendar
+      </Link>
     </section>
   );
 }

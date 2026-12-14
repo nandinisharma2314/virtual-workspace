@@ -551,9 +551,9 @@ export default function TeamsView() {
       </div>
 
       <div className="flex-1 flex flex-col min-w-0 bg-white">
-        <header className="flex min-h-[60px] shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 px-4 sm:px-6 py-2 bg-white z-10">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-gray-200/80 bg-white px-3 py-3 sm:px-5 z-10">
           <div className="flex items-center gap-3 flex-wrap">
-            <h1 className="text-[17px] font-black tracking-tight text-gray-900">{activeDept}</h1>
+            <h1 className="text-lg font-bold tracking-tight text-gray-900">{activeDept}</h1>
             <div className="h-4 w-[1px] bg-gray-300"></div>
             <span className="text-[13px] font-bold text-gray-500">{filteredMembers.length} members</span>
             {hasMyTeams && (
@@ -633,8 +633,8 @@ export default function TeamsView() {
           </div>
         </header>
 
-        <div className="flex-1 overflow-y-auto bg-[#FAFBFC] p-4 sm:p-6">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mx-auto max-w-7xl">
+        <div className="flex-1 overflow-y-auto bg-[#FAFBFC] px-3 py-4 sm:px-5">
+          <div className="grid w-full gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
             {filteredMembers.map((member) => {
               const manageable =
                 !isOwner(member) &&

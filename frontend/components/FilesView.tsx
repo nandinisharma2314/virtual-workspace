@@ -350,12 +350,12 @@ function WorkspaceFilesView() {
   const mostRecentFile = files[0];
 
   return (
-    <div className="flex w-full h-full min-h-0 flex-col bg-[#FAFAFA] overflow-y-auto">
-      <div className="p-4 sm:p-8 max-w-[1400px] w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
+    <div className="flex w-full h-full min-h-0 flex-col bg-[#FAFBFC] overflow-y-auto">
+      <div className="w-full min-w-0 px-3 py-4 sm:px-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <div>
             <div className="flex flex-wrap items-baseline gap-3">
-              <h1 className="text-[22px] font-extrabold text-gray-900 tracking-tight">File Manager</h1>
+              <h1 className="text-lg font-bold tracking-tight text-gray-900">File Manager</h1>
               {currentWorkspace?.name && (
                 <span className="text-[13px] text-gray-600 font-semibold">{currentWorkspace.name}</span>
               )}
@@ -374,7 +374,7 @@ function WorkspaceFilesView() {
               <button
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isUploading}
-                className="flex items-center gap-2 px-4 py-2.5 bg-purple-600 hover:bg-purple-700 active:bg-purple-800 text-white rounded-xl text-[13px] font-bold shadow-sm transition-all disabled:opacity-50 cursor-pointer"
+                className="flex items-center gap-2 min-h-10 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700 transition-all disabled:opacity-50 cursor-pointer"
               >
                 {isUploading ? (
                   <>
@@ -392,12 +392,12 @@ function WorkspaceFilesView() {
           )}
         </div>
 
-        <div className="flex items-baseline gap-3 mb-6">
-          <h2 className="text-[18px] font-extrabold text-gray-900">Files</h2>
+        <div className="mb-3 flex items-baseline gap-3">
+          <h2 className="text-sm font-extrabold tracking-tight text-gray-900">Files</h2>
           <span className="text-[12px] text-gray-600 font-semibold">{filteredAndSortedFiles.length} items</span>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between mb-8 gap-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-gray-200/80 bg-white p-3 shadow-2xs">
           <div className="flex flex-wrap items-center gap-3 flex-1 min-w-0 relative z-20">
             <div className="relative group">
               <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-gray-400 group-focus-within:text-purple-500 transition-colors" />
